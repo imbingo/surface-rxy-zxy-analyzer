@@ -70,10 +70,10 @@ from .status_label import ImportStatusLabel
 from .pose_icons import workspace_icon, pose_pixmap
 from . import theme as ui_theme
 from .theme import bind_icon, icon_color
+from .mixins.file_workspace import FileWorkspaceMixin
 
 
-
-class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
+class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
     background_status = pyqtSignal(str, int)
     APP_VERSION = APP_VERSION
     SLOT_EMPTY_STYLE = "color: #7b8590; font-weight: 400;"
@@ -718,6 +718,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
                 'export_actions': lambda: (
                     ("导出单层报告图", self.export_report_image, self.last_metrics is not None),
                     ("导出单层 CSV", self.save_file, self.last_metrics is not None),
+                    ("导出为组…", self.export_file_workspace, bool(self._workspace_files)),
                 ),
                 'status_text': lambda: '',
                 'show_export_origin_action': True,
@@ -842,6 +843,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         # Size queries during toolbar construction can polish widgets before
         # their final parents and object names exist. Resolve the theme once
         # the complete widget tree is in place.
+        self._task_controls.extend((self.btn_append_workspace, self._workspace_list, self._workspace_clear))
         self._init_composite_actions()
         self.setStyleSheet(self.styleSheet())
 
@@ -935,6 +937,8 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         self._sync_status_widgets()
         if self._pending_sigma_reanalysis:
             QTimer.singleShot(0, self._resume_pending_sigma_analysis)
+
+        self._finish_file_workspace_task()
 
     def _resume_pending_sigma_analysis(self):
         if self._task_thread is not None or not self._pending_sigma_reanalysis:
@@ -1038,6 +1042,9 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         if not hasattr(self, "recent_files_menu"):
             return
         self.recent_files_menu.clear()
+        import_group = self.recent_files_menu.addAction('导入工作组…')
+        import_group.triggered.connect(self.import_file_workspace)
+        self.recent_files_menu.addSeparator()
         available = [p for p in self.recent_files if Path(p).is_file()]
         if not available:
             action = self.recent_files_menu.addAction("暂无最近文件")
@@ -1046,7 +1053,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         for path in available:
             action = self.recent_files_menu.addAction(Path(path).name)
             action.setToolTip(path)
-            action.triggered.connect(lambda checked=False, p=path: self.load_path(p))
+            action.triggered.connect(lambda checked=False, p=path: self.open_workspace_file(p))
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
@@ -1058,7 +1065,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
     def dropEvent(self, event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
         if len(urls) == 1 and self._is_supported_drop_file(urls[0].toLocalFile()):
-            self.load_path(urls[0].toLocalFile())
+            self.open_workspace_file(urls[0].toLocalFile())
             event.acceptProposedAction()
 
     @staticmethod
@@ -1410,6 +1417,11 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         self.btn_reset_all.setFixedWidth(92)
         self.btn_reset_all.clicked.connect(lambda: self.reset_all())
         file_layout.addWidget(self.btn_open)
+        self.btn_append_workspace = QPushButton('＋追加文件')
+        self.btn_append_workspace.setObjectName('accentSoftBtn')
+        self.btn_append_workspace.setFixedHeight(38)
+        self.btn_append_workspace.clicked.connect(self.choose_workspace_files)
+        file_layout.addWidget(self.btn_append_workspace)
         file_layout.addWidget(self.btn_reset_all)
         ll.addLayout(file_layout)
 
@@ -1418,7 +1430,8 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         self.lbl_source.setObjectName("sourceNote")
         self.lbl_source.setWordWrap(False)
 
-        ll.addWidget(self.lbl_source)
+        self.lbl_source.hide()
+        ll.addWidget(self._make_file_workspace())
 
         self.btn_data_preview = QPushButton("数据预览与派生")
         self.btn_data_preview.setFixedHeight(34)

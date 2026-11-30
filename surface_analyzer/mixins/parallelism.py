@@ -20,6 +20,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.widgets import RectangleSelector
 from ..dialog_paths import dialog_initial_path, remember_dialog_path
+from .composite import layer_import_summary
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QFileDialog, QLabel, QSplitter, QGroupBox, QGridLayout, QMessageBox,
@@ -118,9 +119,12 @@ class ParallelismMixin:
             return "尚未设置"
         quality = rec.get('metric_quality', {})
         quality_text = quality.get('label', '全量计算')
-        return (f"来源: {rec['name']}\n"
-                f"参与拟合: {rec['n']:,} 点 | 导入: {rec['import_strategy']} | {quality_text}\n"
-                f"Rx {rec['metrics']['rx']:.2f} µrad | Ry {rec['metrics']['ry']:.2f} µrad")
+        return '\n'.join(filter(None, (
+            f"来源: {rec['name']}",
+            f"参与拟合: {rec['n']:,} 点 | 导入: {rec['import_strategy']} | {quality_text}",
+            layer_import_summary(rec),
+            f"Rx {rec['metrics']['rx']:.2f} µrad | Ry {rec['metrics']['ry']:.2f} µrad",
+        )))
 
     def _update_parallel_ui(self):
         self._refresh_composite_save_buttons()
@@ -132,6 +136,8 @@ class ParallelismMixin:
             self.lbl_parallel_measure_status.setText(self._slot_status_text(self.parallel_measure))
             for label, record in ((self.lbl_parallel_base_status, self.parallel_base),
                                   (self.lbl_parallel_measure_status, self.parallel_measure)):
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                label.setToolTip(str(((record or {}).get('import_info') or {}).get('source_path') or ''))
                 label.setStyleSheet(self.SLOT_EMPTY_STYLE if record is None
                                     else "color: #475569; font-weight: 400;")
             if hasattr(self, '_sync_status_widgets'):

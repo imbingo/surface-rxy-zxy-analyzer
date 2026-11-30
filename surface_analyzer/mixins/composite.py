@@ -8,6 +8,24 @@ from PyQt6.QtWidgets import (QMessageBox,QPushButton,QDialog,QVBoxLayout,QHBoxLa
 from ..composite_recipe import build_composite,validate_composite
 
 
+def layer_import_summary(record):
+    """Describe the units actually applied when this slot was captured."""
+    info = record.get('import_info') or {}
+    units = info.get('mapped_xyz_units') or {}
+    if not units:
+        return ''
+    parts = []
+    for axis in 'xyz':
+        if axis in 'xy' and info.get('input_semantics') == 'pixel_xy':
+            pitch = info.get(f'sampling_pitch_{axis}_um')
+            unit = '像素' if pitch is None else f'像素（{pitch:g} µm/px）'
+        else:
+            unit = units.get(axis)
+        if unit:
+            parts.append(f'{axis.upper()} {unit}')
+    return '解析单位 · ' + ' / '.join(parts) if parts else ''
+
+
 class CompositeMixin:
     def _workflow_notice(self, level, title, text):
         """Explicit interaction seam, overridden by an isolated automation workspace."""

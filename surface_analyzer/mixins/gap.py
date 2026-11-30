@@ -12,12 +12,14 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
 from scipy.spatial import cKDTree
 
 from ..workers import TaskCancelled
 from ..dialog_paths import dialog_initial_path, remember_dialog_path
 from .analysis import AnalysisMixin
+from .composite import layer_import_summary
 from ..judgment import judgment_summary
 
 
@@ -50,8 +52,11 @@ class GapAnalysisMixin:
         dy = float(rec.get('offset_y', 0.0))
         mode = ('固定基准' if fixed else GapAnalysisMixin.GAP_REGISTRATION_MODE_LABELS.get(
             rec.get('registration_mode', 'none'), '未配准'))
-        return (f"来源: {rec['name']} ({int(rec['n']):,} 点) | {quality}\n"
-                f"XY 配准位移: ΔX {dx:+.4f} mm | ΔY {dy:+.4f} mm | {mode}")
+        return '\n'.join(filter(None, (
+            f"来源: {rec['name']} ({int(rec['n']):,} 点) | {quality}",
+            layer_import_summary(rec),
+            f"XY 配准位移: ΔX {dx:+.4f} mm | ΔY {dy:+.4f} mm | {mode}",
+        )))
 
     def _update_gap_slot_labels(self):
         if not hasattr(self, 'lbl_stack_status'):
@@ -62,6 +67,8 @@ class GapAnalysisMixin:
         for label, record, color in ((self.lbl_stack_status, self.data_stack, '#475569'),
                                      (self.lbl_base1_status, self.data_base1, '#2563eb'),
                                      (self.lbl_base2_status, self.data_base2, '#7c3aed')):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setToolTip(str(((record or {}).get('import_info') or {}).get('source_path') or ''))
             label.setStyleSheet(self.SLOT_EMPTY_STYLE if record is None
                                 else f"color: {color}; font-weight: 400;")
         if hasattr(self, '_sync_status_widgets'):

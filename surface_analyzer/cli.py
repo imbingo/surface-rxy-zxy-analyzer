@@ -225,7 +225,7 @@ def _run_gui(input_path: str | None) -> int:
         stage("正在恢复导入策略与界面设置...")
         window.show()
         if input_path:
-            QTimer.singleShot(0, lambda: window.load_path(input_path))
+            QTimer.singleShot(0, lambda: window.open_workspace_file(input_path))
         splash.finish(window)
         window.statusBar().showMessage(f"{APP_VERSION} 已就绪", 4000)
         return app.exec()

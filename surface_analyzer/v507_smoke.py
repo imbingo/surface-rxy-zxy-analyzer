@@ -193,6 +193,44 @@ def run(extension, output):
                 try: window._vig_composite_module()
                 except ValueError: payload['without_vig']=True
                 else: raise AssertionError('Optional extension unexpectedly loaded')
+            from .file_workspace import read_group, write_group
+
+            def settle_file_task():
+                deadline = time.monotonic() + 45
+                while window._task_thread is not None and time.monotonic() < deadline:
+                    application.processEvents()
+                    time.sleep(.01)
+                application.processEvents()
+                assert window._task_thread is None
+
+            first = root / '组样本-1.csv'
+            second = root / '组样本-2.csv'
+            for path, offset in ((first, .4), (second, .6)):
+                pd.DataFrame(dict(X=x, Y=y, Z=offset + .012*x - .007*y)).to_csv(path, index=False)
+            window.append_workspace_files((first, second))
+            settle_file_task()
+            assert window.current_source_name == first.name
+            window.transform_pipeline = ['ROT180']
+            window.update_analysis()
+            window._switch_workspace_item(window._workspace_list.item(1))
+            settle_file_task()
+            assert window.current_source_name == second.name
+            window._switch_workspace_item(window._workspace_list.item(0))
+            settle_file_task()
+            assert window.transform_pipeline == ['ROT180']
+            window._capture_workspace_file()
+            package = root / 'roundtrip.zip'
+            write_group(package, window._workspace_files, window._workspace_active)
+            unpacked, active = read_group(package, {'.csv'})
+            assert [item.path.name for item in unpacked] == [first.name, second.name]
+            assert unpacked[active].recipe['transform_pipeline'] == ['ROT180']
+            assert window._open_workspace_item(unpacked, active)
+            settle_file_task()
+            assert window.current_source_name == first.name
+            assert window._workspace_files[active].storage is not None
+            assert window.transform_pipeline == ['ROT180']
+            capture('single-file-workspace')
+            payload['single_file_workspace_roundtrip'] = True
             window.close();window=None;application.processEvents()
             payload['ok']=True
     except Exception as exc:

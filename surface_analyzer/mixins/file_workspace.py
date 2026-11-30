@@ -1,0 +1,481 @@
+"""Single-layer file list and portable workspace actions."""
+
+from dataclasses import replace
+from pathlib import Path
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget,
+)
+
+from ..composite_recipe import supported_suffixes
+from ..dialog_paths import dialog_initial_path, remember_dialog_path
+from ..file_workspace import WorkspaceFile, fingerprint, read_group, write_group
+from ..format_extensions import FormatRegistry
+from ..workers import TaskCancelled
+
+
+class FileWorkspaceMixin:
+    def _make_file_workspace(self):
+        self._workspace_files = []
+        self._workspace_active = None
+        card = QWidget()
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(0, 0, 0, 0)
+        header = QHBoxLayout()
+        self._workspace_heading = QLabel('已打开文件（0）')
+        self._workspace_heading.setObjectName('stepTitle')
+        header.addWidget(self._workspace_heading, 1)
+        self._workspace_clear = QPushButton('清空列表')
+        self._workspace_clear.clicked.connect(self.clear_file_workspace)
+        self._workspace_clear.setEnabled(False)
+        header.addWidget(self._workspace_clear)
+        fold = QPushButton('收起')
+        fold.setCheckable(True)
+        header.addWidget(fold)
+        layout.addLayout(header)
+
+        self._workspace_list = QListWidget()
+        self._workspace_list.setMinimumHeight(56)
+        self._workspace_list.setMaximumHeight(127)
+        self._workspace_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._workspace_list.customContextMenuRequested.connect(self._file_context_menu)
+        self._workspace_list.itemClicked.connect(self._switch_workspace_item)
+        self._workspace_list.itemActivated.connect(self._switch_workspace_item)
+        fold.toggled.connect(lambda hidden: self._workspace_list.setVisible(not hidden))
+        fold.toggled.connect(lambda hidden: fold.setText('展开' if hidden else '收起'))
+        layout.addWidget(self._workspace_list)
+        return card
+
+    def _refresh_file_workspace(self):
+        listing = self._workspace_list
+        listing.clear()
+        for index, entry in enumerate(self._workspace_files):
+            current = index == self._workspace_active
+            state = '当前查看' if current else '已保存状态' if entry.recipe else '待加载'
+            item = QListWidgetItem(f'{entry.path.name}　·　{state}')
+            item.setToolTip(str(entry.path))
+            listing.addItem(item)
+        if self._workspace_active is not None:
+            listing.setCurrentRow(self._workspace_active)
+        self._workspace_heading.setText(f'已打开文件（{len(self._workspace_files)}）')
+        self._workspace_clear.setEnabled(bool(self._workspace_files) and self._task_thread is None)
+
+    def _capture_workspace_file(self):
+        active = self._workspace_active
+        if active is None or self.df_raw is None or self.import_info.get('mapping_required'):
+            return
+        entry = self._workspace_files[active]
+        source = self.import_info.get('source_path')
+        if source and Path(source).resolve() == entry.path:
+            recipe = self._current_recipe_dict()
+            effective_units = self.import_info.get('mapped_xyz_units', {})
+            for axis in 'xyz':
+                name = self.import_info.get(f'mapping_{axis}_col')
+                if name:
+                    recipe['column_mapping'][f'{axis}_col'] = name
+                if effective_units.get(axis):
+                    recipe['units'][f'{axis}_unit'] = effective_units[axis]
+            self._workspace_files[active] = replace(entry, recipe=recipe)
+
+    def _workspace_busy(self):
+        return self._task_thread is not None or self._pending_sigma_reanalysis
+
+    def _open_workspace_item(self, entries, index):
+        if self._workspace_busy():
+            return False
+        entry = entries[index]
+        try:
+            observed = fingerprint(entry.path)
+            if entry.fingerprint is not None and entry.fingerprint != observed:
+                raise ValueError(f'{entry.path.name} 已在磁盘上变化。可用「更换文件」重新打开。')
+        except (OSError, ValueError) as exc:
+            self._workflow_notice('warning', '无法打开文件', str(exc))
+            self._refresh_file_workspace()
+            return False
+
+        def done(ok):
+            self._workspace_skip_recent = False
+            if ok:
+                entries[index] = replace(entry, fingerprint=observed)
+                self._workspace_files = entries
+                self._workspace_active = index
+                self._capture_workspace_file()
+            self._refresh_file_workspace()
+
+        self._workspace_skip_recent = entry.storage is not None
+        try:
+            started = self.load_path(entry.path, _file_recipe=entry.recipe, _file_reader=entry.reader,
+                                     _completion=done)
+        except (ValueError, OSError, TypeError) as exc:
+            self._workspace_skip_recent = False
+            self._workflow_notice('warning', '无法应用工作组设置', str(exc))
+            self._refresh_file_workspace()
+            return False
+        if not started:
+            self._workspace_skip_recent = False
+        return started
+
+    def open_workspace_file(self, path):
+        """Open or replace the current entry, as for traditional single-file import."""
+        if self._workspace_busy():
+            return False
+        self._capture_workspace_file()
+        path = Path(path).expanduser().resolve()
+        entries = list(self._workspace_files)
+        existing = next((i for i, entry in enumerate(entries) if entry.path == path), None)
+        if existing is not None and existing != self._workspace_active:
+            return self._open_workspace_item(entries, existing)
+        index = self._workspace_active
+        entry = WorkspaceFile(path)
+        if existing is not None:
+            entry = replace(entry, storage=entries[existing].storage)
+        if index is None:
+            index = len(entries)
+            entries.append(entry)
+        else:
+            entries[index] = entry
+        return self._open_workspace_item(entries, index)
+
+    def _switch_workspace_item(self, item):
+        index = self._workspace_list.row(item)
+        if self._workspace_busy():
+            self._refresh_file_workspace()
+            return
+        if index != self._workspace_active and index >= 0:
+            self._capture_workspace_file()
+            self._open_workspace_item(list(self._workspace_files), index)
+
+    def append_workspace_files(self, paths):
+        if self._workspace_busy():
+            return
+        entries = list(self._workspace_files)
+        known = {entry.path for entry in entries}
+        first = len(entries)
+        suffixes = supported_suffixes()
+        current = self._current_recipe_dict()
+        reader = {key: current[key] for key in ('input', 'large_file', 'units')}
+        for path in paths:
+            path = Path(path).expanduser().resolve()
+            if path not in known and path.is_file() and path.suffix.casefold() in suffixes:
+                entries.append(WorkspaceFile(path, reader=reader))
+                known.add(path)
+        if first == len(entries):
+            self._show_status('没有可追加的新文件。', 5000)
+            return
+        if self._workspace_active is None:
+            # Retain the queue so another entry can be opened if the first is unreadable.
+            self._workspace_files = entries
+            self._refresh_file_workspace()
+            self._open_workspace_item(entries, first)
+        else:
+            self._workspace_files = entries
+            self._refresh_file_workspace()
+        self._show_status(f'已追加 {len(entries) - first} 个文件。', 5000)
+
+    def choose_workspace_files(self):
+        menu = QMenu(self)
+        files = menu.addAction('选择文件…')
+        folder = menu.addAction('扫描文件夹…')
+        chosen = menu.exec(self.btn_append_workspace.mapToGlobal(self.btn_append_workspace.rect().bottomLeft()))
+        if chosen is files:
+            paths, _ = QFileDialog.getOpenFileNames(
+                self, '追加测量文件', dialog_initial_path('import'), FormatRegistry().file_filter())
+            if paths:
+                remember_dialog_path('import', paths[0])
+                self.append_workspace_files(paths)
+        elif chosen is folder:
+            root = QFileDialog.getExistingDirectory(self, '追加文件夹', dialog_initial_path('import'))
+            if root:
+                self._preview_workspace_folder(Path(root))
+
+    def _preview_workspace_folder(self, root):
+        suffixes = supported_suffixes()
+        try:
+            paths = sorted((path for path in root.rglob('*')
+                            if path.is_file() and path.suffix.casefold() in suffixes),
+                           key=lambda path: str(path.relative_to(root)).casefold())
+        except OSError as exc:
+            self._workflow_notice('warning', '扫描失败', str(exc))
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle('选择要追加的测量文件')
+        dialog.resize(560, 430)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(f'找到 {len(paths)} 个支持的文件，可取消勾选。'))
+        listing = QListWidget(dialog)
+        for path in paths:
+            item = QListWidgetItem(str(path.relative_to(root)), listing)
+            item.setCheckState(Qt.CheckState.Checked)
+        layout.addWidget(listing)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            remember_dialog_path('import', root, directory=True)
+            self.append_workspace_files(path for row, path in enumerate(paths)
+                                        if listing.item(row).checkState() == Qt.CheckState.Checked)
+
+    def _file_context_menu(self, position):
+        item = self._workspace_list.itemAt(position)
+        if item is None or self._workspace_busy():
+            return
+        index = self._workspace_list.row(item)
+        menu = QMenu(self)
+        remove = menu.addAction('从列表移除')
+        if menu.exec(self._workspace_list.viewport().mapToGlobal(position)) is remove:
+            self.remove_workspace_file(index)
+
+    def _confirm_workspace_change(self, title, message):
+        return QMessageBox.question(
+            self, title, message, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+    def remove_workspace_file(self, index):
+        if self._workspace_busy() or not 0 <= index < len(self._workspace_files):
+            return
+        self._capture_workspace_file()
+        entry = self._workspace_files[index]
+        recipe = entry.recipe or {}
+        edited = (recipe.get('transform_pipeline') or (recipe.get('roi') or {}).get('enabled')
+                  or (recipe.get('filter') or {}).get('mode_index')
+                  or (recipe.get('manual_deletion') or {}).get('operations'))
+        if edited and not self._confirm_workspace_change(
+                '移除文件', f'移除 {entry.path.name} 并丢弃这份文件的工作区分析状态？'):
+            return
+        entries = list(self._workspace_files)
+        entries.pop(index)
+        active = self._workspace_active
+        if index == active and entries:
+            self._open_workspace_item(entries, min(index, len(entries) - 1))
+            return
+        if index == active:
+            self._clear_workspace_display()
+        elif active is not None and index < active:
+            self._workspace_active = active - 1
+        self._workspace_files = entries
+        self._refresh_file_workspace()
+
+    def clear_file_workspace(self):
+        if self._workspace_busy() or not self._workspace_files:
+            return
+        if self._confirm_workspace_change('清空列表', '关闭所有已打开文件并清空单层工作区？'):
+            if self._workspace_active is not None:
+                self._clear_workspace_display()
+            self._workspace_files = []
+            self._refresh_file_workspace()
+
+    def _clear_workspace_display(self):
+        self._workspace_active = None
+        self.df_raw = self.absolute_raw_df = self.active_idx = self.manual_mask = None
+        self.last_metrics = self.current_coeffs = self.pending_recipe = None
+        self.import_info = {}
+        self.current_source_name = '--'
+        self.transform_pipeline = []
+        self.derived_columns = []
+        self.worksheet_data = None
+        self.manual_delete_operations = []
+        self._manual_delete_mask_history = []
+        self.pending_delete_operation = self.temp_selected_mask = None
+        self.high_order_models = {}
+        self._point_selection_ready = False
+        self._df_version += 1
+        self.clear_rois(update=False)
+        self._invalidate_smart_roi_runtime_cache(topology=True, masks=True, reason='关闭单层文件')
+        for axis in 'xyz':
+            getattr(self, f'cb_{axis}_col').clear()
+        self.lbl_source.setText('当前数据: 未载入')
+        self._update_pipeline_label()
+        self._clear_result_labels()
+        self.lbl_filter_info.setText('尚未载入')
+        for axes in (self.canvas.ax_xy, self.canvas.ax_xz, self.canvas.ax_yz, self.canvas.ax3d):
+            axes.clear()
+        self.canvas.draw()
+        self._update_import_status_label()
+
+    @staticmethod
+    def _check_workspace_cancel(cancelled):
+        if cancelled.is_set():
+            raise TaskCancelled()
+
+    def _workspace_export_options(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('导出工作组')
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel('工作组包含源文件和各文件的分析参数，可在另一台电脑导入。'))
+        reports = QCheckBox('附带每份文件的报告图（PNG）')
+        summary = QCheckBox('附带指标汇总（CSV）')
+        layout.addWidget(reports)
+        layout.addWidget(summary)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            return reports.isChecked(), summary.isChecked()
+        return None
+
+    def _render_workspace_attachments(self, entries, output, reports, summary):
+        import csv
+        from PyQt6.QtCore import QSettings
+        from PyQt6.QtWidgets import QProgressDialog
+        from .. import theme as ui_theme
+        from ..app import SurfaceAnalyzerPro
+
+        class ReportWorkspace(SurfaceAnalyzerPro):
+            def _workflow_notice(self, level, title, text):
+                if level == 'critical':
+                    raise ValueError(f'{title} · {text}')
+
+        progress = QProgressDialog('正在生成工作组附件…', '取消', 0, len(entries), self)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        settings = QSettings(str(output / 'report.ini'), QSettings.Format.IniFormat)
+        settings.setValue(ui_theme.THEME_SETTINGS_KEY, ui_theme.manager().preference)
+        workspace = ReportWorkspace(settings=settings)
+        workspace._automation_mode = True
+        attachments, rows = [], []
+        updated_entries = []
+        try:
+            for index, entry in enumerate(entries):
+                progress.setLabelText(f'正在生成附件 · {entry.path.name}')
+                progress.setValue(index)
+                if progress.wasCanceled():
+                    raise TaskCancelled()
+                before = fingerprint(entry.path)
+                if entry.fingerprint is not None and entry.fingerprint != before:
+                    raise ValueError(f'源文件已变化。{entry.path.name}')
+                recipe = entry.recipe
+                workspace.pending_recipe = recipe
+                reader = recipe or entry.reader
+                if reader:
+                    workspace._apply_recipe_import_settings(reader, persist=False)
+                if not workspace.load_path(entry.path, _file_recipe=recipe, _file_reader=entry.reader):
+                    raise ValueError(f'无法导入 {entry.path.name}。')
+                if fingerprint(entry.path) != before:
+                    raise ValueError(f'生成附件期间源文件已变化。{entry.path.name}')
+                if workspace.import_info.get('mapping_required') or workspace.last_metrics is None:
+                    raise ValueError(f'请先在单层为 {entry.path.name} 完成列映射及分析。')
+                # Freeze the exact source/Recipe state used for generated attachments.
+                updated_entries.append(replace(entry, recipe=workspace._current_recipe_dict(), fingerprint=before))
+                if reports:
+                    filename = f'{index + 1:03d}-{entry.path.stem}.png'
+                    figure = workspace._render_current_single_report()
+                    try:
+                        figure.savefig(output / filename, dpi=150)
+                    finally:
+                        figure.clear()
+                    attachments.append((f'reports/{filename}', output / filename))
+                metrics = workspace.last_metrics
+                rows.append((index + 1, entry.path.name, len(workspace.active_idx),
+                             metrics['rx'], metrics['ry'], metrics['pv'], metrics['rms'],
+                             metrics['ttv'], metrics['mean_z'],
+                             workspace._current_metric_quality().get('label', '')))
+            if progress.wasCanceled():
+                raise TaskCancelled()
+            if summary:
+                path = output / 'summary.csv'
+                with path.open('w', encoding='utf-8-sig', newline='') as handle:
+                    writer = csv.writer(handle)
+                    writer.writerow(('序号', '文件', '有效点数', 'Rx (µrad)', 'Ry (µrad)', 'PV (µm)',
+                                     'RMS (µm)', 'TTV (µm)', 'Mean Z (mm)', '结果质量'))
+                    writer.writerows(rows)
+                attachments.append(('summary.csv', path))
+        finally:
+            workspace.close()
+            workspace.deleteLater()
+            progress.close()
+            progress.deleteLater()
+        return tuple(updated_entries), attachments
+
+    def export_file_workspace(self):
+        if self._workspace_busy() or not self._workspace_files:
+            return
+        options = self._workspace_export_options()
+        if options is None:
+            return
+        self._capture_workspace_file()
+        active = self._workspace_active if self._workspace_active is not None else 0
+        target, _ = QFileDialog.getSaveFileName(
+            self, '导出为工作组', dialog_initial_path('export', '面型工作组.zip'), '工作组 (*.zip)')
+        if not target:
+            return
+        target = Path(target)
+        if target.suffix.casefold() != '.zip':
+            target = target.with_name(target.name + '.zip')
+        target = target.resolve()
+        if target in {entry.path for entry in self._workspace_files}:
+            self._workflow_notice('warning', '无法导出', '请选择不同于源文件的工作组路径。')
+            return
+        entries = tuple(self._workspace_files)
+        attachments = []
+        storage = None
+        if any(options):
+            from tempfile import TemporaryDirectory
+
+            storage = TemporaryDirectory(prefix='surface-workspace-reports-')
+            try:
+                entries, attachments = self._render_workspace_attachments(
+                    entries, Path(storage.name), *options)
+            except TaskCancelled:
+                storage.cleanup()
+                return
+            except (ValueError, OSError, RuntimeError) as exc:
+                storage.cleanup()
+                self._workflow_notice('warning', '无法生成工作组附件', str(exc))
+                return
+        remember_dialog_path('export', target)
+
+        def save(progress, cancelled):
+            progress(10, '正在写入源文件与各文件分析参数…')
+            try:
+                write_group(target, entries, active, attachments=attachments,
+                            check_cancel=lambda: self._check_workspace_cancel(cancelled))
+            finally:
+                if storage is not None:
+                    storage.cleanup()
+
+        self._run_background_task('导出工作组', save,
+                                  lambda _: self._show_status(f'已导出 {target.name}', 7000))
+
+    def import_file_workspace(self):
+        if self._workspace_busy():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, '导入工作组', dialog_initial_path('import'), '工作组 (*.zip)')
+        if not path:
+            return
+        append = False
+        if self._workspace_files:
+            dialog = QMessageBox(QMessageBox.Icon.Question, '导入工作组',
+                                 '怎样导入这组文件？', QMessageBox.StandardButton.Cancel, self)
+            replace_group = dialog.addButton('替换当前组', QMessageBox.ButtonRole.DestructiveRole)
+            append_group = dialog.addButton('追加到当前组', QMessageBox.ButtonRole.AcceptRole)
+            dialog.exec()
+            chosen = dialog.clickedButton()
+            if chosen not in (replace_group, append_group):
+                return
+            append = chosen is append_group
+        self._capture_workspace_file()
+        previous = list(self._workspace_files) if append else []
+        suffixes = supported_suffixes()
+        remember_dialog_path('import', path)
+
+        def load(progress, cancelled):
+            progress(10, '正在解包并校验工作组…')
+            return read_group(path, suffixes, check_cancel=lambda: self._check_workspace_cancel(cancelled))
+
+        def ready(result):
+            entries, active = result
+            self._workspace_group_pending_open = (previous + entries, len(previous) + active)
+
+        self._run_background_task('导入工作组', load, ready)
+
+    def _finish_file_workspace_task(self):
+        pending = getattr(self, '_workspace_group_pending_open', None)
+        self._workspace_group_pending_open = None
+        self._refresh_file_workspace()
+        if pending:
+            self._open_workspace_item(*pending)

@@ -201,46 +201,50 @@ class ReportingMixin:
             return
         remember_dialog_path('export', path)
         try:
-            self._ensure_all_high_order_models()
-            tx, ty, tz = self.get_final_transformed_data(self.df_raw)
-            raw_tz = tz
-            analysis_z = getattr(self, '_analysis_z_full', None)
-            if analysis_z is not None and len(analysis_z) == len(tz):
-                tz = np.asarray(analysis_z, dtype=float)
-            fx, fy, fz = tx[self.active_idx], ty[self.active_idx], tz[self.active_idx]
-            zero_origin_enabled = self._export_origin_zero_active_points_enabled()
-            dx, dy = self._export_origin_offset(fx, fy)
-            tx_s, ty_s = tx - dx, ty - dy
-            metrics = self.compute_plane_metrics(
-                tx_s[self.active_idx], ty_s[self.active_idx], fz)
-            pipeline_text = " -> ".join(self.transform_pipeline) if self.transform_pipeline else "原始状态"
-            filter_text = self.cb_filter.currentText()
-            if self.cb_filter.currentIndex() == 2:
-                filter_text += f" (k={self.spin_k.value()}, 阈值={self.spin_thresh.value()}µm)"
-            elif self.cb_filter.currentIndex() == 3:
-                filter_text += (f" (残差基准={self.cb_sigma_residual.currentText()}, "
-                                f"σ={self.spin_sigma.value()}, 迭代上限={self.spin_sigma_iter.value()})")
-            elif self.cb_filter.currentIndex() == 4:
-                filter_text += f" (空间σ={self.spin_gaussian_sigma.value():.4g} mm, 不补孔)"
-            fig = self._render_report_figure(
-                self.current_source_name, tx_s, ty_s, tz, self.active_idx, metrics,
-                self.n_filtered, pipeline_text, filter_text, self.import_info,
-                getattr(self, 'display_surface_mode', 'raw'),
-                render_config={'xy_mode': self.canvas.xy_mode.currentData(),
-                               'color_scale_mode': self.cb_color_scale.currentData(),
-                               'xy_raster_max_side': 1200},
-                roi_info=self._roi_report_info(
-                    tx, ty, raw_tz, matrix_rc=self._matrix_rc_for_current_data(),
-                    topology_domain_mask=self.manual_mask),
-                overview_idx=np.flatnonzero(self.manual_mask),
-                roi_mask_all=(getattr(self, '_effective_roi_mask_cache', None)
-                              if self._roi_is_active() else np.ones(len(tz), dtype=bool)),
-                xy_offset=(dx, dy) if zero_origin_enabled else None)
+            fig = self._render_current_single_report()
             fig.savefig(path, dpi=150)
             self.statusBar().showMessage(f"已导出报告图: {path}", 6000)
             QMessageBox.information(self, "导出成功", f"测量报告图已导出：\n{path}")
         except Exception as e:
             QMessageBox.critical(self, "导出失败", str(e))
+
+    def _render_current_single_report(self):
+        self._ensure_all_high_order_models()
+        tx, ty, tz = self.get_final_transformed_data(self.df_raw)
+        raw_tz = tz
+        analysis_z = getattr(self, '_analysis_z_full', None)
+        if analysis_z is not None and len(analysis_z) == len(tz):
+            tz = np.asarray(analysis_z, dtype=float)
+        fx, fy, fz = tx[self.active_idx], ty[self.active_idx], tz[self.active_idx]
+        zero_origin_enabled = self._export_origin_zero_active_points_enabled()
+        dx, dy = self._export_origin_offset(fx, fy)
+        tx_s, ty_s = tx - dx, ty - dy
+        metrics = self.compute_plane_metrics(
+            tx_s[self.active_idx], ty_s[self.active_idx], fz)
+        pipeline_text = " -> ".join(self.transform_pipeline) if self.transform_pipeline else "原始状态"
+        filter_text = self.cb_filter.currentText()
+        if self.cb_filter.currentIndex() == 2:
+            filter_text += f" (k={self.spin_k.value()}, 阈值={self.spin_thresh.value()}µm)"
+        elif self.cb_filter.currentIndex() == 3:
+            filter_text += (f" (残差基准={self.cb_sigma_residual.currentText()}, "
+                            f"σ={self.spin_sigma.value()}, 迭代上限={self.spin_sigma_iter.value()})")
+        elif self.cb_filter.currentIndex() == 4:
+            filter_text += f" (空间σ={self.spin_gaussian_sigma.value():.4g} mm, 不补孔)"
+        fig = self._render_report_figure(
+            self.current_source_name, tx_s, ty_s, tz, self.active_idx, metrics,
+            self.n_filtered, pipeline_text, filter_text, self.import_info,
+            getattr(self, 'display_surface_mode', 'raw'),
+            render_config={'xy_mode': self.canvas.xy_mode.currentData(),
+                           'color_scale_mode': self.cb_color_scale.currentData(),
+                           'xy_raster_max_side': 1200},
+            roi_info=self._roi_report_info(
+                tx, ty, raw_tz, matrix_rc=self._matrix_rc_for_current_data(),
+                topology_domain_mask=self.manual_mask),
+            overview_idx=np.flatnonzero(self.manual_mask),
+            roi_mask_all=(getattr(self, '_effective_roi_mask_cache', None)
+                          if self._roi_is_active() else np.ones(len(tz), dtype=bool)),
+            xy_offset=(dx, dy) if zero_origin_enabled else None)
+        return fig
 
     def save_file(self):
         if self.df_raw is None or self.active_idx is None: return

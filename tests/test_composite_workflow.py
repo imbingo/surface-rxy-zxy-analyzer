@@ -78,6 +78,10 @@ class CompositeTests(unittest.TestCase):
                                ('base2', '单层.csv'), ('base', 'control.csv'),
                                ('measure', 'target.csv')):
             copyfile(self.files[role], sample / filename)
+        target = sample / 'target.csv'
+        frame = pd.read_csv(target)
+        frame['Z'] *= 1000
+        frame.rename(columns={'Z': 'Z (um)'}).to_csv(target, index=False)
         duplicate = self.root / 'batch' / 'item-b'
         duplicate.mkdir()
         for name in ('三层_1.csv', '三层_2.csv', '两层.csv'):
@@ -117,6 +121,10 @@ class CompositeTests(unittest.TestCase):
             self.assertIsNone(self.w.gap_result)
             self.assertEqual(self.w.parallel_base['name'], 'control.csv')
             self.assertEqual(self.w.parallel_measure['name'], 'target.csv')
+            self.assertIn('解析单位 · X mm / Y mm / Z mm', self.w.lbl_stack_status.text())
+            self.assertIn('解析单位 · X mm / Y mm / Z µm', self.w.lbl_parallel_measure_status.text())
+            self.assertEqual(Path(self.w.lbl_parallel_measure_status.toolTip()), target)
+            np.testing.assert_allclose(self.w.parallel_measure['z'][0], 1.7)
             self.assertIsNone(self.w.df_raw)
             self.assertIsNotNone(self.w.data_base1['single_recipe'])
             self.assertEqual(self.w.settings.value('layer_folder_scan/parallelism/base'), 'CONTROL')
