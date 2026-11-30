@@ -56,6 +56,12 @@ access private main-window attributes. API v1 provides:
 - `current_layer_snapshot()` — active single-layer X/Y/Z values in mm, source
   name/path, point count, import metadata, sample status, and metric quality.
   It raises `ValueError` when analysis is unavailable.
+- `current_thickness_input_snapshots()` — optional capability
+  `thickness_input_snapshots_v1`. Copies the three original membrane-thickness input records keyed
+  by `stack`, `base1`, and `base2`, with XY offsets in mm relative to the fixed
+  stack. Raises `ValueError` when an input is missing or the host is busy.
+  The records contain unshifted coordinates and are independent of later
+  edits in the thickness module.
 - `confirm_estimated_metrics(action)` — apply the app's estimated-metric write
   confirmation before snapshotting.
 - `run_task(name, fn, on_success, on_error=None, on_cancel=None)` — `fn` receives
@@ -94,3 +100,19 @@ Validate a package with
 `python -m surface_analyzer --check-module-extension <extension-directory>`.
 Build the VIG image extension installer with
 `powershell -File scripts/build_module_extension.ps1`.
+
+### Reuse thickness inputs in VIG
+
+In the thickness page assign the three-layer total to the stack, the two-layer
+total to base 1, and the top electrode thickness to base 2. Finish XY
+registration if needed. In VIG select **复用膜厚三层输入与配准** and confirm
+the three destination slots and the displayed offsets. A thickness subtraction
+result is not required.
+
+VIG keeps the original two-layer XY reference. It subtracts the thickness
+offset of base 1 from each thickness offset before matching, including a fixed
+stack offset of zero. Existing mid and low inputs and the VIG tolerance still
+apply. Source and applied offsets are included in result provenance.
+The linked in-memory snapshots are for interactive use until composite Recipe
+can replay their alignment. Earlier hosts without the snapshot API continue
+to support individually written slots.

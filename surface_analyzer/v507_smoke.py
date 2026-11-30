@@ -12,9 +12,9 @@ def run(extension, output):
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     import numpy as np
     import pandas as pd
-    from PyQt6.QtCore import QSettings, Qt
+    from PyQt6.QtCore import QSettings, Qt, QTimer
     from PyQt6.QtGui import QPalette
-    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication, QMessageBox
     from .app import SurfaceAnalyzerPro
     from .composite_runner import process_group, load_snapshot
     from .composite_recipe import required_roles
@@ -168,6 +168,25 @@ def run(extension, output):
                 assert np.isclose(frame.X_mm.min(),0.) and np.isclose(frame.Y_mm.min(),0.)
                 saved=load_snapshot(child_dir)
                 np.testing.assert_allclose(saved['result']['image'],original)
+                if hasattr(module, 'reuse_registered_inputs'):
+                    window.data_stack = deepcopy(module.slots['three'])
+                    window.data_base1 = deepcopy(module.slots['two'])
+                    window.data_base2 = deepcopy(module.slots['up'])
+                    for record, dx, dy in ((window.data_base1, .25, -.15),
+                                           (window.data_base2, -.4, .3)):
+                        record.update(x=record['x'] - dx, y=record['y'] - dy,
+                                      offset_x=dx, offset_y=dy, registration_mode='manual')
+                    def confirm_reuse():
+                        dialog = application.activeModalWidget()
+                        dialog.button(QMessageBox.StandardButton.Yes).click()
+
+                    QTimer.singleShot(0, confirm_reuse)
+                    assert module.reuse_registered_inputs()
+                    linked = module.compute_snapshot(module.slots, recipe)
+                    np.testing.assert_allclose(linked['image'], original)
+                    assert linked['n_points'] == len(original)
+                    assert linked['input_traces']['up']['thickness_input']['registration_mode'] == 'manual'
+                    payload['vig_thickness_registration_reuse'] = True
                 payload.update(vig_loaded=True,vig_four_graphs=True,secondary_copy=True,
                                vig_child=True,electrode_file_fixed_modes=True,points=len(original))
             else:

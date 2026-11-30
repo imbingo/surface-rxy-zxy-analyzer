@@ -356,6 +356,38 @@ def _record_arrays(record, label):
     return x, y, z
 
 
+def reuse_thickness_inputs(records):
+    """Re-express owned thickness input snapshots in the raw two-layer XY frame."""
+    roles = {'two': 'base1', 'three': 'stack', 'up': 'base2'}
+    offsets = {
+        role: np.array([record.get('offset_x', 0.0), record.get('offset_y', 0.0)], dtype=float)
+        if role != 'stack' else np.zeros(2)
+        for role, record in records.items()
+    }
+    if not all(np.isfinite(offset).all() for offset in offsets.values()):
+        raise ValueError('膜厚配准偏移必须为有限的 XY 数值。')
+    inputs = {}
+    for slot, role in roles.items():
+        record = records[role]
+        x, y, z = _record_arrays(record, role)
+        dx, dy = offsets[role] - offsets['base1']
+        inputs[slot] = {
+            **record, 'x': x + dx, 'y': y + dy, 'z': z, 'n': len(z),
+            'offset_x': 0.0, 'offset_y': 0.0,
+            'source_path': record.get('source_path') or (record.get('import_info') or {}).get('source_path', ''),
+            'single_recipe': None,
+            'thickness_input': {
+                'role': role,
+                'source_offset_mm': offsets[role].tolist(),
+                'two_layer_source_offset_mm': offsets['base1'].tolist(),
+                'applied_offset_mm': [float(dx), float(dy)],
+                'registration_mode': 'reference' if role == 'stack' else record.get('registration_mode', 'none'),
+                'source_single_recipe': record.get('single_recipe'),
+            },
+        }
+    return inputs
+
+
 def _record_name(record, fallback):
     return str(record.get('name') or fallback)
 

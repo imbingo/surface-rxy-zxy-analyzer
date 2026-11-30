@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import importlib.util
 import json
 import os
@@ -13,7 +14,7 @@ from .format_extensions import _version
 from .version import APP_VERSION
 
 API_VERSION = 1
-CAPABILITIES = frozenset({'xyz_selection_v1'})
+CAPABILITIES = frozenset({'xyz_selection_v1', 'thickness_input_snapshots_v1'})
 
 
 def validate_module_object(module, entry):
@@ -189,6 +190,16 @@ class ModuleHost:
         record.setdefault(
             'source_path', str((record.get('import_info') or {}).get('source_path') or ''))
         return record
+
+    def current_thickness_input_snapshots(self):
+        """Copy the three original membrane-thickness inputs and their XY registration."""
+        window = self.__window
+        if window._task_thread is not None:
+            raise ValueError('请等待当前任务完成，再复用膜厚输入。')
+        records = dict(stack=window.data_stack, base1=window.data_base1, base2=window.data_base2)
+        if any(record is None for record in records.values()):
+            raise ValueError('请先在膜厚页写入堆叠总成、单片 1 和单片 2。')
+        return deepcopy(records)
 
     def save_composite_recipe(self, module):
         return self.__window.save_composite_recipe(module)

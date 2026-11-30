@@ -24,7 +24,7 @@ from surface_analyzer import APP_VERSION
 from surface_analyzer.theme import is_dark
 from surface_analyzer.workers import TaskCancelled
 
-from .engine import compute_vig_image
+from .engine import compute_vig_image, reuse_thickness_inputs
 
 _EXTENSION_MANIFEST = json.loads(
     Path(__file__).with_name('extension.json').read_text(encoding='utf-8'))
@@ -91,6 +91,11 @@ class VigImageModule:
         note.setObjectName('mutedNote')
         note.setWordWrap(True)
         layout.addWidget(note)
+        self.btn_reuse_thickness = QPushButton('复用膜厚三层输入与配准')
+        self.btn_reuse_thickness.setToolTip('将膜厚堆叠总成、单片 1、单片 2 分别复制到三层、两层和 t_up。')
+        self.btn_reuse_thickness.clicked.connect(self.reuse_registered_inputs)
+        self.btn_reuse_thickness.setVisible(callable(getattr(self.host, 'current_thickness_input_snapshots', None)))
+        layout.addWidget(self.btn_reuse_thickness)
 
         group_two = self._group("1. 两层总厚（mid+low）")
         self._slot_row(group_two, 'two', '两层总厚')
@@ -125,6 +130,7 @@ class VigImageModule:
         layout.addStretch(1)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         controls = [self.btn_calculate, self.tolerance_spin, self.btn_secondary, self.btn_save_composite, self.btn_run_composite]
+        controls.append(self.btn_reuse_thickness)
         controls.extend(self.set_buttons.values())
         controls.extend(self.clear_buttons.values())
         controls.extend(self.thickness_spins.values())
@@ -241,7 +247,46 @@ class VigImageModule:
                     label.setText("未设置")
             else:
                 label.setText(f"逐点：{record['name']} ({record['n']:,} 点)")
+            if record and (trace := record.get('thickness_input')):
+                dx, dy = trace['applied_offset_mm']
+                label.setText(label.text() + f'\n膜厚配准 · ΔX {dx:+g} / ΔY {dy:+g} mm')
             label.setToolTip(label.text())
+
+    def reuse_registered_inputs(self):
+        snapshot = getattr(self.host, 'current_thickness_input_snapshots', None)
+        if not callable(snapshot) or self._task_running:
+            return False
+        try:
+            inputs = reuse_thickness_inputs(snapshot())
+        except ValueError as exc:
+            self.host.status(str(exc))
+            return False
+
+        rows = []
+        for slot, label in (('three', '堆叠总成 → 三层总厚'), ('two', '单片 1 → 两层总厚'),
+                            ('up', '单片 2 → t_up')):
+            record = inputs[slot]
+            dx, dy = record['thickness_input']['applied_offset_mm']
+            rows.append(f"{label}：{record['name']}（{record['n']:,} 点）\n"
+                        f"    相对两层坐标 ΔX {dx:+g} / ΔY {dy:+g} mm")
+        if any(self.slots[key] is not None for key in inputs):
+            rows.append('确认后将替换已有的三层、两层及 t_up 槽。')
+        rows.append('t_mid、t_low 和 VIG 匹配容差沿用当前设置。请确认逐点电极厚度使用两层参考坐标。')
+        dialog = QMessageBox(QMessageBox.Icon.Question, '复用膜厚输入与配准', '',
+                             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                             self.btn_reuse_thickness)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText('\n'.join(rows))
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.setStyleSheet('QMessageBox { background-color: palette(window); }'
+                             'QLabel { color: palette(window-text); font-size: 14px; }')
+        if dialog.exec() != QMessageBox.StandardButton.Yes:
+            return False
+        self.slots.update(inputs)
+        self._invalidate_result()
+        self._sync_slot_labels()
+        self.host.status('已复用膜厚三份输入及 XY 配准，可以计算 VIG。')
+        return True
 
     def write_slot(self, slot):
         if not self.host.confirm_estimated_metrics(f'写入 VIG {slot} 数据槽'):
@@ -281,7 +326,7 @@ class VigImageModule:
     @staticmethod
     def _trace_payload(payload, records):
         payload['input_traces'] = {key: {field: deepcopy(record.get(field)) for field in
-            ('name','single_recipe','metric_quality','import_info','source_path')}
+            ('name','single_recipe','metric_quality','import_info','source_path','thickness_input')}
             for key,record in records.items() if record is not None}
         return payload
 
@@ -467,6 +512,12 @@ class VigImageModule:
             control.setEnabled(not busy)
         if hasattr(self, 'tolerance_spin'):
             self.tolerance_spin.setEnabled(not busy)
+        if hasattr(self, 'btn_reuse_thickness'):
+            self.btn_reuse_thickness.setEnabled(not busy)
+            linked = any(record and record.get('thickness_input') for record in self.slots.values())
+            self.btn_save_composite.setEnabled(not busy and not linked)
+            self.btn_save_composite.setToolTip(
+                '当前输入包含膜厚配准快照。组合 Recipe 尚不能重放这组偏移。' if linked else '')
         if hasattr(self, 'btn_secondary'):
             self.btn_secondary.setEnabled(not busy and self.result is not None)
         if hasattr(self, 'btn_calculate'):
@@ -577,7 +628,11 @@ class VigImageModule:
             f"导出坐标原点 {origin_line}",
         ]
         for key, trace in payload.get('input_traces', {}).items():
-            single = trace.get('single_recipe')
+            link = trace.get('thickness_input')
+            if link:
+                dx, dy = link['applied_offset_mm']
+                left_lines.append(f'{key} 复用膜厚配准 · ΔX {dx:+g} / ΔY {dy:+g} mm')
+            single = link.get('source_single_recipe') if link else trace.get('single_recipe')
             if not single:
                 left_lines.append(f"{key} 参数: 未记录可重放单层参数（内存或旧槽）；来源与质量见 CSV")
                 continue
