@@ -510,28 +510,22 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         ab.addWidget(self.header_source)
         ab.addStretch()
 
-        self.btn_import_recipe = QPushButton("Recipe 管理")
-        self.btn_import_recipe.setToolTip("搜索、收藏及快速加载 Recipe；支持从文件导入到本机配方库。")
-        self.btn_export_recipe = QPushButton("保存 Recipe")
-        self.btn_export_recipe.setToolTip("保存当前单位、列映射、物料旋转组合、滤波、ROI、大文件显示和Gap参数。")
-        recipe_save_menu = QMenu(self.btn_export_recipe)
-        recipe_save_menu.addAction('保存当前参数到 Recipe 库', self.save_recipe_to_library)
-        recipe_save_menu.addAction('导出当前参数到文件…', self.export_recipe)
+        self.btn_import_recipe = QPushButton('Recipe')
+        self.btn_import_recipe.setToolTip('选择一个单层 Recipe 直接应用。')
+        bind_icon(self.btn_import_recipe, lambda: workspace_icon('recipe'))
+        from .recipe_dialog import RecipeQuickMenu
+        self.btn_import_recipe.setMenu(RecipeQuickMenu(self))
+
+        self.btn_other = QPushButton('其他')
+        other_menu = QMenu(self.btn_other)
+        other_menu.addAction('判定规格…', self.open_judgment_spec_dialog)
+
         def show_extensions():
             from .extension_dialog import ExtensionDialog
-            ExtensionDialog(
-                self, module_registry=self.module_extension_registry).exec()
-        recipe_save_menu.addSeparator()
-        recipe_save_menu.addAction('扩展管理…', show_extensions)
-        self.btn_export_recipe.setMenu(recipe_save_menu)
-        self.btn_import_recipe.setText("Recipe")
-        bind_icon(self.btn_import_recipe, lambda: workspace_icon("recipe"))
-        recipe_menu = QMenu(self.btn_import_recipe)
-        recipe_menu.addAction("Recipe 管理", self.open_recipe_manager)
-        recipe_menu.addMenu(recipe_save_menu).setText("保存 / 导出 Recipe")
-        recipe_menu.addAction("判定规格…", self.open_judgment_spec_dialog)
-        self.btn_import_recipe.setMenu(recipe_menu)
-        self.btn_export_recipe.hide()
+            ExtensionDialog(self, module_registry=self.module_extension_registry).exec()
+
+        other_menu.addAction('扩展管理…', show_extensions)
+        self.btn_other.setMenu(other_menu)
         layout_short = {
             'point_table': 'XYZ', 'pixel_xy': 'Pixel XY',
             'height_matrix': 'Z矩阵', 'zygo_xyz': 'Zygo'
@@ -549,9 +543,15 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         self.btn_system_frame.setChecked(self.use_system_frame)
         self.btn_system_frame.setToolTip("使用 Windows 原生标题栏和窗口边框；修改后立即生效并自动记忆。")
         self.btn_system_frame.toggled.connect(self._set_system_frame_enabled)
-        recipe_menu.addAction(self.btn_system_frame.text(), self.btn_system_frame.click)
+        frame_action = other_menu.addAction('系统边框')
+        frame_action.setCheckable(True)
+        frame_action.setChecked(self.use_system_frame)
+        frame_action.toggled.connect(self.btn_system_frame.setChecked)
+        self.btn_system_frame.toggled.connect(frame_action.setChecked)
+        other_menu.addSeparator()
+        other_menu.addAction('检查更新…', self.check_for_updates)
         self.btn_system_frame.hide()
-        for b in (self.btn_import_recipe, self.btn_export_recipe, self.btn_bigfile_settings,
+        for b in (self.btn_import_recipe, self.btn_other, self.btn_bigfile_settings,
                   self.btn_recent_files, self.btn_system_frame):
             b.setFixedHeight(30)
             ab.addWidget(b)
@@ -819,7 +819,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         self._task_controls = [
             self.canvas.xy_mode, self.canvas.xy_resolution,
             self.btn_export_report, self.module_rail, self.top_import_button, self.btn_point_query, self.btn_open, self.btn_reset_all, self.btn_batch, self.btn_apply_map, self.btn_save,
-            self.btn_calc_gap, self.btn_calc_parallel, self.btn_import_recipe, self.btn_export_recipe,
+            self.btn_calc_gap, self.btn_calc_parallel, self.btn_import_recipe, self.btn_other,
             self.btn_roi_mouse, self.btn_del, self.btn_undo_del,
         ]
         for optional_control in (
@@ -945,6 +945,41 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
             return  # A later task cleanup will resume a still-pending request.
         self._pending_sigma_reanalysis = False
         self.update_analysis()
+
+    def check_for_updates(self):
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        from .update_check import check_stable_version
+        from .workers import TaskCancelled
+
+        if self._task_thread is not None:
+            return
+
+        def check(progress, cancelled):
+            if cancelled.is_set():
+                raise TaskCancelled()
+            progress(25, '正在读取 GitHub 正式版信息…')
+            return check_stable_version(self.APP_VERSION)
+
+        def checked(result):
+            available, version, url = result
+            if not available:
+                self._show_status(f'当前版本 {self.APP_VERSION}，GitHub 最新正式版 {version}。', 7000)
+                QMessageBox.information(self, '检查更新',
+                                        f'当前版本 {self.APP_VERSION}，GitHub 最新正式版 {version}。')
+                return
+            dialog = QMessageBox(QMessageBox.Icon.Information, '发现新版本',
+                                 f'当前版本 {self.APP_VERSION}，最新正式版 {version}。',
+                                 QMessageBox.StandardButton.Close, self)
+            open_release = dialog.addButton('前往 Release 下载', QMessageBox.ButtonRole.ActionRole)
+            dialog.exec()
+            if dialog.clickedButton() is open_release and not QDesktopServices.openUrl(QUrl(url)):
+                QMessageBox.warning(self, '无法打开浏览器', f'请在浏览器打开以下地址。\n{url}')
+
+        self._run_background_task(
+            '检查更新', check, checked,
+            on_error=lambda message: QMessageBox.warning(
+                self, '暂时无法检查更新', f'未能读取 GitHub 正式版信息。\n{message}'))
 
     def _set_system_frame_enabled(self, enabled):
         self.use_system_frame = bool(enabled)

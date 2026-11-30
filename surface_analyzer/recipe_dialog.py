@@ -4,9 +4,149 @@ from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLineEdit, QComboBox,
                             QTreeWidget, QTreeWidgetItem, QHeaderView, QPushButton,
-                            QLabel, QFileDialog, QMessageBox)
+                            QLabel, QFileDialog, QMessageBox, QMenu, QWidget, QWidgetAction)
 from .recipe_library import atomic_json, read_recipe
 from .dialog_paths import dialog_initial_path, remember_dialog_path
+
+
+class RecipeQuickMenu(QMenu):
+    """Search and run recipes from the toolbar."""
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.owner = owner
+        self.entries = []
+        self._activation_ready = False
+        host = QWidget(self)
+        host.setMinimumWidth(590)
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(8)
+        heading = QHBoxLayout()
+        title = QLabel('快速切换配方')
+        title.setObjectName('stepTitle')
+        heading.addWidget(title)
+        heading.addStretch()
+        heading.addWidget(QLabel('单击条目应用或配置'))
+        layout.addLayout(heading)
+        self.search = QLineEdit()
+        self.search.setAccessibleName('搜索配方')
+        self.search.setPlaceholderText('搜索配方名称或类型')
+        self.search.setClearButtonEnabled(True)
+        layout.addWidget(self.search)
+        self.tree = QTreeWidget()
+        self.tree.setAccessibleName('快速切换配方')
+        self.tree.setHeaderLabels(('配方名称', '类型', '点击后'))
+        self.tree.setRootIsDecorated(False)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setFixedHeight(280)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column, width in ((1, 130), (2, 105)):
+            self.tree.header().setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            self.tree.setColumnWidth(column, width)
+        layout.addWidget(self.tree)
+        self.notice = QLabel()
+        self.notice.setWordWrap(True)
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.notice)
+        footer = QHBoxLayout()
+        for label, callback in (
+                ('从文件导入…', owner.import_recipe),
+                ('配方管理…', owner.open_recipe_manager),
+                ('保存当前配方', owner.save_recipe_to_library),
+                ('导出配方…', owner.export_recipe)):
+            button = QPushButton(label)
+            button.clicked.connect(lambda checked=False, run=callback: self._run(run))
+            footer.addWidget(button)
+        layout.addLayout(footer)
+        widget_action = QWidgetAction(self)
+        widget_action.setDefaultWidget(host)
+        self.addAction(widget_action)
+        self.aboutToShow.connect(self.refresh)
+        self.search.textChanged.connect(self.populate)
+        self.search.returnPressed.connect(self._activate_selected)
+        self.tree.itemClicked.connect(self._activate)
+        self.tree.itemActivated.connect(self._activate)
+
+    def refresh(self):
+        self._activation_ready = True
+        try:
+            self.entries, errors = self.owner._recipe_library().entries()
+            notice = f'{len(errors)} 份配方无法读取，详情见配方管理。' if errors else ''
+        except (OSError, ValueError) as exc:
+            self.entries = []
+            notice = f'无法读取配方库。{exc}'
+        self.notice.setText(notice)
+        self.notice.setVisible(bool(notice))
+        self.search.clear()
+        self.populate()
+        self.search.setFocus()
+
+    @staticmethod
+    def _type(entry):
+        kind = entry['kind']
+        return '单层' if kind == '单层 Recipe' else '组合 · ' + kind.split('组合', 1)[0]
+
+    def populate(self):
+        self.tree.clear()
+        query = self.search.text().strip().casefold()
+        if query:
+            groups = (('', [entry for entry in self.entries if query in
+                       f"{entry['name']} {self._type(entry)}".casefold()]),)
+        else:
+            fixed = [entry for entry in self.entries if entry['favorite']]
+            recent = [entry for entry in self.entries if entry['recent'] and not entry['favorite']][:8]
+            other = [entry for entry in self.entries if entry not in fixed and entry not in recent]
+            groups = (('已固定', fixed), ('最近使用', recent), ('其他配方', other))
+        current_path = getattr(self.owner, 'current_recipe_path', None)
+        for label, entries in groups:
+            if label and entries:
+                group = QTreeWidgetItem(self.tree, [label])
+                group.setFirstColumnSpanned(True)
+                group.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                font = group.font(0)
+                font.setBold(True)
+                group.setFont(0, font)
+            for entry in entries:
+                path = entry['path']
+                kind = self._type(entry)
+                current = kind == '单层' and path == current_path
+                title = ('★ ' if entry['favorite'] else '') + str(entry['name'])
+                action = '当前已应用' if current else '直接应用' if kind == '单层' else '配置运行…'
+                item = QTreeWidgetItem(self.tree, [title, kind, action])
+                item.setData(0, Qt.ItemDataRole.UserRole, str(path))
+                item.setToolTip(0, str(path))
+                if current:
+                    self.tree.setCurrentItem(item)
+        if not self.tree.topLevelItemCount():
+            empty = QTreeWidgetItem(self.tree, ['没有匹配的配方' if query else '暂无配方'])
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            empty.setFirstColumnSpanned(True)
+
+    def _activate_selected(self):
+        item = self.tree.currentItem()
+        if item is not None:
+            self._activate(item)
+            return
+        matches = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        matches = [item for item in matches if item.data(0, Qt.ItemDataRole.UserRole)]
+        if len(matches) == 1:
+            self._activate(matches[0])
+
+    def _activate(self, item, column=0):
+        path = item.data(0, Qt.ItemDataRole.UserRole)
+        if path and self._activation_ready:
+            self._activation_ready = False
+            single = item.text(1) == '单层'
+            self.hide()
+            if self.owner.load_library_recipe(path) and single:
+                self.owner.tabs.setCurrentIndex(0)
+
+    def _run(self, callback):
+        self._activation_ready = False
+        self.hide()
+        callback()
 
 
 class RecipeLibraryDialog(QDialog):

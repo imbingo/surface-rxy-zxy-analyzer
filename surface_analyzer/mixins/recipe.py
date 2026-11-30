@@ -49,8 +49,8 @@ class RecipeMixin:
     def _set_recipe_identity(self, name):
         self.current_recipe_name = str(name)
         short = str(name) if len(str(name)) <= 14 else str(name)[:13] + '…'
-        self.btn_import_recipe.setText('Recipe 管理' if self.width() < 1200 else 'Recipe · ' + short)
-        self.btn_import_recipe.setToolTip(f'参数来源：{name}\n打开 Recipe 管理；修改参数后请保存为新的 Recipe。')
+        self.btn_import_recipe.setText('Recipe' if self.width() < 1200 else 'Recipe · ' + short)
+        self.btn_import_recipe.setToolTip(f'参数来源：{name}\n点击选择 Recipe 直接应用。')
 
     def save_recipe_to_library(self):
         from PyQt6.QtWidgets import QInputDialog
@@ -63,6 +63,7 @@ class RecipeMixin:
             library = self._recipe_library()
             path = library.save(self._current_recipe_dict(), name)
             library.mark_used(path)
+            self.current_recipe_path = Path(path)
             self._set_recipe_identity(name)
             self._show_status(f'Recipe 已保存到本机库：{path.name}', 6000)
         except (OSError, ValueError) as exc:
@@ -83,6 +84,7 @@ class RecipeMixin:
                         self._show_status(f'组合任务已启动，但最近使用记录未保存：{exc}',8000)
                 return bool(started)
             self.apply_recipe(data, path_hint=name, show_message=False)
+            self.current_recipe_path = Path(path)
             self._set_recipe_identity(name)
             try:
                 self._recipe_library().mark_used(path)
@@ -213,6 +215,8 @@ class RecipeMixin:
                 if ret != QMessageBox.StandardButton.Yes:
                     return
             self.apply_recipe(recipe, path_hint=Path(path).name)
+            self.current_recipe_path = Path(path).resolve()
+            self._set_recipe_identity(str(recipe.get('library_metadata', {}).get('name') or Path(path).stem))
         except TaskCancelled:
             self._show_status('已取消 Recipe 公式回放，当前分析保持不变。',5000)
         except Exception as e:
