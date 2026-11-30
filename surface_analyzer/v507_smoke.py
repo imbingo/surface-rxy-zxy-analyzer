@@ -229,6 +229,8 @@ def run(extension, output):
             assert window.current_source_name == first.name
             assert window._workspace_files[active].storage is not None
             assert window.transform_pipeline == ['ROT180']
+            from PyQt6.QtTest import QTest
+            QTest.qWait(900)
             capture('single-file-workspace')
             payload['single_file_workspace_roundtrip'] = True
             window.close();window=None;application.processEvents()

@@ -37,8 +37,7 @@ class FileWorkspaceMixin:
         layout.addLayout(header)
 
         self._workspace_list = QListWidget()
-        self._workspace_list.setMinimumHeight(56)
-        self._workspace_list.setMaximumHeight(127)
+        self._workspace_list.setFixedHeight(56)
         self._workspace_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._workspace_list.customContextMenuRequested.connect(self._file_context_menu)
         self._workspace_list.itemClicked.connect(self._switch_workspace_item)
@@ -53,12 +52,18 @@ class FileWorkspaceMixin:
         listing.clear()
         for index, entry in enumerate(self._workspace_files):
             current = index == self._workspace_active
-            state = '当前查看' if current else '已保存状态' if entry.recipe else '待加载'
+            state = '当前查看' if current else '已查看' if entry.recipe else '待加载'
             item = QListWidgetItem(f'{entry.path.name}　·　{state}')
             item.setToolTip(str(entry.path))
             listing.addItem(item)
         if self._workspace_active is not None:
             listing.setCurrentRow(self._workspace_active)
+        if listing.count():
+            visible_rows = min(listing.count(), 3)
+            content_height = sum(listing.sizeHintForRow(i) for i in range(visible_rows))
+            listing.setFixedHeight(content_height + 2 * listing.frameWidth() + 2)
+        else:
+            listing.setFixedHeight(56)
         self._workspace_heading.setText(f'已打开文件（{len(self._workspace_files)}）')
         self._workspace_clear.setEnabled(bool(self._workspace_files) and self._task_thread is None)
 
