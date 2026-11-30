@@ -723,3 +723,83 @@ def test_review_fixes_slots_alerts_camera_zoom_and_export_guards(workspace, tmp_
     module._reset_view()
     assert (module.axes.elev, module.axes.azim) == (DEFAULT_3D_ELEVATION, DEFAULT_3D_AZIMUTH)
 
+def test_feature_centers_reject_radial_outliers_and_unreliable_geometry():
+    engine = importlib.import_module('extensions.generic-plane-fit.engine')
+    rng = np.random.default_rng(32)
+    directions = rng.normal(size=(120, 3))
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    center = np.array([230., -212., 11.])
+    radii = np.full(len(directions), 2.5)
+    radii[37] += .4
+    fitted = engine.fit_center(center + radii[:, None] * directions, 'sphere', 3)
+    np.testing.assert_allclose(fitted['center_mm'], center, atol=1e-9)
+    assert fitted['radius_mm'] == pytest.approx(2.5)
+    assert fitted['rejected_positions'].tolist() == [37]
+    assert fitted['center_shift_mm'] > 0
+
+    theta = np.linspace(0, 2 * np.pi, 40, endpoint=False)
+    circle = center + np.column_stack([np.cos(theta), np.zeros(len(theta)), np.sin(theta)])
+    result = engine.fit_center(circle, 'circle')
+    np.testing.assert_allclose(result['center_mm'], center, atol=1e-9)
+    assert result['diameter_mm'] == pytest.approx(2)
+    noisy_circle = circle.copy()
+    noisy_circle[7] += .2 * (circle[7] - center)
+    result = engine.fit_center(noisy_circle, 'circle', 3)
+    assert result['rejected_positions'].tolist() == [7]
+    np.testing.assert_allclose(result['center_mm'], center, atol=1e-9)
+    polar = np.linspace(.005, .03, len(theta))
+    cap = np.column_stack((np.sin(polar) * np.cos(theta),
+                           np.sin(polar) * np.sin(theta), np.cos(polar)))
+    with pytest.raises(ValueError, match='覆盖'):
+        engine.fit_center(center + cap, 'sphere')
+    with pytest.raises(ValueError, match='跨度'):
+        engine.fit_center(
+            center + np.column_stack([np.cos(theta / 100), np.zeros(len(theta)), np.sin(theta / 100)]),
+            'circle')
+    with pytest.raises(ValueError, match='同一截面'):
+        engine.fit_center(np.vstack((circle, circle + [0, .5, 0])), 'circle')
+
+
+def test_center_features_from_roi_build_both_frames(workspace, tmp_path):
+    qt, window, module, notices = workspace
+    rng = np.random.default_rng(35)
+    directions = rng.normal(size=(50, 3))
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    supports = np.array([[0., 0., 0.], [10., 0., 0.], [5., 8., 0.]])
+    holes = np.array([[25., 0., 1.], [25., 8., 2.]])
+    theta = np.linspace(0, 2 * np.pi, 20, endpoint=False)
+    ring = np.column_stack([np.cos(theta), np.sin(theta), np.zeros(len(theta))])
+    x, y = _grid(np.arange(3.), np.arange(3.))
+    a = np.column_stack((x + 35, y, np.zeros_like(x)))
+    b = np.column_stack((x + 45, y, .1 * y))
+    source = tmp_path / 'center-features.csv'
+    _load_points(source, np.vstack([*(point + directions for point in supports),
+                                   *(point + ring for point in holes), a, b]))
+    assert window.load_path(source)
+    _wait_for_work(qt, window)
+    for index, point in enumerate(np.vstack((supports, holes))):
+        _select(window, 'XY', point[:2] - 1.5, point[:2] + 1.5)
+        module.center_role.setCurrentIndex(index)
+        module.center_write.click()
+        _wait_for_work(qt, window)
+        np.testing.assert_allclose(module.centers[index]['fit']['center_mm'], point, atol=1e-8)
+
+    for index, start in enumerate((35, 45)):
+        _select(window, 'XY', (start - .1, -.1), (start + 2.1, 2.1))
+        module.write_slot(index)
+    module.compute()
+    _wait_for_work(qt, window)
+
+    module.coordinate_frame.setCurrentIndex(module.coordinate_frame.findData('sphere_centers'))
+    comparison = module._comparison(module.result)
+    assert comparison['ready']
+    np.testing.assert_allclose(comparison['delta_rx_ry_deg'], [np.degrees(np.arctan(.1)), 0], atol=1e-8)
+    module.coordinate_frame.setCurrentIndex(module.coordinate_frame.findData('hole_centers'))
+    comparison = module._comparison(module.result)
+    assert comparison['ready']
+    np.testing.assert_allclose(comparison['delta_rx_ry_deg'], [0, -np.degrees(np.arctan(.1))], atol=1e-8)
+    module.hole_axis.setCurrentIndex(1)
+    np.testing.assert_allclose(module._comparison(module.result)['basis_rows_in_source'], np.eye(3), atol=1e-8)
+    module.center_remove.click()
+    assert not module._comparison(module.result)['ready']
+    assert not notices

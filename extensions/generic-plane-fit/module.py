@@ -13,7 +13,7 @@ import numpy as np
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGridLayout, QGroupBox, QHBoxLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
 )
 
@@ -34,12 +34,13 @@ except ImportError:  # pragma: no cover - standalone fallback
 
 from .engine import (
     ANGLE_DEFINITION, NORMAL_DEFINITION, QUALITY_DEFINITION, angle_difference,
-    compare_in_base_frame, fit_plane, fit_plane_with_outlier_rejection, frame_rotation, normal_angles_in_frame, plane_angle_deg,
+    center_direction_frame, fit_center, compare_in_base_frame, fit_plane, fit_plane_with_outlier_rejection, frame_rotation, normal_angles_in_frame, plane_angle_deg,
     three_point_frame, two_plane_frame,
 )
 
 
 SLOTS = ('基准面 A', '测量面 B', '测量面 C')
+CENTER_ROLES = ('球 · 底边起点', '球 · 底边终点', '球 · 顶点', '孔 · 起点', '孔 · 终点')
 POINT_ORDERS = tuple(permutations(range(3)))
 COLORS = ('#4588c4', '#e7883a', '#35a083')
 METRICS = ('单位法向量 (X, Y, Z)', 'D (mm)', 'Rx (°)', 'Ry (°)', '有效点数',
@@ -108,6 +109,7 @@ class GenericPlaneFitModule:
         self.host = host
         self.slots = (None, None, None)
         self.point_orders = {}
+        self.centers = {}
         self.result = None
 
     @staticmethod
@@ -216,6 +218,15 @@ class GenericPlaneFitModule:
         self.coordinate_frame.addItem('基准面 A 坐标系', 'base')
         self.coordinate_frame.addItem('三点建基准 · 测 B', 'points')
         self.coordinate_frame.addItem('两面定基准 · 测 C', 'two_planes')
+        self.coordinate_frame.addItem('三个拟合球心建基准 · 测 B', 'sphere_centers')
+        self.coordinate_frame.addItem('基准面 A ＋ 两孔圆心 · 测 B', 'hole_centers')
+        self.hole_axis = NoWheelComboBox()
+        for axis in 'XY':
+            self.hole_axis.addItem(f'孔起点 → 终点定 +{axis}′', axis)
+        self.hole_axis_label = _label('孔连线方向')
+        self.hole_axis_label.setBuddy(self.hole_axis)
+        metrics.addWidget(self.hole_axis_label, 9, 0, 1, 2)
+        metrics.addWidget(self.hole_axis, 10, 0, 1, 2)
         frame_label = _label('比较坐标系', 'mutedNote')
         frame_label.setBuddy(self.coordinate_frame)
         metrics.addWidget(frame_label, 0, 0, 1, 2)
@@ -351,8 +362,38 @@ class GenericPlaneFitModule:
         self.residual_button = QPushButton('查看法向残差')
         self.residual_button.clicked.connect(lambda: self.view_choice.setCurrentIndex(4))
         feature_layout.addWidget(self.residual_button)
+        feature_layout.addWidget(_label('球心与孔圆心', 'stepTitle'))
+        self.center_role = NoWheelComboBox()
+        self.center_role.addItems(CENTER_ROLES)
+        feature_layout.addWidget(self.center_role)
+        self.center_filter = QCheckBox('迭代 Sigma 剔除')
+        feature_layout.addWidget(self.center_filter)
+        self.center_sigma = QDoubleSpinBox()
+        self.center_sigma.setRange(2.0, 6.0)
+        self.center_sigma.setSingleStep(0.5)
+        self.center_sigma.setValue(3.0)
+        self.center_sigma.setSuffix(' σ')
+        self.center_sigma.setEnabled(False)
+        self.center_filter.toggled.connect(self.center_sigma.setEnabled)
+        feature_layout.addWidget(self.center_sigma)
+        self.center_write = QPushButton('拟合当前 ROI 并写入')
+        self.center_write.clicked.connect(self._write_center)
+        feature_layout.addWidget(self.center_write)
+        self.center_remove = QPushButton('移除所选中心')
+        self.center_remove.clicked.connect(self._remove_center)
+        feature_layout.addWidget(self.center_remove)
+        self.center_details = QPushButton('查看中心拟合详情')
+        self.center_details.clicked.connect(self._show_center_details)
+        feature_layout.addWidget(self.center_details)
+        self.center_summary = _label('', 'mutedNote')
+        feature_layout.addWidget(self.center_summary)
+        self.center_role.currentIndexChanged.connect(self._update_center_summary)
+        self.hole_axis.currentIndexChanged.connect(self._change_frame_options)
+        self.host.register_task_controls((self.center_role, self.center_filter, self.center_sigma,
+                                          self.center_write, self.center_remove, self.center_details,
+                                          self.hole_axis))
         feature_layout.addStretch()
-        self.inspector.addWidget(feature_page)
+        self.inspector.addWidget(_scroll(feature_page))
 
         basis_page = QWidget()
         basis_layout = QVBoxLayout(basis_page)
@@ -536,6 +577,84 @@ class GenericPlaneFitModule:
         self._refresh_slots()
         self.render()
 
+    def _write_center(self):
+        index = self.center_role.currentIndex()
+        try:
+            snapshot = self.host.current_xyz_selection_snapshot()
+        except ValueError as exc:
+            self._set_message(str(exc), error=True)
+            return
+        kind = 'sphere' if index < 3 else 'circle'
+        sigma = self.center_sigma.value() if self.center_filter.isChecked() else None
+
+        def work(progress, cancelled):
+            def check_cancel():
+                if cancelled.is_set():
+                    raise TaskCancelled()
+
+            progress(15, f'处理{CENTER_ROLES[index]}')
+            fit = fit_center(snapshot['xyz'], kind, sigma, check_cancel)
+            fit['rejected_point_indices'] = snapshot['point_indices'][fit['rejected_positions']]
+            return {'snapshot': snapshot, 'fit': fit, 'kind': kind}
+
+        def accept(record):
+            self.centers[index] = record
+            self._set_message(f'已拟合并写入{CENTER_ROLES[index]}。')
+            self.render()
+            self.host.refresh_module_chrome()
+
+        self.host.run_task('拟合球心或孔圆心', work, accept,
+                           on_error=lambda error: self._set_message(
+                               f'拟合失败，已有中心保留。{error}', error=True),
+                           on_cancel=lambda: self._set_message('中心拟合已取消。'))
+
+    def _remove_center(self):
+        index = self.center_role.currentIndex()
+        self.centers.pop(index, None)
+        self._set_message(f'已移除{CENTER_ROLES[index]}。')
+        self.render()
+        self.host.refresh_module_chrome()
+
+    def _update_center_summary(self):
+        index = self.center_role.currentIndex()
+        record = self.centers.get(index)
+        self.center_remove.setEnabled(record is not None)
+        self.center_details.setEnabled(record is not None)
+        if record is None:
+            text = '先在主控选择单颗球的表面点，或单个孔的同一深度圆周点。'
+        else:
+            fit, snapshot = record['fit'], record['snapshot']
+            xyz = ', '.join(f'{v:.6f}' for v in fit['center_mm'])
+            text = (f"{snapshot['source_name']}\n中心 ({xyz}) mm\n"
+                    f"直径 {fit['diameter_mm']:.6f} mm · RMS {fit['rms_mm'] * 1000:.3f} µm\n"
+                    f"保留 {len(fit['retained_positions'])}/{len(snapshot['xyz'])} 点 · "
+                    f"中心移动 {fit['center_shift_mm'] * 1000:.3f} µm")
+            if fit['warnings']:
+                text += '\n' + '\n'.join(fit['warnings'])
+        self.center_summary.setText(text)
+
+    def _show_center_details(self):
+        record = self.centers.get(self.center_role.currentIndex())
+        if record is None:
+            return
+        fit = record['fit']
+        dialog = QDialog(self.center_details)
+        dialog.setWindowTitle('中心拟合详情')
+        dialog.resize(580, 380)
+        layout = QVBoxLayout(dialog)
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        rejected = ', '.join(str(i) for i in fit['rejected_point_indices']) or '无'
+        details.setPlainText(
+            self.center_summary.text() + f"\n剔除前 RMS {fit['initial_rms_mm'] * 1000:.3f} µm"
+            f"\nSigma 阈值 {fit['sigma'] if fit['sigma'] is not None else '关闭'}"
+            f"\n剔除点（源点索引）{rejected}")
+        layout.addWidget(details)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
     def _filter_changed(self):
         if self.result is not None:
             self.result = None
@@ -664,6 +783,7 @@ class GenericPlaneFitModule:
             self.view_choice.setCurrentIndex(0)
 
     def _update_inspector(self):
+        self._update_center_summary()
         count = self._active_slot_count()
         index = max(0, min(self.inspect_slot.currentIndex(), count - 1))
         slot = self.slots[index]
@@ -819,6 +939,10 @@ class GenericPlaneFitModule:
     def _change_frame(self, *, preserve_projection_limits=False):
         mode = self.coordinate_frame.currentData()
         use_third = mode == 'two_planes'
+        self.slot_groups[0].setVisible(mode != 'sphere_centers')
+        self.table_headers[0].setVisible(mode != 'sphere_centers')
+        for label in self.values[0]:
+            label.setVisible(mode != 'sphere_centers')
         self.slot_groups[0].setTitle({
             'points': '基准 A · 三个定位点', 'two_planes': '基准面 A · X′ 参考',
         }.get(mode, SLOTS[0]))
@@ -846,10 +970,37 @@ class GenericPlaneFitModule:
             'ready': False,
         }
         a, b, c = result['fits'] if result else (None, None, None)
-        if a and b and result['common_frame']:
+        if a and b and result['common_frame'] and mode != 'sphere_centers':
             angle = plane_angle_deg(a.normal, b.normal)
             comparison['ab_plane_angle_deg'] = angle
             comparison['ab_perpendicularity_error_deg'] = 90 - angle
+        if mode in ('sphere_centers', 'hole_centers'):
+            indices = range(3) if mode == 'sphere_centers' else range(3, 5)
+            records = [self.centers.get(i) for i in indices]
+            if not all(records):
+                comparison['error'] = '请先在「测量特征」中拟合并写入该基准所需的中心。'
+                return comparison
+            frame_id = records[0]['snapshot']['frame_id']
+            required_slots = self.slots[1:2] if mode == 'sphere_centers' else self.slots[:2]
+            if any(record['snapshot']['frame_id'] != frame_id for record in records) or any(
+                    slot is not None and slot['frame_id'] != frame_id for slot in required_slots):
+                comparison['error'] = '中心和参与比较的测面必须来自同一次 XYZ 列映射。'
+                return comparison
+            xyz = np.stack([record['fit']['center_mm'] for record in records])
+            comparison['center_roles'] = [CENTER_ROLES[i] for i in indices]
+            try:
+                if mode == 'sphere_centers':
+                    comparison.update(three_point_frame(xyz), ordered_points_mm=xyz)
+                elif a is not None:
+                    comparison.update(center_direction_frame(a, *xyz, self.hole_axis.currentData()),
+                                      direction_points_mm=xyz)
+                else:
+                    comparison['error'] = '请写入并拟合基准面 A。'
+                if b is not None and 'basis_rows_in_source' in comparison:
+                    self._apply_frame_angles(comparison, b)
+            except ValueError as exc:
+                comparison['error'] = str(exc)
+            return comparison
         if mode == 'points':
             slot, measure = self.slots[:2]
             order = self.point_order.currentData()
@@ -950,6 +1101,7 @@ class GenericPlaneFitModule:
         point_slot = self.slots[2] if mode == 'two_planes' else self.slots[0]
         ordered_target = mode == 'two_planes' and point_slot is not None and len(point_slot['xyz']) == 3
         for visible, widgets in (
+                (mode == 'hole_centers', (self.hole_axis_label, self.hole_axis)),
                 (mode == 'base', (self.reference_label, self.reference_axis)),
                 (mode == 'points' or ordered_target, (self.point_order_label, self.point_order)),
                 (mode == 'two_planes', (self.frame_policy_label, self.frame_policy,
@@ -957,7 +1109,7 @@ class GenericPlaneFitModule:
             for widget in widgets:
                 widget.setVisible(visible)
         for label, axis in zip(self.delta_titles, 'xy'):
-            label.setText(f'{"R" if mode in ("points", "two_planes") else "ΔR"}{axis} (°)')
+            label.setText(f'{"R" if mode in ("points", "two_planes", "sphere_centers", "hole_centers") else "ΔR"}{axis} (°)')
         angle = comparison.get('ab_plane_angle_deg')
         if angle is None:
             feature = ''
@@ -984,8 +1136,12 @@ class GenericPlaneFitModule:
         self.basis_note.setVisible(bool(axes_text))
         if comparison['error']:
             note = comparison['error']
-        elif result and all(result['snapshots'][:2]) and not result['common_frame']:
+        elif mode != 'sphere_centers' and result and all(result['snapshots'][:2]) and not result['common_frame']:
             note = 'A、B 来自不同的列映射。请从同一次映射重写。'
+        elif mode == 'sphere_centers':
+            note = '三个拟合球心建立右手基准，读取 B 相对基准面的 Rx、Ry。'
+        elif mode == 'hole_centers':
+            note = 'A 面法向定 Z′，孔起点至终点的面内投影定所选正轴，读取 B 的倾角。'
         elif mode == 'points':
             note = '底边中点为原点 · 红 X′、绿 Y′、蓝 Z′。拟合测量面 B 后，读取其相对 X′Y′ 的倾角。'
         elif mode == 'two_planes':
@@ -1010,7 +1166,8 @@ class GenericPlaneFitModule:
         elif slot_errors:
             status = '；'.join(slot_errors)
             status_is_error = True
-        elif result and all(result['snapshots'][:2]) and not result['common_frame']:
+        elif (mode != 'sphere_centers' and result and all(result['snapshots'][:2])
+              and not result['common_frame']):
             status = 'A、B 来自不同的列映射。'
             status_is_error = True
         elif (mode == 'two_planes' and result and self.slots[2] is not None
@@ -1032,10 +1189,10 @@ class GenericPlaneFitModule:
         self.comparison_note.setText(status)
         self.comparison_note.setStyleSheet('color: #b42318; font-weight: 500;' if status_is_error else '')
         self.comparison_note.setVisible(bool(status))
-        dihedral = comparison.get('total_tilt_deg') if mode in ('points', 'two_planes') else angle
+        dihedral = comparison.get('total_tilt_deg') if mode in ('points', 'two_planes', 'sphere_centers', 'hole_centers') else angle
         self.dihedral_value.setText('—' if dihedral is None else f'{dihedral:.3f}')
         self.dihedral_value.setToolTip('C 与基准 X′Y′ 的夹角' if mode == 'two_planes' else
-                                        'B 与三点基准 X′Y′ 的夹角' if mode == 'points' else 'A 与 B 的夹角')
+                                        'B 与三点基准 X′Y′ 的夹角' if mode in ('points', 'sphere_centers', 'hole_centers') else 'A 与 B 的夹角')
         self.ab_angle_value.setText('—' if angle is None else f'{angle:.3f}')
         self.ab_angle_value.parentWidget().setVisible(mode == 'two_planes')
         for label, delta, sensitive in zip(self.delta_values, comparison['delta_rx_ry_deg'],
@@ -1078,12 +1235,13 @@ class GenericPlaneFitModule:
         candidates = point_slot is not None and len(point_slot['xyz']) == 3
         active_count = self._active_slot_count()
         active_fits = self.result['fits'][:active_count] if self.result else ()
-        if (self.result is None or not any(active_fits)) and not candidates:
+        if (self.result is None or not any(active_fits)) and not candidates and points is None:
             self._stroked_quivers = []
             self.scene_note.setText('拟合后的点集、平面及法向量将在此显示')
             self.scene.setCurrentWidget(self.scene_note)
             return
-        if self.result and all(self.result['fits'][:2]) and not self.result['common_frame'] and not candidates:
+        if (mode != 'sphere_centers' and self.result and all(self.result['fits'][:2])
+                and not self.result['common_frame'] and not candidates):
             self._stroked_quivers = []
             self.scene_note.setText('共同坐标图需要同一次映射的两份快照')
             self.scene.setCurrentWidget(self.scene_note)
@@ -1107,6 +1265,7 @@ class GenericPlaneFitModule:
                 for slot, fit in zip(self.slots, result_fits))
         rows = [(title, color, slot, fit) for title, color, slot, fit in
                 zip(SLOTS[:active_count], COLORS, self.slots, result_fits) if fit is not None
+                and (mode != 'sphere_centers' or (title == SLOTS[1] and not comparison['error']))
                 and (title != SLOTS[2] or comparison['error'] is None)]
         extents = []
         samples = []
@@ -1125,6 +1284,11 @@ class GenericPlaneFitModule:
                 point_annotations.append((point, label))
             extents.extend(candidate_xyz)
         if points is not None:
+            extents.extend(points)
+            if mode == 'sphere_centers':
+                for point, role in zip(points, ('底边起点', '底边终点', '顶点')):
+                    point_annotations.append((point, role))
+                    ax.text(*point, role, fontsize=9)
             triangle = points[[0, 1, 2, 0]]
             ax.plot(*triangle.T, color='#64748b')
             origin = point_frame['origin_mm_in_source']
@@ -1134,8 +1298,20 @@ class GenericPlaneFitModule:
                                                 point_frame['basis_rows_in_source']):
                 arrow = direction * size
                 ax.quiver(*origin, *arrow, color=color)
-                if comparison['frame'] == 'points':
+                if mode in ('points', 'sphere_centers'):
                     ax.text(*(origin + arrow), name, color=color)
+                extents.append(origin + arrow)
+        direction_points = comparison.get('direction_points_mm')
+        if direction_points is not None:
+            ax.plot(*direction_points.T, color='#64748b', marker='o')
+            extents.extend(direction_points)
+            origin = comparison['origin_mm_in_source']
+            size = np.linalg.norm(direction_points[1] - direction_points[0]) * .45
+            for name, color, axis in zip('XYZ', ('#dd4242', '#279260', '#287abd'),
+                                         comparison['basis_rows_in_source']):
+                arrow = axis * size
+                ax.quiver(*origin, *arrow, color=color)
+                ax.text(*(origin + arrow), name + '′', color=color)
                 extents.append(origin + arrow)
         if not rows and not extents:
             self.scene_note.setText('拟合后的点集、平面及法向量将在此显示')
@@ -1201,6 +1377,14 @@ class GenericPlaneFitModule:
                 for point, label in point_annotations:
                     projection.annotate(label, (point[i], point[j]), xytext=(5, 5),
                                         textcoords='offset points')
+            elif mode == 'sphere_centers' and points is not None:
+                projection.scatter(points[:, i], points[:, j], s=26, color='#287abd')
+                for point, label in point_annotations:
+                    projection.annotate(label, (point[i], point[j]), xytext=(5, 5),
+                                        textcoords='offset points')
+            if direction_points is not None:
+                projection.plot(direction_points[:, i], direction_points[:, j],
+                                color='#64748b', marker='o')
             projection.set(xlabel=f'{"XYZ"[i]} (mm)', ylabel=f'{"XYZ"[j]} (mm)', aspect='equal')
             projection.grid(True, alpha=.22)
             projection.margins(.14)
@@ -1319,7 +1503,7 @@ class GenericPlaneFitModule:
 
     def export_actions(self):
         can_export = (
-            self.result is not None or
+            self.result is not None or bool(self.centers) or
             ('basis_rows_in_source' in self._comparison(None) and self.slots[1] is None))
         return [('导出拟合结果与点集快照 (JSON)', self.export_result, can_export)]
 
@@ -1327,7 +1511,7 @@ class GenericPlaneFitModule:
         result = self.result
         comparison = self._comparison(result)
         if result is None:
-            if 'basis_rows_in_source' not in comparison or self.slots[1] is not None:
+            if not self.centers and ('basis_rows_in_source' not in comparison or self.slots[1] is not None):
                 return
             result = dict(snapshots=self.slots, fits=(None,) * 3, errors=(None,) * 3,
                           common_frame=False, filters=(None,) * 3)
@@ -1341,6 +1525,7 @@ class GenericPlaneFitModule:
                 and result['snapshots'][2] is not None):
             effective_common_frame = effective_common_frame and (
                 result['snapshots'][2]['frame_id'] == result['snapshots'][0]['frame_id'])
+        centers = {CENTER_ROLES[i]: record for i, record in self.centers.items()}
 
         def work(progress, cancelled):
             slots_payload = {}
@@ -1361,6 +1546,7 @@ class GenericPlaneFitModule:
             payload = {
                 'schema_version': 3,
                 'comparison': comparison,
+                'center_features': centers,
                 'slot_fit_frame': 'source',
                 'definitions': {'angles': ANGLE_DEFINITION, 'normal': NORMAL_DEFINITION,
                                 'quality': QUALITY_DEFINITION},
@@ -1401,3 +1587,5 @@ class GenericPlaneFitModule:
 
     def on_idle(self):
         self._refresh_slots()
+        self._update_center_summary()
+        self.center_sigma.setEnabled(self.center_filter.isChecked())

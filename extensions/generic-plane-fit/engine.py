@@ -266,3 +266,103 @@ def fit_plane_with_outlier_rejection(xyz, check_cancel=lambda: None):
         'original_rms_mm': original.rms_mm,
         'note': note,
     }
+
+
+def fit_center(xyz, kind, sigma=None, check_cancel=lambda: None):
+    """Fit a sphere or a single planar circular section by radial least squares."""
+    from scipy.optimize import least_squares
+
+    xyz = np.asarray(xyz, dtype=float)
+    if kind not in ('sphere', 'circle'):
+        raise ValueError('未知的中心拟合类型。')
+    if xyz.ndim != 2 or xyz.shape[1] != 3 or not np.isfinite(xyz).all():
+        raise ValueError('测点必须为有限的 XYZ 坐标。')
+    if sigma is not None and (not np.isfinite(sigma) or sigma <= 0):
+        raise ValueError('Sigma 阈值必须为正数。')
+    dimensions = 3 if kind == 'sphere' else 2
+    minimum = dimensions + 1
+
+    def solve(positions):
+        check_cancel()
+        points = xyz[positions]
+        if len(np.unique(points, axis=0)) < minimum:
+            raise ValueError(f'至少需要 {minimum} 个不同测点。')
+        origin = points.mean(axis=0)
+        centered = points - origin
+        scale = np.linalg.norm(centered, axis=1).max()
+        normalized = centered / scale
+        _, singular, vectors = np.linalg.svd(normalized, full_matrices=False)
+        if singular[dimensions - 1] <= singular[0] * 1e-5:
+            raise ValueError('测点分布退化，无法稳定拟合中心。')
+        basis = vectors[:dimensions] if kind == 'circle' else np.eye(3)
+        local = normalized @ basis.T
+        if kind == 'circle' and np.ptp(normalized @ vectors[2]) > 0.02:
+            raise ValueError('孔壁点偏离同一截面，请仅选择同一深度的一圈测点。')
+        design = np.column_stack((2 * local, np.ones(len(local))))
+        seed = np.linalg.lstsq(design, np.sum(local**2, axis=1), rcond=None)[0][:dimensions]
+
+        def radial(center):
+            check_cancel()
+            return np.linalg.norm(local - center, axis=1)
+
+        def centered_radii(center):
+            radii = radial(center)
+            return radii - radii.mean()
+
+        optimum = least_squares(centered_radii, seed,
+                                max_nfev=200)
+        if not optimum.success or not np.isfinite(optimum.x).all():
+            raise ValueError('中心拟合未收敛。')
+        radii = radial(optimum.x)
+        sensitivity = np.linalg.svd(optimum.jac, compute_uv=False)
+        if (sensitivity[-1] < 0.02 * np.sqrt(len(points)) or radii.mean() > 10):
+            raise ValueError('球面覆盖或圆弧跨度不足，无法稳定确定中心。')
+        return (origin + scale * (optimum.x @ basis), float(scale * radii.mean()),
+                scale * (radii - radii.mean()))
+
+    positions = np.arange(len(xyz))
+    initial_center, radius, residuals = solve(positions)
+    center = initial_center
+    initial_rms = float(np.sqrt(np.mean(residuals**2)))
+    warnings = []
+    if sigma is not None:
+        for _ in range(10):
+            if len(positions) < minimum + 2:
+                warnings.append('有效测点较少，停止 Sigma 剔除。')
+                break
+            rms = np.sqrt(np.mean(residuals**2))
+            keep = np.abs(residuals) <= max(sigma * rms, 1e-12)
+            if keep.all():
+                break
+            try:
+                candidate = solve(positions[keep])
+            except ValueError:
+                warnings.append('继续剔除会使拟合失稳，保留上一次可用结果。')
+                break
+            positions = positions[keep]
+            center, radius, residuals = candidate
+        else:
+            warnings.append('达到 Sigma 迭代上限。')
+    return dict(center_mm=center, radius_mm=radius, diameter_mm=2 * radius, sigma=sigma,
+                retained_positions=positions,
+                rejected_positions=np.setdiff1d(np.arange(len(xyz)), positions),
+                residuals_mm=residuals, initial_rms_mm=initial_rms,
+                rms_mm=float(np.sqrt(np.mean(residuals**2))),
+                center_shift_mm=float(np.linalg.norm(center - initial_center)), warnings=warnings)
+
+
+def center_direction_frame(base, start, end, axis):
+    """Attach Z to the reference plane and orient X or Y with an ordered pair."""
+    z_axis = base.normal
+    direction = np.asarray(end) - np.asarray(start)
+    projected = direction - (direction @ z_axis) * z_axis
+    length = np.linalg.norm(projected)
+    if length <= max(1e-9, 1e-3 * np.linalg.norm(direction)):
+        raise ValueError('两中心重合或连线近似垂直于基准面，无法确定面内方向。')
+    direction = projected / length
+    if axis == 'X':
+        x_axis, y_axis = direction, np.cross(z_axis, direction)
+    else:
+        x_axis, y_axis = np.cross(direction, z_axis), direction
+    return dict(basis_rows_in_source=np.stack((x_axis, y_axis, z_axis)),
+                origin_mm_in_source=base.centroid_mm, center_direction_axis=axis)
