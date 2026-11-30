@@ -245,13 +245,21 @@ def scan_groups(root, recipe, suffixes=None, check_cancel=lambda:None):
         check_cancel()
         if candidate.is_dir():folders.append(candidate)
     for folder in sorted(folders,key=lambda p:p.name.casefold()):
-        check_cancel()
-        files=[]
-        for p in folder.iterdir():
-            check_cancel()
-            if p.is_file() and p.suffix.casefold() in suffixes:files.append(p)
-        matches={r:[str(p.resolve()) for p in sorted(files) if recipe['matching']['keywords'][r].casefold() in p.name.casefold()]
-                 for r in required_roles(recipe)}
-        group=dict(sample_id=folder.name,files=matches,selected=True)
-        group['errors']=validate_group(group,recipe,suffixes);groups.append(group)
+        groups.append(match_folder(folder, recipe, suffixes, check_cancel))
     return groups
+
+
+def match_folder(folder, recipe, suffixes, check_cancel=lambda: None):
+    files = []
+    for path in folder.iterdir():
+        check_cancel()
+        if path.is_file() and path.suffix.casefold() in suffixes:
+            files.append(path)
+    matches = {
+        role: [str(path.resolve()) for path in sorted(files)
+               if recipe['matching']['keywords'][role].casefold() in path.name.casefold()]
+        for role in required_roles(recipe)
+    }
+    group = dict(sample_id=folder.name, files=matches, selected=True)
+    group['errors'] = validate_group(group, recipe, suffixes)
+    return group
