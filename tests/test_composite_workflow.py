@@ -123,7 +123,7 @@ class CompositeTests(unittest.TestCase):
             self.assertEqual(self.w.parallel_measure['name'], 'target.csv')
             self.assertIn('解析单位 · X mm / Y mm / Z mm', self.w.lbl_stack_status.text())
             self.assertIn('解析单位 · X mm / Y mm / Z µm', self.w.lbl_parallel_measure_status.text())
-            self.assertEqual(Path(self.w.lbl_parallel_measure_status.toolTip()), target)
+            self.assertTrue(Path(self.w.lbl_parallel_measure_status.toolTip()).samefile(target))
             np.testing.assert_allclose(self.w.parallel_measure['z'][0], 1.7)
             self.assertIsNone(self.w.df_raw)
             self.assertIsNotNone(self.w.data_base1['single_recipe'])
