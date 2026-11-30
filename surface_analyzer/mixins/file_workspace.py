@@ -20,7 +20,8 @@ class FileWorkspaceMixin:
     def _make_file_workspace(self):
         self._workspace_files = []
         self._workspace_active = None
-        card = QWidget()
+        card = self._workspace_card = QWidget()
+        card.hide()
         layout = QVBoxLayout(card)
         layout.setContentsMargins(0, 0, 0, 0)
         header = QHBoxLayout()
@@ -64,6 +65,8 @@ class FileWorkspaceMixin:
             listing.setFixedHeight(content_height + 2 * listing.frameWidth() + 2)
         else:
             listing.setFixedHeight(56)
+        self._workspace_card.setVisible(bool(self._workspace_files))
+        self.lbl_source.setVisible(self._workspace_active is None)
         self._workspace_heading.setText(f'已打开文件（{len(self._workspace_files)}）')
         self._workspace_clear.setEnabled(bool(self._workspace_files) and self._task_thread is None)
 
@@ -266,7 +269,7 @@ class FileWorkspaceMixin:
     def clear_file_workspace(self):
         if self._workspace_busy() or not self._workspace_files:
             return
-        if self._confirm_workspace_change('清空列表', '关闭所有已打开文件并清空单层工作区？'):
+        if self._confirm_workspace_change('清空列表', '关闭列表中的全部文件？'):
             if self._workspace_active is not None:
                 self._clear_workspace_display()
             self._workspace_files = []

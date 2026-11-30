@@ -29,7 +29,7 @@ jobs:
         run: python -m pytest -q --timeout=90 --timeout-method=thread tests/test_file_workspace.py
       - name: Verify existing drag-and-drop and navigation
         timeout-minutes: 6
-        run: python -m pytest -q --timeout=75 --timeout-method=thread tests/test_v455.py tests/test_workspace_navigation.py -k "drop_event or navigation"
+        run: python -m pytest -q --timeout=75 --timeout-method=thread tests/test_v455.py tests/test_workspace_navigation.py -k "drop_event or long_source_name or module_rail or batch_and_workspace_reset"
       - name: Verify folder scanning and slot behavior
         timeout-minutes: 8
         run: python -m pytest -q --timeout=90 --timeout-method=thread tests/test_composite_workflow.py -k 'folder_scan or missing_ambiguous or required_base2 or independent_slot or run_dialog_explicit'

@@ -1430,7 +1430,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         self.lbl_source.setObjectName("sourceNote")
         self.lbl_source.setWordWrap(False)
 
-        self.lbl_source.hide()
+        ll.addWidget(self.lbl_source)
         ll.addWidget(self._make_file_workspace())
 
         self.btn_data_preview = QPushButton("数据预览与派生")

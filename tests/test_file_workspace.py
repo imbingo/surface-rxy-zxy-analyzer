@@ -13,14 +13,15 @@ from PyQt6.QtWidgets import QApplication, QFileDialog
 
 from surface_analyzer.app import SurfaceAnalyzerPro
 from surface_analyzer.file_workspace import read_group
+from surface_analyzer.workers import sha256_file
 
 
 def wait_for_window(qt, window):
     deadline = time.monotonic() + 20
-    while window._task_thread is not None and time.monotonic() < deadline:
+    while (window._task_thread is not None or window._pending_sigma_reanalysis) and time.monotonic() < deadline:
         qt.processEvents()
         time.sleep(.01)
-    assert window._task_thread is None
+    assert window._task_thread is None and not window._pending_sigma_reanalysis
     qt.processEvents()
 
 
@@ -45,8 +46,23 @@ def test_workspace_switch_replace_archive_import_and_clear(tmp_path, monkeypatch
         assert [entry.path for entry in window._workspace_files] == [first, second]
         assert window._workspace_active == 0
         assert window.cb_z_unit.currentText() == 'mm'
-        window.transform_pipeline = ['ROT180']
+        window.roi_enabled = True
+        window.roi_shapes = [dict(type='rect', view='XY', cx=2., cy=2., width=4., height=4., enabled=True)]
         window.update_analysis()
+        operation = window._build_manual_delete_operation('XY', .8, .8, 1.2, 1.2)
+        operation['source_sha256'] = sha256_file(first)
+        selected = window._manual_delete_mask_for_operation(operation, window.manual_mask)
+        assert selected.sum() == 1
+        operation['selected_count'] = 1
+        window.manual_delete_operations = [operation]
+        window.manual_mask &= ~selected
+        window.cb_filter.setCurrentIndex(3)
+        wait_for_window(app, window)
+        window.transform_pipeline = ['ROT180']
+        window.roi_shapes[0].update(cx=4., cy=3.)
+        window.update_analysis()
+        wait_for_window(app, window)
+        retained = window.active_idx.copy()
 
         window._switch_workspace_item(window._workspace_list.item(1))
         wait_for_window(app, window)
@@ -61,6 +77,8 @@ def test_workspace_switch_replace_archive_import_and_clear(tmp_path, monkeypatch
         wait_for_window(app, window)
         assert window.transform_pipeline == ['ROT180']
         assert window.cb_z_unit.currentText() == 'mm'
+        np.testing.assert_array_equal(window.active_idx, retained)
+        assert window.roi_enabled and window.cb_filter.currentIndex() == 3
 
         package = tmp_path / 'workspace.zip'
         monkeypatch.setattr(QFileDialog, 'getSaveFileName', lambda *a: (str(package), ''))
@@ -88,6 +106,8 @@ def test_workspace_switch_replace_archive_import_and_clear(tmp_path, monkeypatch
         assert window.transform_pipeline == ['ROT180']
         assert window._workspace_active == 0
         assert window.parallel_base is not None
+        assert window._last_deletion_replay['status'] == 'ok'
+        np.testing.assert_array_equal(window.active_idx, retained)
         window.remove_workspace_file(0)
         wait_for_window(app, window)
         assert window.current_source_name == 'third.csv'
