@@ -2,6 +2,8 @@
 
 import json
 import re
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 RELEASES_URL = 'https://github.com/imbingo/surface-rxy-zxy-analyzer/releases'
@@ -16,7 +18,7 @@ def version_parts(version):
     return tuple(map(int, match.groups()))
 
 
-def check_stable_version(current):
+def _manifest_version():
     request = Request(MANIFEST_URL, headers={'User-Agent': 'Surface-Rxy-ZXY-Analyzer'})
     with urlopen(request, timeout=8) as response:
         payload = response.read(MAX_MANIFEST_BYTES + 1)
@@ -28,7 +30,29 @@ def check_stable_version(current):
             or manifest.get('channel') != 'stable'
             or manifest.get('artifact_type') != 'full_installer'):
         raise ValueError('无法识别正式版更新清单。')
-    latest = version_parts(manifest.get('version'))
+    return version_parts(manifest.get('version'))
+
+
+def _release_page_version():
+    request = Request(f'{RELEASES_URL}/latest', headers={'User-Agent': 'Surface-Rxy-ZXY-Analyzer'})
+    with urlopen(request, timeout=5) as response:
+        target = urlsplit(response.geturl())
+    release_path = urlsplit(RELEASES_URL).path
+    match = re.fullmatch(rf'{re.escape(release_path)}/tag/v([0-9]+\.[0-9]+\.[0-9]+)', target.path)
+    if target.scheme != 'https' or target.netloc != 'github.com' or not match:
+        raise ValueError('无法识别 GitHub 最新正式版页面。')
+    return version_parts(match.group(1))
+
+
+def check_stable_version(current):
+    try:
+        latest = _manifest_version()
+    except HTTPError as exc:
+        if exc.code not in (403, 404, 429, 500, 502, 503, 504):
+            raise
+        latest = _release_page_version()
+    except OSError:
+        latest = _release_page_version()
     installed = version_parts(current)
     label = '.'.join(map(str, latest))
     return latest > installed, f'V{label}', f'{RELEASES_URL}/tag/v{label}'

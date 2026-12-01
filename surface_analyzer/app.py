@@ -949,7 +949,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
     def check_for_updates(self):
         from PyQt6.QtCore import QUrl
         from PyQt6.QtGui import QDesktopServices
-        from .update_check import check_stable_version
+        from .update_check import RELEASES_URL, check_stable_version
         from .workers import TaskCancelled
 
         if self._task_thread is not None:
@@ -976,10 +976,18 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
             if dialog.clickedButton() is open_release and not QDesktopServices.openUrl(QUrl(url)):
                 QMessageBox.warning(self, '无法打开浏览器', f'请在浏览器打开以下地址。\n{url}')
 
-        self._run_background_task(
-            '检查更新', check, checked,
-            on_error=lambda message: QMessageBox.warning(
-                self, '暂时无法检查更新', f'未能读取 GitHub 正式版信息。\n{message}'))
+        def failed(message):
+            dialog = QMessageBox(
+                QMessageBox.Icon.Warning, '暂时无法检查更新',
+                '程序无法连接 GitHub 查询正式版。可以在浏览器中查看版本并下载安装包。',
+                QMessageBox.StandardButton.Close, self)
+            dialog.setDetailedText(message)
+            open_release = dialog.addButton('在浏览器查看版本', QMessageBox.ButtonRole.ActionRole)
+            dialog.exec()
+            if dialog.clickedButton() is open_release and not QDesktopServices.openUrl(QUrl(RELEASES_URL)):
+                QMessageBox.warning(self, '无法打开浏览器', f'请在浏览器打开以下地址。\n{RELEASES_URL}')
+
+        self._run_background_task('检查更新', check, checked, on_error=failed)
 
     def _set_system_frame_enabled(self, enabled):
         self.use_system_frame = bool(enabled)

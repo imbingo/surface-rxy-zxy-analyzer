@@ -1,6 +1,7 @@
 import io
 import json
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from urllib.error import URLError
 
 import pytest
 
@@ -19,3 +20,21 @@ def test_check_stable_version_rejects_unrecognized_manifest():
     with patch('surface_analyzer.update_check.urlopen', return_value=io.BytesIO(b'{"version":"9.9.9"}')):
         with pytest.raises(ValueError, match='正式版更新清单'):
             check_stable_version('V5.0.12')
+
+@pytest.mark.parametrize('target, expected', [
+    (f'{RELEASES_URL}/tag/v5.0.14', (True, 'V5.0.14', f'{RELEASES_URL}/tag/v5.0.14')),
+    (f'{RELEASES_URL}/tag/generic-plane-fit-v1.4.0', None),
+    (f'{RELEASES_URL}/tag/v5.0.14-rc.1', None),
+    ('https://example.com/imbingo/surface-rxy-zxy-analyzer/releases/tag/v5.0.14', None),
+])
+def test_check_stable_version_falls_back_to_github_release_page(target, expected):
+    response = MagicMock()
+    response.__enter__.return_value.geturl.return_value = target
+    with patch('surface_analyzer.update_check.urlopen',
+               side_effect=[URLError(PermissionError(10013, 'socket access denied')), response]) as request:
+        if expected:
+            assert check_stable_version('V5.0.13') == expected
+        else:
+            with pytest.raises(ValueError, match='最新正式版页面'):
+                check_stable_version('V5.0.13')
+        assert request.call_args.args[0].full_url == f'{RELEASES_URL}/latest'
