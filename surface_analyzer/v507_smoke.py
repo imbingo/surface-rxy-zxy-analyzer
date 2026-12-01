@@ -114,7 +114,7 @@ def run(extension, output):
                 rec['metrics']=window.compute_plane_metrics(rec['x'],rec['y'],rec['z'])
                 rec['metric_quality']={'estimated':False,'label':'全量计算'}
             window.parallel_base=base;window.parallel_measure=stack
-            window.parallel_result=window._compute_parallel_result()
+            window._apply_parallel_result(window._compute_parallel_result())
             figure=window._render_parallel_report_figure();figure.canvas.draw()
             figure.savefig(captures/'parallel-report.png',dpi=120);figure.clear()
             payload.update(parallel_report=True)
@@ -209,26 +209,45 @@ def run(extension, output):
                 pd.DataFrame(dict(X=x, Y=y, Z=offset + .012*x - .007*y)).to_csv(path, index=False)
             window.append_workspace_files((first, second))
             settle_file_task()
+
+            def open_entry(index):
+                window._switch_workspace_item(window._workspace_list.item(index))
+                settle_file_task()
+
+            first_index, second_index = (
+                next(i for i, entry in enumerate(window._workspace_files) if entry.path == path)
+                for path in (first, second))
+            open_entry(first_index)
             assert window.current_source_name == first.name
+            assert window.canvas.xy_mode.currentData() == 'points'
             window.transform_pipeline = ['ROT180']
             window.update_analysis()
-            window._switch_workspace_item(window._workspace_list.item(1))
-            settle_file_task()
+            open_entry(second_index)
             assert window.current_source_name == second.name
-            window._switch_workspace_item(window._workspace_list.item(0))
-            settle_file_task()
+            open_entry(first_index)
             assert window.transform_pipeline == ['ROT180']
             window._capture_workspace_file()
             package = root / 'roundtrip.zip'
             write_group(package, window._workspace_files, window._workspace_active)
             unpacked, active = read_group(package, {'.csv'})
-            assert [item.path.name for item in unpacked] == [first.name, second.name]
+            assert [entry.path.name for entry in unpacked[-2:]] == [first.name, second.name]
             assert unpacked[active].recipe['transform_pipeline'] == ['ROT180']
+            types = {entry.result['metadata']['result_type'] for entry in unpacked if entry.result}
+            assert {'膜厚', '平行度'} <= types
+            if extension:
+                assert 'VIG 像面' in types
             assert window._open_workspace_item(unpacked, active)
             settle_file_task()
             assert window.current_source_name == first.name
             assert window._workspace_files[active].storage is not None
             assert window.transform_pipeline == ['ROT180']
+            gap_index = next(i for i, entry in enumerate(unpacked)
+                             if entry.result and entry.result['metadata']['result_type'] == '膜厚')
+            open_entry(gap_index)
+            assert window.import_info['memory_provenance']['result_type'] == '膜厚'
+            np.testing.assert_allclose(window.df_raw.Z, gap['z'])
+            open_entry(active)
+            payload['workspace_result_archive'] = True
             from PyQt6.QtTest import QTest
             QTest.qWait(900)
             capture('single-file-workspace')
