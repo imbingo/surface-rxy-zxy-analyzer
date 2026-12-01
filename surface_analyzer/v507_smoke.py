@@ -215,7 +215,7 @@ def run(extension, output):
                 settle_file_task()
 
             first_index, second_index = (
-                next(i for i, entry in enumerate(window._workspace_files) if entry.path == path)
+                next(i for i, entry in enumerate(window._workspace_files) if entry.path.samefile(path))
                 for path in (first, second))
             open_entry(first_index)
             assert window.current_source_name == first.name
