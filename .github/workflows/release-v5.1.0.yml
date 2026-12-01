@@ -1,7 +1,7 @@
 name: Build and release V5.1.0
 on:
   push:
-    tags: ['v5.1.0']
+    tags: ['v5.1.0-r1']
   workflow_dispatch:
 permissions:
   contents: write
@@ -102,9 +102,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           New-Item -ItemType Directory -Force .qa/previous | Out-Null
-          gh release download v5.0.19 --pattern 'SurfaceRxyZxyAnalyzer_Setup_V5.0.19.exe' --dir .qa/previous
+          gh release download v5.1.0 --pattern 'SurfaceRxyZxyAnalyzer_Setup_V5.1.0.exe' --dir .qa/previous
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/verify_release_installation.ps1 -Setup "$PWD/release/SurfaceRxyZxyAnalyzer_Setup_V5.1.0.exe" -PreviousSetup "$PWD/.qa/previous/SurfaceRxyZxyAnalyzer_Setup_V5.0.19.exe" -WorkRoot "$PWD/.qa/installer" -ExpectedVersion V5.1.0 -ExpectedCommit $env:GITHUB_SHA
+          ./scripts/verify_release_installation.ps1 -Setup "$PWD/release/SurfaceRxyZxyAnalyzer_Setup_V5.1.0.exe" -PreviousSetup "$PWD/.qa/previous/SurfaceRxyZxyAnalyzer_Setup_V5.1.0.exe" -WorkRoot "$PWD/.qa/installer" -ExpectedVersion V5.1.0 -ExpectedCommit $env:GITHUB_SHA
       - uses: actions/upload-artifact@v4
         with:
           name: V5.1.0-installers-and-checks
@@ -119,14 +119,14 @@ jobs:
           if-no-files-found: error
 
       - name: Publish verified release
-        if: github.ref == 'refs/tags/v5.1.0'
+        if: github.ref == 'refs/tags/v5.1.0-r1'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $assets = @(Get-ChildItem release/*.exe, release/*.sha256, release/update_manifest.json | ForEach-Object FullName)
           if ($assets.Count -ne 3) { throw 'Expected main installer, checksum and update manifest' }
-          gh release create v5.1.0 @assets --verify-tag --draft --title 'V5.1.0 — 追加文件后自动切换' --notes-file docs/RELEASE_NOTES_V5.1.0.md
+          gh release create v5.1.0-r1 @assets --verify-tag --draft --title 'V5.1.0 — 工作组界面修订' --notes-file docs/RELEASE_NOTES_V5.1.0.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release edit v5.1.0 --draft=false --latest
+          gh release edit v5.1.0-r1 --draft=false --latest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

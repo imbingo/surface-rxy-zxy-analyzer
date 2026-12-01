@@ -7,9 +7,10 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QPalette
 from PyQt6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QListWidget,
+    QListWidgetItem, QMenu, QMessageBox, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
 from ..composite_recipe import supported_suffixes
@@ -17,6 +18,32 @@ from ..dialog_paths import dialog_initial_path, remember_dialog_path
 from ..file_workspace import WorkspaceFile, fingerprint, read_group, write_group
 from ..format_extensions import FormatRegistry
 from ..workers import TaskCancelled
+
+
+class WorkspaceItemDelegate(QStyledItemDelegate):
+    """Reserve a trailing text column only for calculated results."""
+    def paint(self, painter, option, index):
+        tag = index.data(Qt.ItemDataRole.UserRole)
+        if not tag:
+            super().paint(painter, option, index)
+            return
+        from PyQt6.QtWidgets import QStyle, QStyleOptionViewItem
+
+        row = QStyleOptionViewItem(option)
+        self.initStyleOption(row, index)
+        style = row.widget.style()
+        text_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, row, row.widget)
+        width = row.fontMetrics.horizontalAdvance(tag) + 12
+        row.text = row.fontMetrics.elidedText(row.text, Qt.TextElideMode.ElideRight,
+                                              max(0, text_rect.width() - width))
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, row, painter, row.widget)
+        painter.save()
+        role = (QPalette.ColorRole.HighlightedText if row.state & QStyle.StateFlag.State_Selected
+                else QPalette.ColorRole.PlaceholderText)
+        painter.setPen(row.palette.color(role))
+        painter.drawText(text_rect.adjusted(0, 0, -4, 0),
+                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, tag)
+        painter.restore()
 
 
 class FileWorkspaceMixin:
@@ -27,29 +54,14 @@ class FileWorkspaceMixin:
         card.hide()
         layout = QVBoxLayout(card)
         layout.setContentsMargins(0, 0, 0, 0)
-        header = QHBoxLayout()
-        fold = self._workspace_fold = QPushButton()
-        fold.setCheckable(True)
-        fold.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        fold.setStyleSheet("text-align: left; padding-left: 6px;")
-        header.addWidget(fold, 1)
-        more = self._workspace_more = QToolButton()
-        more.setText('⋯')
-        more.setAccessibleName('文件列表操作')
-        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(more)
-        self._workspace_clear = menu.addAction('清空列表…', self.clear_file_workspace)
-        more.setMenu(menu)
-        header.addWidget(more)
-        layout.addLayout(header)
-
         self._workspace_list = QListWidget()
+        self._workspace_list.setItemDelegate(WorkspaceItemDelegate(self._workspace_list))
+        self._workspace_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._workspace_list.setFixedHeight(56)
         self._workspace_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._workspace_list.customContextMenuRequested.connect(self._file_context_menu)
         self._workspace_list.itemClicked.connect(self._switch_workspace_item)
         self._workspace_list.itemActivated.connect(self._switch_workspace_item)
-        fold.toggled.connect(self._update_workspace_heading)
         layout.addWidget(self._workspace_list)
         return card
 
@@ -62,7 +74,9 @@ class FileWorkspaceMixin:
             label = f'{entry.path.name}　·　{state}'
             if entry.group:
                 label = f'{entry.role}　·　{label}　·　[{entry.group}]'
-            item = QListWidgetItem(label)
+            item = QListWidgetItem(f'{entry.role} · {entry.path.name}' if entry.group else entry.path.name)
+            if entry.result is not None:
+                item.setData(Qt.ItemDataRole.UserRole, '计算结果')
             if entry.result is not None:
                 summary = entry.result['metadata'].get('summary', '')
                 item.setToolTip(f'{label}\n{summary}'.rstrip())
@@ -81,16 +95,19 @@ class FileWorkspaceMixin:
         self._workspace_card.setVisible(bool(self._workspace_files))
         self.lbl_source.setVisible(self._workspace_active is None)
         self._update_workspace_heading(self._workspace_fold.isChecked())
-        self._workspace_more.setEnabled(bool(self._workspace_files) and not self._workspace_busy())
+        available = bool(self._workspace_files) and not self._workspace_busy()
+        self._workspace_clear.setEnabled(available)
+        self.btn_export_workspace.setEnabled(available)
 
     def _update_workspace_heading(self, collapsed):
         button = self._workspace_fold
-        title = f'已打开文件（{len(self._workspace_files)}）'
+        title = f'当前工作组（{len(self._workspace_files)} 项）'
         if collapsed and self._workspace_active is not None:
             title += f'  ·  当前：{self._workspace_files[self._workspace_active].path.name}'
-        button.setText(('▸  ' if collapsed else '▾  ') + title)
+        button.setText(title)
+        self._set_disclosure(button, not collapsed)
         button.setToolTip(title)
-        button.setAccessibleName(('展开' if collapsed else '收起') + '已打开文件')
+        button.setAccessibleName(('展开' if collapsed else '收起') + '工作组文件列表')
         self._workspace_list.setVisible(not collapsed)
 
     def append_workspace_result(self, x, y, z_mm, *, name, quality=None, metadata=None,
@@ -327,6 +344,16 @@ class FileWorkspaceMixin:
             self.remove_workspace_file(index)
 
     def _confirm_workspace_change(self, title, message):
+        if title == '清空列表':
+            dialog = QMessageBox(QMessageBox.Icon.Question, title, message,
+                                 QMessageBox.StandardButton.Cancel, self)
+            save = dialog.addButton('导出整组并清空', QMessageBox.ButtonRole.AcceptRole)
+            clear = dialog.addButton('直接清空', QMessageBox.ButtonRole.DestructiveRole)
+            dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            dialog.exec()
+            if dialog.clickedButton() is save:
+                self.export_file_workspace(after_save=self._clear_workspace_entries)
+            return dialog.clickedButton() is clear
         return QMessageBox.question(
             self, title, message, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
@@ -360,9 +387,12 @@ class FileWorkspaceMixin:
         if self._workspace_busy() or not self._workspace_files:
             return
         if self._confirm_workspace_change('清空列表', '关闭列表中的全部文件，并清空主控图和分析结果？'):
-            self._clear_workspace_display()
-            self._workspace_files = []
-            self._refresh_file_workspace()
+            self._clear_workspace_entries()
+
+    def _clear_workspace_entries(self):
+        self._clear_workspace_display()
+        self._workspace_files = []
+        self._refresh_file_workspace()
 
     def _clear_workspace_display(self):
         self._workspace_active = None
@@ -490,7 +520,7 @@ class FileWorkspaceMixin:
             progress.deleteLater()
         return tuple(updated_entries), attachments
 
-    def export_file_workspace(self):
+    def export_file_workspace(self, *, after_save=None):
         if self._workspace_busy() or not self._workspace_files:
             return
         options = self._workspace_export_options()
@@ -537,8 +567,12 @@ class FileWorkspaceMixin:
                 if storage is not None:
                     storage.cleanup()
 
-        self._run_background_task('导出工作组', save,
-                                  lambda _: self._show_status(f'已导出 {target.name}', 7000))
+        def saved(_):
+            if after_save is not None:
+                after_save()
+            self._show_status(f'已导出 {target.name}', 7000)
+
+        self._run_background_task('导出工作组', save, saved)
 
     def import_file_workspace(self):
         if self._workspace_busy():

@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QPoint, QPointF, QEvent, QSettings, QThread, QTimer, QSize, pyqtSignal
 from PyQt6.QtGui import (
+    QAction,
     QColor, QPixmap, QPainter, QPen, QFont, QIcon, QFontDatabase, QShortcut, QKeySequence,
 )
 from scipy.spatial import cKDTree
@@ -843,7 +844,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         # Size queries during toolbar construction can polish widgets before
         # their final parents and object names exist. Resolve the theme once
         # the complete widget tree is in place.
-        self._task_controls.extend((self.btn_append_workspace, self._workspace_list, self._workspace_clear))
+        self._task_controls.extend((self.btn_append_workspace, self._workspace_list, self._workspace_clear, self.btn_export_workspace))
         self._init_composite_actions()
         self.setStyleSheet(self.styleSheet())
 
@@ -1420,8 +1421,14 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
                 section_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
                 section_layout.setContentsMargins(0, 0, 0, 0)
                 section_layout.setSpacing(7)
-                toggle.toggled.connect(content.setVisible)
-                toggle.toggled.connect(lambda checked, button=toggle: self._set_disclosure(button, checked))
+                if widget.property("sectionTitle") == "当前工作组":
+                    self._workspace_fold = toggle
+                    toggle.setChecked(False)
+                    toggle.toggled.connect(self._update_workspace_heading)
+                    self._update_workspace_heading(False)
+                else:
+                    toggle.toggled.connect(content.setVisible)
+                    toggle.toggled.connect(lambda checked, button=toggle: self._set_disclosure(button, checked))
                 shell.addWidget(toggle)
                 shell.addWidget(content)
                 widget.hide()
@@ -1451,24 +1458,31 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         ll.addWidget(self.btn_bigfile_settings)
 
         # ---------- 1. 载入数据（批量处理紧邻）----------
-        ll.addWidget(self._step_header(1, "数据文件", active=True))
+        ll.addWidget(self._step_header(1, "当前工作组", active=True))
         file_layout = QHBoxLayout()
         file_layout.setSpacing(8)
         self.btn_open = QPushButton("打开文件")
-        self.btn_open.setObjectName("accentBtn")
+        self.btn_open.setToolTip("选择文件替换当前项，保留组内其他文件。")
         self.btn_open.setFixedHeight(38)
         self.btn_open.clicked.connect(self.load_file)
         self.btn_reset_all = QPushButton("重置")
         self.btn_reset_all.setFixedHeight(38)
         self.btn_reset_all.setFixedWidth(92)
         self.btn_reset_all.clicked.connect(lambda: self.reset_all())
-        file_layout.addWidget(self.btn_open)
-        self.btn_append_workspace = QPushButton('＋追加文件')
-        self.btn_append_workspace.setObjectName('accentSoftBtn')
+        self.btn_append_workspace = QPushButton('追加文件 ▾')
         self.btn_append_workspace.setFixedHeight(38)
         self.btn_append_workspace.clicked.connect(self.choose_workspace_files)
         file_layout.addWidget(self.btn_append_workspace)
-        file_layout.addWidget(self.btn_reset_all)
+        self.btn_export_workspace = QPushButton("导出组")
+        self.btn_export_workspace.clicked.connect(self.export_file_workspace)
+        file_layout.addWidget(self.btn_export_workspace)
+        self._workspace_clear = QAction("清空列表", self)
+        self._workspace_clear.triggered.connect(self.clear_file_workspace)
+        clear = QToolButton()
+        clear.setDefaultAction(self._workspace_clear)
+        file_layout.addWidget(clear)
+        self.btn_export_workspace.setEnabled(False)
+        self._workspace_clear.setEnabled(False)
         ll.addLayout(file_layout)
 
         self.lbl_source = SourceLabel("当前数据: 未载入")
@@ -1483,7 +1497,10 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         self.btn_data_preview.setFixedHeight(34)
         self.btn_data_preview.setToolTip("查看分析输入、源文件和矩阵位置；用公式生成新 Z，保留源文件不变。")
         self.btn_data_preview.clicked.connect(self.open_data_preview)
-        ll.addWidget(self.btn_data_preview)
+        current_file_actions = QHBoxLayout()
+        current_file_actions.addWidget(self.btn_open)
+        current_file_actions.addWidget(self.btn_data_preview)
+        ll.addLayout(current_file_actions)
 
         self.btn_batch = QPushButton("批量处理 · 多选文件 → 每个出报告图")
         self.btn_batch.setFixedHeight(34)
@@ -1529,7 +1546,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         ml.addWidget(self.btn_apply_map, 3, 0, 1, 4)
         ll.addWidget(map_group)
 
-        file_layout.addWidget(self.btn_recent_files)
+        self.btn_recent_files.hide()
         data_layout.addWidget(self._step_header(0, "批量与重置"))
         self.btn_batch.setText("批量处理")
         data_layout.addWidget(self.btn_batch)

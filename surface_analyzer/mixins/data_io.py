@@ -568,7 +568,7 @@ class DataIOMixin:
         if hasattr(self, 'empty_state'):
             self.empty_state.setVisible(frame is None)
         if hasattr(self, 'btn_open'):
-            self.btn_open.setText("打开文件" if frame is None else "更换文件")
+            self.btn_open.setText("打开文件" if frame is None else "更换当前文件…")
         if hasattr(self, 'lbl_import_status'):
             self.lbl_import_status.setText(summary_text)
             self.lbl_import_status.setToolTip(
