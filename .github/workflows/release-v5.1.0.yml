@@ -1,7 +1,7 @@
 name: Build and release V5.1.0
 on:
   push:
-    tags: ['v5.1.0-r1']
+    tags: ['v5.1.0-r2']
   workflow_dispatch:
 permissions:
   contents: write
@@ -51,6 +51,11 @@ jobs:
       - name: Verify module compatibility
         timeout-minutes: 8
         run: python -m pytest -q --timeout=90 --timeout-method=thread tests/test_vig_module.py tests/test_module_host.py tests/test_module_extensions.py
+      - name: Exercise staged automation and capture operator screens
+        timeout-minutes: 10
+        env:
+          VIG_QA_SCREENSHOTS: .qa/vig-automation
+        run: python -m pytest -q --timeout=220 --timeout-method=thread tests/test_vig_automation.py
       - name: Install Inno Setup
         shell: pwsh
         run: |
@@ -95,6 +100,13 @@ jobs:
           Invoke-Checked $exe @('--check-v508','--vig-extension',"`"$PWD/.qa/vig-image`"",'--output-json',"`"$PWD/.qa/windows.json`"")
           $report = Get-Content .qa/windows.json -Raw | ConvertFrom-Json
           if (!$report.ok -or !$report.vig_thickness_registration_reuse -or !$report.single_file_workspace_roundtrip -or !$report.workspace_result_archive -or !$report.append_opens_latest_file -or $report.version -ne 'V5.1.0' -or $report.source_commit -ne $env:GITHUB_SHA) { throw 'Frozen provenance or smoke check failed' }
+      - name: Verify staged analysis with packaged worker and released VIG extension
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $env:VIG_QA_FROZEN_WORKER = "$PWD/dist/SurfaceRxyZxyAnalyzer/SurfaceRxyZxyAnalyzer.exe"
+          $env:VIG_QA_EXTENSION = "$PWD/.qa/vig-image"
+          python -m pytest -q --timeout=320 --timeout-method=thread tests/test_vig_automation.py::test_multiday_stage_checkpoints
       - name: Verify main installer upgrade
         timeout-minutes: 10
         shell: pwsh
@@ -102,7 +114,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           New-Item -ItemType Directory -Force .qa/previous | Out-Null
-          gh release download v5.1.0 --pattern 'SurfaceRxyZxyAnalyzer_Setup_V5.1.0.exe' --dir .qa/previous
+          gh release download v5.1.0-r1 --pattern 'SurfaceRxyZxyAnalyzer_Setup_V5.1.0.exe' --dir .qa/previous
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/verify_release_installation.ps1 -Setup "$PWD/release/SurfaceRxyZxyAnalyzer_Setup_V5.1.0.exe" -PreviousSetup "$PWD/.qa/previous/SurfaceRxyZxyAnalyzer_Setup_V5.1.0.exe" -WorkRoot "$PWD/.qa/installer" -ExpectedVersion V5.1.0 -ExpectedCommit $env:GITHUB_SHA
       - uses: actions/upload-artifact@v4
@@ -115,18 +127,22 @@ jobs:
             .qa/*.json
             .qa/windows-views/single-file-workspace.png
             .qa/installer/*.json
+            .qa/vig-automation/*.png
           include-hidden-files: true
           if-no-files-found: error
 
       - name: Publish verified release
-        if: github.ref == 'refs/tags/v5.1.0-r1'
+        if: github.ref == 'refs/tags/v5.1.0-r2'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $assets = @(Get-ChildItem release/*.exe, release/*.sha256, release/update_manifest.json | ForEach-Object FullName)
           if ($assets.Count -ne 3) { throw 'Expected main installer, checksum and update manifest' }
-          gh release create v5.1.0-r1 @assets --verify-tag --draft --title 'V5.1.0 — 工作组界面修订' --notes-file docs/RELEASE_NOTES_V5.1.0.md
+          $screens = @(Get-ChildItem .qa/vig-automation/*.png | ForEach-Object FullName)
+          if ($screens.Count -ne 3) { throw 'Expected three actual Qt workflow captures' }
+          $assets += $screens
+          gh release create v5.1.0-r2 @assets --verify-tag --draft --title 'V5.1.0 — VIG自动化' --notes-file docs/RELEASE_NOTES_V5.1.0.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release edit v5.1.0-r1 --draft=false --latest
+          gh release edit v5.1.0-r2 --draft=false --latest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,0 +1,252 @@
+"""Stage checkpoints for one material. The portable workspace is the commit boundary."""
+from dataclasses import replace
+from pathlib import Path, PureWindowsPath
+import json
+import shutil
+import tempfile
+import threading
+import uuid
+import zipfile
+
+import numpy as np
+import pandas as pd
+
+from .composite_recipe import supported_suffixes, validate_composite
+from .composite_runner import execute_group, load_snapshot, plain, save_snapshot
+from .file_workspace import WorkspaceFile, fingerprint, read_group, result_details, write_group
+from .workers import sha256_file
+
+KEYWORDS = dict(mid='mid', low='low', up='up', two='两层', three='三层')
+LABELS = {**KEYWORDS, 'gap2': '两层膜厚', 'gap3': '三层膜厚', 'vig': 'VIG像面'}
+STAGES = {'gap2': ('two', 'mid', 'low'), 'gap3': ('three', 'two', 'up')}
+STATE = 'vig-automation.json'
+CACHE = ('snapshot.json', 'snapshot.npz')
+
+
+def material_folder(root, code):
+    if (not code or code in ('.', '..') or code.endswith(('.', ' ')) or
+            PureWindowsPath(code).is_reserved() or any(c in '<>:"/\\|?*' or ord(c) < 32 for c in code)):
+        raise ValueError('物料编码须为一个有效的目录名。')
+    return Path(root) / code
+
+
+def group_path(folder):
+    return folder / '分析结果' / (folder.name + '_工作组.zip')
+
+
+def read_state(target):
+    if not target.exists():
+        return {'version': 1, 'sources': {}, 'done': {}, 'plans': {}}
+    try:
+        with zipfile.ZipFile(target) as archive:
+            data = json.loads(archive.read(STATE))
+        if data['version'] != 1 or not all(isinstance(data[k], dict) for k in ('sources','done','plans')):
+            raise ValueError('自动化状态格式无效。')
+        return data
+    except (KeyError, zipfile.BadZipFile) as exc:
+        raise ValueError('同名工作组缺少有效的 VIG自动化记录，请核对文件。') from exc
+
+
+def candidates(folder, keywords):
+    paths = {role: [] for role in keywords}
+    if folder.is_dir():
+        suffixes = supported_suffixes()
+        for path in sorted(folder.iterdir()):
+            if not path.is_file() or path.suffix.lower() not in suffixes:
+                continue
+            for role, keyword in keywords.items():
+                if keyword.casefold() in path.stem.casefold():
+                    paths[role].append(path)
+    return paths
+
+
+def thickness_recipe(recipe):
+    validate_composite(recipe)
+    if recipe['module'] != 'thickness' or not recipe['include_base2']:
+        raise ValueError('请选择包含堆叠总成和两个单片的膜厚组合 Recipe。')
+    return recipe
+
+
+def result_reader():
+    return {'input': {'layout_mode': 'point_table', 'delimiter': ',', 'encoding': 'utf-8',
+                      'x_col_index': 1, 'y_col_index': 2, 'z_col_index': 3,
+                      **{a+'_unit_override':'mm' for a in 'xyz'}},
+            'units': {a+'_unit':'mm' for a in 'xyz'},
+            'large_file': {'auto_sample':False, 'mode':'full'}}
+
+
+def execute_stage(job, files, output, progress):
+    """Run in the existing isolated Qt worker process (also in frozen builds)."""
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QApplication
+    from .app import SurfaceAnalyzerPro
+
+    app = QApplication.instance() or QApplication([])
+    stage = job['stage']
+    recipe = job.get('recipe')
+    class Workspace(SurfaceAnalyzerPro):
+        def _workflow_notice(self, level, title, text):
+            raise ValueError(f'{title}：{text}')
+
+    def window(name):
+        w = Workspace(settings=QSettings(str(output / (name+'.ini')), QSettings.Format.IniFormat))
+        w._automation_mode = True
+        return w
+
+    if stage == 'vig':
+        from importlib import import_module
+        w = window(stage)
+        try:
+            module = w._vig_composite_module()
+            engine = import_module('.engine', type(module).__module__.rpartition('.')[0])
+            inputs = engine.reuse_thickness_inputs(load_snapshot(output))
+            config = job['config']
+            result = module.compute_snapshot(inputs, config, progress=progress)
+            frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':np.asarray(result['image'])*.001,
+                                  'VIG_up_um': result['vig_up'], 'VIG_low_um': result['vig_low']})
+            meta = {key:result.get(key) for key in ('plane','n_errors','errors','stage_counts','input_traces')}
+            meta.update(config=config, image_unit='mm', coordinate_sign='保留原始 image 符号')
+            quality = result.get('metric_quality')
+        finally:
+            w.close()
+    else:
+        mapped = dict(zip(('stack','base1','base2'), (files[r] for r in STAGES[stage])))
+        if recipe:
+            run = execute_group(thickness_recipe(recipe), mapped, output, progress)
+            snap = load_snapshot(output)
+            result, records = snap['result'], snap['records']
+            meta = {'recipe':recipe, 'registration':run['registration_results'], 'warnings':run['warnings']}
+        else:
+            records = {}
+            for physical_role, (role, source) in zip(STAGES[stage], mapped.items()):
+                w = window(role)
+                try:
+                    w.apply_recipe(job['readers'][physical_role], remap_current_data=False, show_message=False)
+                    w.pending_recipe = None
+                    if not w.load_path(source) or w.import_info.get('mapping_required'):
+                        raise ValueError(f'{role}：文件需要明确的列映射。')
+                    records[role] = w._current_gap_record()
+                    if records[role]['metric_quality'].get('estimated'):
+                        raise ValueError('直接相减需要全量测点。')
+                finally:
+                    w.close()
+            result = Workspace._compute_gap_payload(records['stack'],records['base1'],records['base2'],
+                                                    .001, progress, threading.Event())
+            for role in ('base1','base2'):
+                indices = result['details'][role+'_index']
+                if not (len(set(indices)) == len(indices) == records[role]['n'] == records['stack']['n']):
+                    raise ValueError('直接相减要求所有 XY 测点一一对应（容差 0.001 mm）。请配置膜厚组合 Recipe。')
+            meta = {'mode':'直接相减', 'tolerance_mm':.001}
+        if stage == 'gap3':
+            for record in records.values():
+                record.pop('_gap_xy_tree',None)
+            save_snapshot(output, records)
+        frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':result['z'], **result['details']})
+        meta.update(metrics=result['plane_metrics'], formula=' − '.join(LABELS[r] for r in STAGES[stage]),
+                    inputs=result['input_traces'])
+        quality = {'estimated':any(r['metric_quality'].get('estimated') for r in records.values())}
+    frame.to_csv(output/'points.csv',index=False)
+    details = result_details(quality, plain(meta))
+    (output/'run.json').write_text(json.dumps({'status':'success','details':details},ensure_ascii=False),
+                                  encoding='utf-8')
+
+
+def checkpoint(folder, selections, plans, reader, config, stage, progress, cancel):
+    """Caller holds the material lock. Preserve a prior released group before invalidation."""
+    from .composite_runner import process_group
+    from .workers import TaskCancelled
+    def check():
+        if cancel.is_set():
+            raise TaskCancelled()
+    target = group_path(folder)
+    target.parent.mkdir(exist_ok=True)
+    state = read_state(target)
+    entries = {}
+    if target.exists():
+        restored, _ = read_group(target, supported_suffixes(), check_cancel=check)
+        entries = {e.role:e for e in restored}
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        work = Path(tmp)
+        cache = work/'cache'
+        cache.mkdir()
+        if 'gap3' in state['done']:
+            with zipfile.ZipFile(target) as archive:
+                for name in CACHE:
+                    with archive.open('registration/'+name) as src, (cache/name).open('wb') as dst:
+                        shutil.copyfileobj(src,dst)
+        invalid = set()
+        for role, selection in selections.items():
+            if selection is None:  # use the last confirmed, archived source
+                continue
+            path, expected = selection
+            path = Path(path)
+            if fingerprint(path) != tuple(expected):
+                raise ValueError(f'{path.name} 已改变，请重新扫描。')
+            dest = work/role/path.name
+            dest.parent.mkdir()
+            shutil.copyfile(path,dest)
+            digest = sha256_file(dest)
+            if fingerprint(path) != tuple(expected) or sha256_file(path) != digest:
+                raise ValueError(f'{path.name} 写入尚未完成。')
+            old = state['sources'].get(role,{})
+            if (digest,path.name) != (old.get('sha256'),old.get('name')):
+                invalid.update(k for k,deps in STAGES.items() if role in deps)
+            state['sources'][role] = dict(name=path.name,stamp=list(expected),sha256=digest,
+                                          original_path=str(path.resolve()))
+            entries[role] = WorkspaceFile(dest,reader=reader,sha256=digest,group=folder.name,role=role)
+        for k,plan in plans.items():
+            if k in state['done'] and plan != state['plans'].get(k):
+                invalid.add(k)
+        if 'gap3' in invalid or ('vig' in state['done'] and config is not None and state.get('vig_config') != config):
+            invalid.add('vig')
+        invalid &= state['done'].keys()
+        def save(active):
+            manifest = work/STATE
+            manifest.write_text(json.dumps(state,ensure_ascii=False),encoding='utf-8')
+            attachments = [(STATE,manifest)]
+            if 'gap3' in state['done']:
+                attachments.extend(('registration/'+n,cache/n) for n in CACHE)
+            write_group(target,list(entries.values()),list(entries).index(active),
+                        attachments=attachments,check_cancel=check)
+        if invalid:
+            history = target.parent/'历史版本'
+            history.mkdir(exist_ok=True)
+            shutil.copyfile(target,history/(folder.name+'_'+uuid.uuid4().hex+'.zip'))
+            for k in invalid:
+                entries.pop(k,None)
+                state['done'].pop(k)
+            state['plans'].update(plans)
+            save(next(iter(entries)))
+        if stage is None:
+            return
+        run = work/'run'
+        run.mkdir()
+        deps = STAGES.get(stage,STAGES['gap3'])
+        files = {k:str(entries[k].path) for k in deps}
+        if stage=='vig':
+            if 'gap3' not in state['done']:
+                raise ValueError('请先完成三层膜厚。')
+            for n in CACHE:
+                shutil.copyfile(cache/n,run/n)
+        job = dict(stage=stage,recipe=plans.get(stage),
+                   readers={k:entries[k].reader for k in deps},config=config)
+        result = process_group(job,files,run,progress,cancel,worker='vig_automation')
+        if stage=='gap3':
+            for n in CACHE:
+                shutil.copyfile(run/n,cache/n)
+        path = work/(LABELS[stage]+'.csv')
+        (run/'points.csv').rename(path)
+        result['details']['metadata']['source_names'] = {k:state['sources'][k]['name'] for k in deps}
+        result['details']['metadata']['source_sha256'] = {k:state['sources'][k]['sha256'] for k in deps}
+        entries[stage] = WorkspaceFile(path,reader=result_reader(),result=result['details'],
+                                       group=folder.name,role=stage)
+        quality = result['details']['quality']
+        state['done'][stage] = dict(estimated=bool(quality.get('estimated')),
+                                    partial=bool(quality.get('partial')),
+                                    warning=quality.get('warning',''))
+        if stage in STAGES:
+            state['done'][stage]['mean_mm'] = result['details']['metadata']['metrics']['mean_z']
+        state['plans'].update(plans)
+        if stage=='vig':
+            state['vig_config'] = config
+        save(stage)

@@ -49,6 +49,11 @@ class CompositeMixin:
             scan.clicked.connect(lambda checked=False, m=module: self.scan_layer_folder(m))
             data_container.layout().insertWidget(1, scan)
             self._task_controls.append(scan)
+            if module == 'thickness':
+                automate = QPushButton('VIG自动化')
+                automate.clicked.connect(self.open_vig_automation)
+                data_container.layout().insertWidget(2, automate)
+                self._task_controls.append(automate)
             # Parameter pages use scroll areas; append above their final stretch.
             page=tabs.widget(1 if module=='parallelism' else 2)
             container=page.widget() if hasattr(page,'widget') else page
@@ -62,6 +67,12 @@ class CompositeMixin:
             self._composite_save_buttons[module]=save
             self._task_controls.extend((save,run))
         self._refresh_composite_save_buttons()
+
+    def open_vig_automation(self):
+        from ..vig_automation_dialog import VigAutomationDialog
+        dialog = VigAutomationDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
 
     def scan_layer_folder(self, module):
         from PyQt6.QtWidgets import QFileDialog

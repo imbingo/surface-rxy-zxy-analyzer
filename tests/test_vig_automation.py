@@ -1,0 +1,162 @@
+import shutil
+import os
+from pathlib import Path
+from threading import Event
+
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
+import numpy as np
+import pandas as pd
+import pytest
+
+from surface_analyzer.vig_automation import checkpoint, group_path, read_state, candidates, KEYWORDS
+from surface_analyzer.file_workspace import fingerprint, read_group
+from surface_analyzer.composite_recipe import supported_suffixes
+
+
+def sample(path,z):
+    x,y = np.meshgrid(np.arange(6.)*.1,np.arange(5.)*.1)
+    pd.DataFrame({'X (mm)':x.ravel(),'Y (mm)':y.ravel(),'Z (mm)':z+0*x.ravel()}).to_csv(path,index=False)
+    return path,fingerprint(path)
+
+
+def test_multiday_stage_checkpoints(tmp_path,monkeypatch):
+    install=tmp_path/'local'/'SurfaceRxyZxyAnalyzer'/'module_extensions'/'vig-image'
+    extension = Path(os.environ.get('VIG_QA_EXTENSION', Path(__file__).resolve().parents[1]/'extensions'/'vig-image'))
+    shutil.copytree(extension,install)
+    if executable := os.environ.get('VIG_QA_FROZEN_WORKER'):
+        from types import SimpleNamespace
+        from surface_analyzer import composite_runner
+        monkeypatch.setattr(composite_runner,'sys',SimpleNamespace(frozen=True,executable=executable))
+    monkeypatch.setenv('LOCALAPPDATA',str(tmp_path/'local'))
+    folder=tmp_path/'A017'
+    folder.mkdir()
+    plans={'gap2':None,'gap3':None}
+    reader={'input':{},'units':{'z_unit':'mm','x_unit':'mm','y_unit':'mm'},'large_file':{}}
+    selected={k:sample(folder/(KEYWORDS[k]+'.csv'),v) for k,v in [('mid',.15),('low',.15),('two',.48)]}
+    config={'electrodes':{'mid':{'mode':'fixed','value_um':150.},'low':{'mode':'fixed','value_um':150.},
+                          'up':{'mode':'file'}},'calculation':{'tolerance_mm':.01}}
+    def run(stage):
+        checkpoint(folder,selected,plans,reader,config,stage,lambda *a:None,Event())
+    run('gap2')
+    target=group_path(folder)
+    entries,i=read_group(target,supported_suffixes())
+    assert entries[i].role=='gap2'
+    np.testing.assert_allclose(pd.read_csv(entries[i].path).Z,.18)
+    assert len(entries)==4
+    # Next shift has only the two new files. Previously confirmed sources come from the archive.
+    for p,_ in selected.values(): p.unlink()
+    selected=dict.fromkeys(selected)
+    selected.update(three=sample(folder/'三层.csv',.67),up=sample(folder/'up.csv',.15))
+    run('gap3')
+    assert set(read_state(target)['done'])=={'gap2','gap3'}
+    entries,i=read_group(target,supported_suffixes())
+    np.testing.assert_allclose(pd.read_csv(entries[i].path).Z,.04)
+    selected=dict.fromkeys(selected)
+    run('vig')
+    entries,i=read_group(target,supported_suffixes())
+    assert entries[i].role=='vig' and len(entries)==8
+    assert np.isfinite(pd.read_csv(entries[i].path).Z).all()
+    assert entries[i].result['metadata']['config']==config
+    selected['two']=sample(folder/'两层_复测.csv',.49)
+    run('gap2')
+    assert set(read_state(target)['done'])=={'gap2'}
+    historic,=list((target.parent/'历史版本').glob('*.zip'))
+    assert set(read_state(historic)['done'])=={'gap2','gap3','vig'}
+    assert len(candidates(folder,KEYWORDS)['two'])==1
+
+
+def test_recipe_recompute_and_unmatched_xy(tmp_path):
+    from surface_analyzer.composite_recipe import build_composite
+    folder=tmp_path/'A018'
+    folder.mkdir()
+    paths={k:sample(folder/(KEYWORDS[k]+'.csv'),v) for k,v in [('two',.5),('mid',.15),('low',.17)]}
+    reader={'input':{},'units':{'z_unit':'mm'},'large_file':{}}
+    plans={'gap2':None,'gap3':None}
+    def run():
+        checkpoint(folder,paths,plans,reader,None,'gap2',lambda *a:None,Event())
+    run()
+    target=group_path(folder)
+    entries,i=read_group(target,supported_suffixes())
+    recipe=build_composite('thickness',entries[i].result['metadata']['inputs'],'两层专用',
+                           include_base2=True,registration={'mode':'fixed','tolerance_mm':.01,
+                           'offsets':{'base1':[0.,0.],'base2':[0.,0.]}},export={'csv':False,'report':False})
+    plans['gap2']=recipe
+    paths=dict.fromkeys(paths)
+    run()
+    entries,i=read_group(target,supported_suffixes())
+    np.testing.assert_allclose(pd.read_csv(entries[i].path).Z,.18)
+    assert entries[i].result['metadata']['recipe']['name']=='两层专用'
+    plans['gap2']=None
+    shifted=folder/'mid_复测.csv'
+    sample(shifted,.15)
+    df=pd.read_csv(shifted)
+    df.loc[0,'X (mm)']=9.
+    df.to_csv(shifted,index=False)
+    paths['mid']=(shifted,fingerprint(shifted))
+    with pytest.raises(ValueError,match='一一对应'):
+        run()
+    assert 'gap2' not in read_state(target)['done']
+    assert len(list((target.parent/'历史版本').glob('*.zip')))==2
+
+
+def test_dialog_stop_resume_conflict_and_complete(tmp_path,monkeypatch):
+    """Exercise actual Qt controls and watch/worker transitions across two sessions."""
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication,QInputDialog
+    from time import monotonic
+    from surface_analyzer.app import SurfaceAnalyzerPro
+    from surface_analyzer.vig_automation_dialog import VigAutomationDialog
+
+    extension = Path(__file__).resolve().parents[1]/'extensions'/'vig-image'
+    local = tmp_path/'local'
+    shutil.copytree(extension,local/'SurfaceRxyZxyAnalyzer'/'module_extensions'/'vig-image')
+    monkeypatch.setenv('LOCALAPPDATA',str(local))
+    app = QApplication.instance() or QApplication([])
+    w = SurfaceAnalyzerPro(settings=QSettings(str(tmp_path/'w.ini'),QSettings.Format.IniFormat))
+    root = tmp_path/'测量数据'
+    root.mkdir()
+    folder = root/'A017'
+    d = VigAutomationDialog(w)
+    def wait(until):
+        deadline=monotonic()+110
+        while not until() and monotonic()<deadline:
+            QTest.qWait(100)
+        assert until(),d.notice.text()
+    def shot(name):
+        if where:=os.environ.get('VIG_QA_SCREENSHOTS'):
+            out=Path(where)
+            out.mkdir(parents=True,exist_ok=True)
+            assert d.grab().save(str(out/(name+'.png')))
+    try:
+        d.show()
+        d.root.setText(str(root))
+        d.code.setText('A017')
+        d.start.click()
+        assert '等待物料目录' in d.notice.text()
+        folder.mkdir()
+        for k,z in [('mid',.15),('low',.15),('two',.48)]:
+            sample(folder/(KEYWORDS[k]+'.csv'),z)
+        wait(lambda:d.view.isEnabled() and '可结束' in d.notice.text())
+        shot('01-two-layer-saved')
+        d.start.click()
+        d.close()
+        d = VigAutomationDialog(w)
+        d.show()
+        sample(folder/'三层.csv',.67)
+        sample(folder/'up.csv',.15)
+        sample(folder/'up_复测.csv',.149)
+        d.start.click()
+        wait(lambda:d.table.cellWidget(2,1) is not None and not d.busy)
+        shot('02-retest-choice')
+        monkeypatch.setattr(QInputDialog,'getItem',lambda *a:('up_复测.csv',True))
+        d.table.cellWidget(2,1).click()
+        wait(lambda:'本件已完成' in d.notice.text())
+        shot('03-group-complete')
+        assert not d.timer.isActive()
+        state=read_state(group_path(folder))
+        assert state['sources']['up']['name']=='up_复测.csv'
+        assert state['done']['gap3']['mean_mm']==pytest.approx(.041)
+    finally:
+        d.close()
+        w.close()

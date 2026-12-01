@@ -212,17 +212,21 @@ def child_main(request_path):
         with (output/'progress.jsonl').open('a',encoding='utf-8') as stream:
             stream.write(json.dumps(dict(value=int(value),text=str(text)),ensure_ascii=False)+'\n')
     try:
-        execute_group(request['recipe'],request['files'],output,report)
+        if request.get('worker') == 'vig_automation':
+            from .vig_automation import execute_stage
+            execute_stage(request['recipe'],request['files'],output,report)
+        else:
+            execute_group(request['recipe'],request['files'],output,report)
         return 0
     except Exception as exc:
         atomic_json(output/'run.json',dict(status='failed',reason=str(exc)))
         return 1
 
 
-def process_group(recipe, files, output, progress, cancel, timeout=1800):
+def process_group(recipe, files, output, progress, cancel, timeout=1800, *, worker="composite"):
     output=Path(output)
     request=output/'request.json'
-    atomic_json(request,dict(recipe=recipe,files=files,output=str(output.resolve())))
+    atomic_json(request,dict(worker=worker,recipe=recipe,files=files,output=str(output.resolve())))
     if getattr(sys,'frozen',False):command=[sys.executable,'--composite-worker',str(request)]
     else:command=[sys.executable,'-m','surface_analyzer','--composite-worker',str(request)]
     env=os.environ.copy();env['QT_QPA_PLATFORM']='offscreen';env['PYTHONIOENCODING']='utf-8'
