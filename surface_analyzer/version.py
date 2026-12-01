@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 
-APP_VERSION = "V5.0.13"
+APP_VERSION = "V5.0.14"
 SOURCE_BASE_VERSION = "V3.9.3"
 
 

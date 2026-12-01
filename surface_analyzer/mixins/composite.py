@@ -88,13 +88,14 @@ class CompositeMixin:
             if answer != QMessageBox.StandardButton.Yes:
                 return
         try:
-            records = self._load_folder_layer_records(module, dialog.files)
-        except ValueError as exc:
+            loaded = self._load_folder_layer_records(module, dialog.files, dialog.preview_group)
+        except (OSError, ValueError) as exc:
             self._workflow_notice('warning', '数据层导入失败', str(exc))
             return
-        if records is None:
+        if loaded is None:
             self._show_status('已取消写入，数据层保持原样。', 5000)
             return
+        records, previews = loaded
         if any(record['metric_quality'].get('estimated') for record in records.values()):
             answer = QMessageBox.question(
                 self, '确认抽样数据',
@@ -117,14 +118,17 @@ class CompositeMixin:
             self.parallel_result = None
             self._update_parallel_ui()
         self._show_status(f'已写入 {len(records)} 份数据层。', 5000)
+        if previews:
+            self._open_layer_workspace_group(previews)
 
-    def _load_folder_layer_records(self, module, files):
+    def _load_folder_layer_records(self, module, files, preview_group=None):
         from tempfile import TemporaryDirectory
         from PyQt6.QtCore import QSettings
         from PyQt6.QtWidgets import QProgressDialog
         from ..app import SurfaceAnalyzerPro
         from .. import theme as ui_theme
         from ..composite_recipe import ROLE_LABELS
+        from ..file_workspace import WorkspaceFile, fingerprint
 
         class ImportWorkspace(SurfaceAnalyzerPro):
             def _workflow_notice(self, level, title, text):
@@ -136,6 +140,7 @@ class CompositeMixin:
         progress.setWindowModality(Qt.WindowModality.WindowModal)
         progress.setMinimumDuration(0)
         records = {}
+        previews = []
         try:
             with TemporaryDirectory(prefix='surface-layer-import-') as directory:
                 settings = QSettings(str(Path(directory) / 'import.ini'), QSettings.Format.IniFormat)
@@ -155,6 +160,8 @@ class CompositeMixin:
                             combo = getattr(workspace, f'cb_{axis}_unit')
                             default = 'µm' if axis == 'z' else 'mm'
                             combo.setCurrentText(strategy['units'].get(f'{axis}_unit') or default)
+                        source = Path(path).resolve()
+                        before = fingerprint(source) if preview_group else None
                         workspace.import_message = ''
                         loaded = workspace.load_path(path)
                         if not loaded or workspace.import_info.get('mapping_required') or workspace.last_metrics is None:
@@ -165,6 +172,12 @@ class CompositeMixin:
                         if record is None:
                             raise ValueError(f'{ROLE_LABELS[role]}无法生成有效数据快照。')
                         records[role] = record
+                        if preview_group:
+                            if fingerprint(source) != before:
+                                raise ValueError(f'{source.name} 在导入期间已变化，请重新扫描。')
+                            previews.append(WorkspaceFile(
+                                source, recipe=workspace._workspace_file_recipe(), fingerprint=before,
+                                group=preview_group, role=ROLE_LABELS[role]))
                     if progress.wasCanceled():
                         return None
                 finally:
@@ -173,7 +186,7 @@ class CompositeMixin:
         finally:
             progress.close()
             progress.deleteLater()
-        return records
+        return records, previews
 
     def batch_from_example(self, module):
         """Freeze per-slot settings; no library write and no manual deletion replay."""

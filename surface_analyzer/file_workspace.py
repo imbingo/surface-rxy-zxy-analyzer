@@ -20,6 +20,8 @@ class WorkspaceFile:
     sha256: str | None = None
     storage: tempfile.TemporaryDirectory | None = None
     reader: dict | None = None
+    group: str = ''
+    role: str = ''
 
 
 def fingerprint(path):
@@ -57,7 +59,10 @@ def write_group(target, entries, active, *, attachments=(), check_cancel=lambda:
                     digest = _copy_and_hash(stream, out, check_cancel)
                 if before != fingerprint(source) or (entry.sha256 and entry.sha256 != digest):
                     raise ValueError(f'源文件内容已变化。{source.name}')
-                rows.append(dict(name=source.name, sha256=digest, recipe=entry.recipe, reader=entry.reader))
+                row = dict(name=source.name, sha256=digest, recipe=entry.recipe, reader=entry.reader)
+                if entry.group:
+                    row.update(group=entry.group, role=entry.role)
+                rows.append(row)
             manifest = dict(format='SurfaceAnalyzerFileWorkspace', version=1, active=active, files=rows)
             archive.writestr('workspace.json', json.dumps(manifest, ensure_ascii=False, allow_nan=False))
             for name, path in attachments:
@@ -110,6 +115,8 @@ def read_group(source, supported_suffixes, *, check_cancel=lambda: None):
                     validate_recipe(reader)
                     if not set(reader) <= {'input', 'large_file', 'units'}:
                         raise ValueError('工作组导入参数格式无效。')
+                if any(not isinstance(row.get(key, ''), str) for key in ('group', 'role')):
+                    raise ValueError('工作组分组标签无效。')
                 member = f'data/{index}/{name}'
                 size += archive.getinfo(member).file_size
                 entries.append((member, row, recipe))
@@ -124,7 +131,8 @@ def read_group(source, supported_suffixes, *, check_cancel=lambda: None):
                     digest = _copy_and_hash(stream, out, check_cancel)
                 if digest != row.get('sha256'):
                     raise ValueError(f"源文件校验失败。{row['name']}")
-                result.append(WorkspaceFile(path, recipe, fingerprint(path), digest, storage, row.get('reader')))
+                result.append(WorkspaceFile(path, recipe, fingerprint(path), digest, storage,
+                                            row.get('reader'), row.get('group', ''), row.get('role', '')))
             return result, active
     except (KeyError, zipfile.BadZipFile) as exc:
         storage.cleanup()

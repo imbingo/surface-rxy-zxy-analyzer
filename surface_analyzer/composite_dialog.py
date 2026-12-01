@@ -194,6 +194,7 @@ class LayerFolderDialog(QDialog):
         self.module = module
         self.root = Path(root)
         self.files = None
+        self.preview_group = None
         self.groups = []
         self.settings_prefix = f'layer_folder_scan/{module}/'
         layout = QVBoxLayout(self)
@@ -243,15 +244,17 @@ class LayerFolderDialog(QDialog):
         layout.addWidget(self.table)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.write = buttons.addButton('写入选中组', QDialogButtonBox.ButtonRole.AcceptRole)
-        self.write.setEnabled(False)
-        buttons.accepted.connect(self._confirm_group)
+        self.write_preview = buttons.addButton('写入并在主控查看', QDialogButtonBox.ButtonRole.ActionRole)
+        self._update_selection()
+        self.write.clicked.connect(lambda: self._confirm_group())
+        self.write_preview.clicked.connect(lambda: self._confirm_group(preview=True))
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
     def _clear_matches(self):
         self.groups = []
         self.table.setRowCount(0)
-        self.write.setEnabled(False)
+        self._update_selection()
         self.notice.setText('关键词已更改，请重新扫描。')
 
     def _scan(self):
@@ -312,11 +315,19 @@ class LayerFolderDialog(QDialog):
 
     def _update_selection(self):
         group = self._selected_group()
-        self.write.setEnabled(bool(group and not group['errors']))
+        valid = bool(group and not group['errors'])
+        self.write.setEnabled(valid)
+        self.write_preview.setEnabled(valid)
 
-    def _confirm_group(self):
+    def _confirm_group(self, *, preview=False):
         group = self._selected_group()
         if not group or group['errors']:
             return
         self.files = {role: paths[0] for role, paths in group['files'].items()}
+        if preview:
+            row = self.table.selectionModel().selectedRows()[0].row()
+            relative_dir = self.groups[row][0]
+            module_name = '膜厚' if self.module == 'thickness' else '平行度'
+            folder_name = str(Path(self.root.name) / relative_dir)
+            self.preview_group = f'{module_name} · {folder_name}'
         self.accept()

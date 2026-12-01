@@ -12,7 +12,9 @@ from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import QApplication, QFileDialog
 
 from surface_analyzer.app import SurfaceAnalyzerPro
-from surface_analyzer.file_workspace import read_group
+from surface_analyzer.composite_dialog import LayerFolderDialog
+from surface_analyzer.composite_recipe import ROLE_LABELS
+from surface_analyzer.file_workspace import read_group, write_group
 from surface_analyzer.workers import sha256_file
 
 
@@ -129,3 +131,74 @@ def test_workspace_rejects_unsafe_names_or_invalid_checksum(tmp_path, name):
         archive.writestr(f'data/0/{name}', b'invalid content')
     with pytest.raises(ValueError):
         read_group(package, {'.csv'})
+
+
+@pytest.mark.parametrize('module, pairs, slot_names', [
+    ('thickness', (('stack', '三层'), ('base1', '两层'), ('base2', '单层')),
+     ('data_stack', 'data_base1', 'data_base2')),
+    ('parallelism', (('base', '基准'), ('measure', '测量')),
+     ('parallel_base', 'parallel_measure')),
+])
+def test_scan_writes_slots_and_opens_labeled_workspace_group(
+        tmp_path, monkeypatch, module, pairs, slot_names):
+    app = QApplication.instance() or QApplication([])
+    window = SurfaceAnalyzerPro(settings=QSettings(str(tmp_path / 'app.ini'), QSettings.Format.IniFormat))
+    existing = tmp_path / 'existing.csv'
+    write_sample(existing, 'mm')
+    root = tmp_path / 'batch'
+    sample = root / 'sample-a'
+    sample.mkdir(parents=True)
+    paths = []
+    for index, (_, keyword) in enumerate(pairs):
+        path = sample / f'{keyword}.csv'
+        write_sample(path, 'um' if index % 2 else 'mm')
+        if index == 0:
+            # Also exercise an unlabelled file using the main workspace's mm fallback.
+            path.write_text(path.read_text().replace('Z (mm)', 'Z'), encoding='utf-8')
+        paths.append(path)
+
+    def choose_preview(dialog):
+        assert not dialog.write_preview.isEnabled()
+        if module == 'thickness':
+            dialog.include_base2.setChecked(True)
+        dialog._scan()
+        assert dialog.write_preview.isEnabled()
+        dialog.write_preview.click()
+        return dialog.result()
+
+    monkeypatch.setattr(QFileDialog, 'getExistingDirectory', lambda *args: str(root))
+    monkeypatch.setattr('surface_analyzer.dialog_paths.remember_dialog_path', lambda *a, **kw: None)
+    monkeypatch.setattr(LayerFolderDialog, 'exec', choose_preview)
+    try:
+        window.open_workspace_file(existing)
+        wait_for_window(app, window)
+        window._workspace_fold.setChecked(True)
+        window.tabs.setCurrentIndex(1 if module == 'thickness' else 2)
+        window.scan_layer_folder(module)
+        wait_for_window(app, window)
+        assert window.tabs.currentIndex() == 0
+        assert not window._workspace_fold.isChecked()
+        assert window._workspace_active == 1
+        assert [entry.path for entry in window._workspace_files] == [existing, *paths]
+        entries = window._workspace_files[1:]
+        assert len({entry.group for entry in entries}) == 1
+        assert 'sample-a' in entries[0].group
+        slots = [getattr(window, name) for name in slot_names]
+        for index, ((role, _), slot) in enumerate(zip(pairs, slots), start=1):
+            item = window._workspace_list.item(index)
+            assert ROLE_LABELS[role] in item.text()
+            window._switch_workspace_item(item)
+            wait_for_window(app, window)
+            assert window.current_source_name == paths[index - 1].name
+            assert window.import_info['mapped_xyz_units'] == slot['import_info']['mapped_xyz_units']
+            np.testing.assert_allclose(window.get_final_transformed_data(window.df_raw)[2][window.active_idx],
+                                       slot['z'])
+        assert all(getattr(window, name) is slot for name, slot in zip(slot_names, slots))
+        package = tmp_path / 'scanned.zip'
+        write_group(package, entries, 0)
+        restored, _ = read_group(package, {'.csv'})
+        assert [(e.group, e.role) for e in restored] == [(e.group, e.role) for e in entries]
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()

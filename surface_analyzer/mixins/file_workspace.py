@@ -32,7 +32,7 @@ class FileWorkspaceMixin:
         self._workspace_clear.clicked.connect(self.clear_file_workspace)
         self._workspace_clear.setEnabled(False)
         header.addWidget(self._workspace_clear)
-        fold = QPushButton('收起')
+        fold = self._workspace_fold = QPushButton('收起')
         fold.setCheckable(True)
         header.addWidget(fold)
         layout.addLayout(header)
@@ -54,8 +54,11 @@ class FileWorkspaceMixin:
         for index, entry in enumerate(self._workspace_files):
             current = index == self._workspace_active
             state = '当前查看' if current else '已查看' if entry.recipe else '待加载'
-            item = QListWidgetItem(f'{entry.path.name}　·　{state}')
-            item.setToolTip(str(entry.path))
+            label = f'{entry.path.name}　·　{state}'
+            if entry.group:
+                label = f'{entry.role}　·　{label}　·　[{entry.group}]'
+            item = QListWidgetItem(label)
+            item.setToolTip(f'{label}\n{entry.path}' if entry.group else str(entry.path))
             listing.addItem(item)
         if self._workspace_active is not None:
             listing.setCurrentRow(self._workspace_active)
@@ -77,15 +80,36 @@ class FileWorkspaceMixin:
         entry = self._workspace_files[active]
         source = self.import_info.get('source_path')
         if source and Path(source).resolve() == entry.path:
-            recipe = self._current_recipe_dict()
-            effective_units = self.import_info.get('mapped_xyz_units', {})
-            for axis in 'xyz':
-                name = self.import_info.get(f'mapping_{axis}_col')
-                if name:
-                    recipe['column_mapping'][f'{axis}_col'] = name
-                if effective_units.get(axis):
-                    recipe['units'][f'{axis}_unit'] = effective_units[axis]
-            self._workspace_files[active] = replace(entry, recipe=recipe)
+            self._workspace_files[active] = replace(entry, recipe=self._workspace_file_recipe())
+
+    def _workspace_file_recipe(self):
+        recipe = self._current_recipe_dict()
+        effective_units = self.import_info.get('mapped_xyz_units', {})
+        for axis in 'xyz':
+            name = self.import_info.get(f'mapping_{axis}_col')
+            if name:
+                recipe['column_mapping'][f'{axis}_col'] = name
+            if effective_units.get(axis):
+                recipe['units'][f'{axis}_unit'] = effective_units[axis]
+        return recipe
+
+    def _open_layer_workspace_group(self, previews):
+        self._capture_workspace_file()
+        entries = list(self._workspace_files)
+        group = previews[0].group
+        names = {entry.group for entry in entries}
+        name = group
+        index = 2
+        while name in names:
+            name = f'{group}（{index}）'
+            index += 1
+        first = len(entries)
+        entries.extend(replace(entry, group=name) for entry in previews)
+        self._workspace_files = entries
+        self.tabs.setCurrentIndex(0)
+        self._workspace_fold.setChecked(False)
+        self._refresh_file_workspace()
+        self._open_workspace_item(entries, first)
 
     def _workspace_busy(self):
         return self._task_thread is not None or self._pending_sigma_reanalysis
