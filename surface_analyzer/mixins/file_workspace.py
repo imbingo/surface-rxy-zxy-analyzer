@@ -71,6 +71,7 @@ class FileWorkspaceMixin:
             listing.addItem(item)
         if self._workspace_active is not None:
             listing.setCurrentRow(self._workspace_active)
+            listing.scrollToItem(listing.currentItem())
         if listing.count():
             visible_rows = min(listing.count(), 3)
             content_height = sum(listing.sizeHintForRow(i) for i in range(visible_rows))
@@ -262,15 +263,14 @@ class FileWorkspaceMixin:
         if first == len(entries):
             self._show_status('没有可追加的新文件。', 5000)
             return
-        if self._workspace_active is None:
-            # Retain the queue so another entry can be opened if the first is unreadable.
-            self._workspace_files = entries
-            self._refresh_file_workspace()
-            self._open_workspace_item(entries, first)
-        else:
-            self._workspace_files = entries
-            self._refresh_file_workspace()
-        self._show_status(f'已追加 {len(entries) - first} 个文件。', 5000)
+        self._capture_workspace_file()
+        entries[:first] = self._workspace_files
+        # Keep every appended entry available even if the latest file fails to open.
+        self._workspace_files = entries
+        self.tabs.setCurrentIndex(0)
+        self._workspace_fold.setChecked(False)
+        self._refresh_file_workspace()
+        self._open_workspace_item(entries, len(entries) - 1)
 
     def choose_workspace_files(self):
         menu = QMenu(self)

@@ -209,6 +209,9 @@ def run(extension, output):
                 pd.DataFrame(dict(X=x, Y=y, Z=offset + .012*x - .007*y)).to_csv(path, index=False)
             window.append_workspace_files((first, second))
             settle_file_task()
+            assert window.current_source_name == second.name
+            assert window._workspace_files[window._workspace_active].path.samefile(second)
+            payload['append_opens_latest_file'] = True
 
             def open_entry(index):
                 window._switch_workspace_item(window._workspace_list.item(index))

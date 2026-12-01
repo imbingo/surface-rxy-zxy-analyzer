@@ -46,7 +46,10 @@ def test_workspace_switch_replace_archive_import_and_clear(tmp_path, monkeypatch
         window.append_workspace_files((first, second, first))
         wait_for_window(app, window)
         assert [entry.path for entry in window._workspace_files] == [first, second]
-        assert window._workspace_active == 0
+        assert window._workspace_active == 1
+        assert window.current_source_name == second.name
+        window._switch_workspace_item(window._workspace_list.item(0))
+        wait_for_window(app, window)
         assert window.cb_z_unit.currentText() == 'mm'
         window.roi_enabled = True
         window.roi_shapes = [dict(type='rect', view='XY', cx=2., cy=2., width=4., height=4., enabled=True)]
@@ -217,10 +220,14 @@ def test_workspace_results_roundtrip_points_default_and_clear(tmp_path, monkeypa
         wait_for_window(app, window)
         assert window.canvas.xy_mode.currentData() == 'points'
         window.canvas.xy_mode.setCurrentIndex(window.canvas.xy_mode.findData('height'))
+        window._workspace_fold.setChecked(True)
+        window.tabs.setCurrentIndex(1)
         window.append_workspace_files((second, first))
-        assert window.current_source_name == first.name
-        window._switch_workspace_item(window._workspace_list.item(1))
         wait_for_window(app, window)
+        assert window.current_source_name == second.name
+        assert window.tabs.currentIndex() == 0 and not window._workspace_fold.isChecked()
+        assert window._workspace_list.currentRow() == 1
+        assert window._workspace_files[0].recipe['display']['xy_mode'] == 'height'
         assert window.canvas.xy_mode.currentData() == 'points'
         x, y, z = (window.df_raw[axis].to_numpy(copy=True) for axis in 'XYZ')
         window.parallel_base = window._current_parallel_record()
