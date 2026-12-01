@@ -24,6 +24,7 @@ class Main508(Base):
         w=self.w;p=GapAnalysisMixin._compute_gap_payload(w.data_stack,w.data_base1,None,.01,lambda *a:None,__import__('threading').Event())
         original=p['z'].copy();w._apply_gap_payload(p)
         self.assertEqual(w.tabs.currentIndex(),0)
+        self.assertEqual(w._workspace_files[w._workspace_active].result['metadata']['result_type'], '膜厚')
         self.assertIsNotNone(w.last_metrics)
         self.assertIs(w.gap_result,p);self.assertIsNone(w.absolute_raw_df)
         self.assertFalse(hasattr(w,'gap_result_figure'))

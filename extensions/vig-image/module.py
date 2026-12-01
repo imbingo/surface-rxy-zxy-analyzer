@@ -413,6 +413,7 @@ class VigImageModule:
             + self._match_summary(include_errors=False))
         self.hint_label.setToolTip(self._match_summary())
         self._draw_result()
+        self._send_result_to_workspace()
         self.on_idle()
         self.host.status(f"VIG 像面计算完成，参与计算 {payload['n_points']:,} 点")
         self.host.refresh_module_chrome()
@@ -440,6 +441,33 @@ class VigImageModule:
         if include_errors and self.result.get('n_errors', 0) > 3:
             parts.append('其余错误见 CSV 元数据和运行记录')
         return "；".join(parts)
+
+    def _send_result_to_workspace(self):
+        append = getattr(self.host, 'append_workspace_result', None)
+        if append is None:
+            return
+        result = self.result
+        append(result['x'], result['y'], np.asarray(result['image']) * .001,
+               name='VIG 像面结果', quality=result.get('metric_quality'),
+               metadata={'result_type': 'VIG 像面', 'inputs': result['inputs'],
+                         'image_unit': 'µm', 'secondary_scale_to_mm': .001,
+                         'coordinate_sign': '保留原始 image 符号；VIG 原拟合使用 -image',
+                         'metrics': {key: result['plane'][key]
+                                     for key in ('rx', 'ry', 'rms', 'std3', 'p97_half')},
+                         'input_traces': result.get('input_traces', {}),
+                         'stage_counts': result.get('stage_counts', {}),
+                         'n_errors': result.get('n_errors', 0), 'errors': result.get('errors', []),
+                         'tolerance': result['tolerance'],
+                         'thickness_description': result['thickness_description']},
+               columns=self._result_columns())
+
+    def _result_columns(self):
+        result = self.result
+        return dict(VIG_up_um=result['vig_up'], VIG_low_um=result['vig_low'],
+                    thickness_up_um=result['t_up'], thickness_mid_um=result['t_mid'],
+                    thickness_low_um=result['t_low'], f_img_um=result['f_img'],
+                    img_principle_z_um=result['img_principle_z'], image_um=result['image'],
+                    Resid_um=result['resid_um'])
 
     def load_secondary(self):
         if self.result is None:
@@ -570,19 +598,8 @@ class VigImageModule:
     def write_csv(self, path):
         payload = self.result
         dx, dy, _ = self.host.export_origin_offset(payload['x'], payload['y'])
-        data = {
-            'X_mm': payload['x'] - dx,
-            'Y_mm': payload['y'] - dy,
-            'VIG_up_um': payload['vig_up'],
-            'VIG_low_um': payload['vig_low'],
-            'thickness_up_um': payload['t_up'],
-            'thickness_mid_um': payload['t_mid'],
-            'thickness_low_um': payload['t_low'],
-            'f_img_um': payload['f_img'],
-            'img_principle_z_um': payload['img_principle_z'],
-            'image_um': payload['image'],
-            'Resid_um': payload['resid_um'],
-        }
+        data = {'X_mm': payload['x'] - dx, 'Y_mm': payload['y'] - dy,
+                **self._result_columns()}
         with open(path, 'w', encoding='utf-8-sig', newline='') as stream:
             stream.write('\n'.join(self._export_metadata()) + '\n')
             pd.DataFrame(data).to_csv(stream, index=False)

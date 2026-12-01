@@ -208,6 +208,25 @@ class ParallelismMixin:
         if hasattr(self, 'adjustment_panel'):
             self.adjustment_panel.invalidate('平行度已计算，可计算装调量。')
         self._update_parallel_result_ui()
+        base, measure = self.parallel_base, self.parallel_measure
+        if base is not None and measure is not None:
+            x, y = measure['x'], measure['y']
+            b, m = base['metrics'], measure['metrics']
+            base_z = b['a'] * x + b['b'] * y + b['c']
+            measure_z = m['a'] * x + m['b'] * y + m['c']
+            self.append_workspace_result(
+                x, y, measure_z - base_z, name='平行度结果',
+                quality={'estimated': result.get('estimated', False)},
+                metadata={'result_type': '平行度', 'metrics': result,
+                          'summary': (f"ΔRx {result['drx']:.2f} µrad · ΔRy {result['dry']:.2f} µrad\n"
+                                      'Z 为测量拟合面减基准拟合面的高度差（mm）'),
+                          'z_definition': '同一输入坐标系的 XY 下，测量拟合面 Z − 基准拟合面 Z（mm）',
+                          'inputs': {role: {'name': rec['name'], 'metrics': rec['metrics'],
+                                            'trace': self._parallel_trace(rec),
+                                            'parameters': rec.get('single_recipe')}
+                                     for role, rec in (('base', base), ('measure', measure))}},
+                columns={'Base_fit_Z_mm': base_z, 'Measure_fit_Z_mm': measure_z,
+                         'Measure_sample_Z_mm': measure['z']})
         self._show_status(
             f"平行度已计算: ΔRx={self.parallel_result['drx']:.2f} µrad, "
             f"ΔRy={self.parallel_result['dry']:.2f} µrad", 6000)

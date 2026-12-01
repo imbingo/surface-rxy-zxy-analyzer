@@ -1100,16 +1100,19 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
-        if len(urls) == 1 and self._is_supported_drop_file(urls[0].toLocalFile()):
+        if any(self._is_supported_drop_file(url.toLocalFile()) for url in urls):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
-        if len(urls) == 1 and self._is_supported_drop_file(urls[0].toLocalFile()):
-            self.open_workspace_file(urls[0].toLocalFile())
+        paths = [url.toLocalFile() for url in urls if self._is_supported_drop_file(url.toLocalFile())]
+        if paths and not self._workspace_busy():
+            self.append_workspace_files(paths)
             event.acceptProposedAction()
+        else:
+            event.ignore()
 
     @staticmethod
     def _is_supported_drop_file(path):

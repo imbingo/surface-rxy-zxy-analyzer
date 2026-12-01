@@ -719,10 +719,10 @@ class GapAnalysisMixin:
         self._gap_plane_metrics(payload)
         self._refresh_gap_registration(preserve_view=True)
         self._sync_gap_action_state()
-        self.load_gap_secondary()
+        self.load_gap_secondary(new_result=True)
         self._show_status(f"膜厚计算完成，已载入主控编辑副本，共 {len(payload['z']):,} 点。", 8000)
 
-    def load_gap_secondary(self):
+    def load_gap_secondary(self, *, new_result=False):
         payload = self.gap_result
         if payload is None:
             return False
@@ -731,13 +731,37 @@ class GapAnalysisMixin:
         quality = {'estimated': estimated,
                    'sampled': payload.get('sampled', False),
                    'extrema_preserved': payload.get('extrema_preserved', True)}
+        from ..file_workspace import result_details
+
+        metadata = {'result_type': '膜厚', 'inputs': payload['layers'],
+                    'input_traces': payload.get('input_traces', {}),
+                    'metrics': self._gap_plane_metrics(payload),
+                    'tolerance': payload['tolerance'], 'reports': payload['reports'],
+                    'original_points': len(payload['z'])}
+        previous_path = None if new_result else getattr(self, '_workspace_gap_path', None)
+        existing = next((i for i, item in enumerate(self._workspace_files)
+                         if item.path == previous_path), None)
+        if existing is not None:
+            self.tabs.setCurrentIndex(0)
+            if existing == self._workspace_active:
+                return True
+            self._capture_workspace_file()
+            return self._open_workspace_item(list(self._workspace_files), existing)
+
+        frame = self._gap_result_frame()
+        entry = self.append_workspace_result(
+            payload['x'], payload['y'], payload['z'], name='膜厚结果', quality=quality,
+            metadata=metadata, columns=frame.drop(columns=['X_mm', 'Y_mm', 'Gap_mm']))
         self.load_memory_result(payload['x'], payload['y'], payload['z'],
             name=payload['name'] + '（膜厚编辑副本）', quality=quality,
-            metadata={'result_type':'膜厚', 'inputs':payload['layers'],
-                      'input_traces':payload.get('input_traces', {}),
-                      'tolerance':payload['tolerance'], 'reports':payload['reports'],
-                      'original_points':len(payload['z'])})
+                                metadata=result_details(quality, metadata)['metadata'])
         self.import_info['source_format'] = '膜厚扣减结果'
+        if entry is not None:
+            self._workspace_gap_path = entry.path
+            self._workspace_active = len(self._workspace_files) - 1
+            self.import_info['source_path'] = str(entry.path)
+            self._capture_workspace_file()
+            self._refresh_file_workspace()
         return True
 
     def _gap_result_frame(self):

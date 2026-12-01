@@ -202,3 +202,67 @@ def test_scan_writes_slots_and_opens_labeled_workspace_group(
         window.close()
         window.deleteLater()
         app.processEvents()
+
+
+def test_workspace_results_roundtrip_points_default_and_clear(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = SurfaceAnalyzerPro(settings=QSettings(str(tmp_path / 'app.ini'), QSettings.Format.IniFormat))
+    notices = []
+    monkeypatch.setattr(window, '_workflow_notice', lambda *args: notices.append(args))
+    first, second = tmp_path / 'first.csv', tmp_path / 'second.csv'
+    write_sample(first, 'mm')
+    write_sample(second, 'mm')
+    try:
+        window.open_workspace_file(first)
+        wait_for_window(app, window)
+        assert window.canvas.xy_mode.currentData() == 'points'
+        window.canvas.xy_mode.setCurrentIndex(window.canvas.xy_mode.findData('height'))
+        window.append_workspace_files((second, first))
+        assert window.current_source_name == first.name
+        window._switch_workspace_item(window._workspace_list.item(1))
+        wait_for_window(app, window)
+        assert window.canvas.xy_mode.currentData() == 'points'
+        x, y, z = (window.df_raw[axis].to_numpy(copy=True) for axis in 'XYZ')
+        window.parallel_base = window._current_parallel_record()
+        window.parallel_measure = window._current_parallel_record()
+        window._apply_parallel_result(window._compute_parallel_result())
+        entry = window._workspace_files[-1]
+        assert entry.result['metadata']['metrics']['angle'] == 0
+        assert entry.result['metadata']['z_definition']
+        window.append_workspace_result(x, y, z, name='测试结果',
+                                       quality={'estimated': True},
+                                       metadata={'result_type': '测试', 'coefficients': np.array([1., 2.])},
+                                       columns={'Extra_mm': z})
+        window._switch_workspace_item(window._workspace_list.item(3))
+        wait_for_window(app, window)
+        assert not notices, notices
+        assert window._workspace_active == 3
+        assert window.import_info['memory_provenance']['coefficients'] == [1., 2.]
+        assert window._current_metric_quality()['estimated']
+        np.testing.assert_allclose(window.df_raw['Z'], z)
+        window._workspace_fold.click()
+        assert '测试结果.csv' in window._workspace_fold.toolTip()
+        assert window._workspace_list.isHidden()
+        package = tmp_path / 'results.zip'
+        write_group(package, window._workspace_files, 3)
+        restored, active = read_group(package, {'.csv'})
+        assert active == 3 and 'Extra_mm' in restored[3].path.read_text()
+        assert restored[3].result == window._workspace_files[3].result
+
+        monkeypatch.setattr(window, '_confirm_workspace_change', lambda *args: True)
+        window._workspace_clear.trigger()
+        assert not window._workspace_files and window.df_raw is None and window.last_metrics is None
+        assert window.xy_raster.source is None and window.canvas.shared_colorbar is None
+        for axis in (window.canvas.ax_xy, window.canvas.ax_xz, window.canvas.ax_yz, window.canvas.ax3d):
+            assert not axis.collections and not axis.images and not axis.lines
+        monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *args: (str(package), ''))
+        window.import_file_workspace()
+        wait_for_window(app, window)
+        assert not notices, notices
+        assert window._workspace_active == 3
+        assert window.import_info['memory_provenance']['coefficients'] == [1., 2.]
+        np.testing.assert_allclose(window.df_raw['Z'], z)
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()

@@ -195,7 +195,7 @@ class V455MatrixAndTraceabilityTests(unittest.TestCase):
         pd.testing.assert_frame_equal(self.window.df_raw, loaded_df)
         self.assertEqual(self.window.import_info, loaded_info)
 
-    def test_drop_event_replaces_the_active_workspace_file(self):
+    def test_drop_event_appends_supported_files(self):
         class Url:
             def __init__(self, value): self.value = value
             def toLocalFile(self): return self.value
@@ -203,18 +203,19 @@ class V455MatrixAndTraceabilityTests(unittest.TestCase):
         class Mime:
             def __init__(self, value): self.value = value
             def hasUrls(self): return True
-            def urls(self): return [Url(self.value)]
+            def urls(self): return [Url(path) for path in self.value]
 
         class Event:
             def __init__(self, value): self.value = value; self.accepted = False
             def mimeData(self): return Mime(self.value)
             def acceptProposedAction(self): self.accepted = True
 
-        event = Event("C:/demo/matrix.csv")
-        with patch.object(self.window, "_is_supported_drop_file", return_value=True), \
-                patch.object(self.window, "open_workspace_file", return_value=True) as open_file:
+        files = ["C:/demo/matrix.csv", "C:/demo/other.csv"]
+        event = Event([files[0], "C:/demo/ignore.png", files[1]])
+        with patch.object(self.window, "_is_supported_drop_file", side_effect=lambda path: path in files), \
+                patch.object(self.window, "append_workspace_files") as append:
             self.window.dropEvent(event)
-        open_file.assert_called_once_with("C:/demo/matrix.csv")
+        append.assert_called_once_with(files)
         self.assertTrue(event.accepted)
 
     @staticmethod

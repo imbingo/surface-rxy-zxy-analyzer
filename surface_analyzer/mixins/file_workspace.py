@@ -2,11 +2,14 @@
 
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import pandas as pd
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget,
+    QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..composite_recipe import supported_suffixes
@@ -25,16 +28,19 @@ class FileWorkspaceMixin:
         layout = QVBoxLayout(card)
         layout.setContentsMargins(0, 0, 0, 0)
         header = QHBoxLayout()
-        self._workspace_heading = QLabel('已打开文件（0）')
-        self._workspace_heading.setObjectName('stepTitle')
-        header.addWidget(self._workspace_heading, 1)
-        self._workspace_clear = QPushButton('清空列表')
-        self._workspace_clear.clicked.connect(self.clear_file_workspace)
-        self._workspace_clear.setEnabled(False)
-        header.addWidget(self._workspace_clear)
-        fold = self._workspace_fold = QPushButton('收起')
+        fold = self._workspace_fold = QPushButton()
         fold.setCheckable(True)
-        header.addWidget(fold)
+        fold.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        fold.setStyleSheet("text-align: left; padding-left: 6px;")
+        header.addWidget(fold, 1)
+        more = self._workspace_more = QToolButton()
+        more.setText('⋯')
+        more.setAccessibleName('文件列表操作')
+        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(more)
+        self._workspace_clear = menu.addAction('清空列表…', self.clear_file_workspace)
+        more.setMenu(menu)
+        header.addWidget(more)
         layout.addLayout(header)
 
         self._workspace_list = QListWidget()
@@ -43,8 +49,7 @@ class FileWorkspaceMixin:
         self._workspace_list.customContextMenuRequested.connect(self._file_context_menu)
         self._workspace_list.itemClicked.connect(self._switch_workspace_item)
         self._workspace_list.itemActivated.connect(self._switch_workspace_item)
-        fold.toggled.connect(lambda hidden: self._workspace_list.setVisible(not hidden))
-        fold.toggled.connect(lambda hidden: fold.setText('展开' if hidden else '收起'))
+        fold.toggled.connect(self._update_workspace_heading)
         layout.addWidget(self._workspace_list)
         return card
 
@@ -58,7 +63,11 @@ class FileWorkspaceMixin:
             if entry.group:
                 label = f'{entry.role}　·　{label}　·　[{entry.group}]'
             item = QListWidgetItem(label)
-            item.setToolTip(f'{label}\n{entry.path}' if entry.group else str(entry.path))
+            if entry.result is not None:
+                summary = entry.result['metadata'].get('summary', '')
+                item.setToolTip(f'{label}\n{summary}'.rstrip())
+            else:
+                item.setToolTip(f'{label}\n{entry.path}' if entry.group else str(entry.path))
             listing.addItem(item)
         if self._workspace_active is not None:
             listing.setCurrentRow(self._workspace_active)
@@ -70,8 +79,57 @@ class FileWorkspaceMixin:
             listing.setFixedHeight(56)
         self._workspace_card.setVisible(bool(self._workspace_files))
         self.lbl_source.setVisible(self._workspace_active is None)
-        self._workspace_heading.setText(f'已打开文件（{len(self._workspace_files)}）')
-        self._workspace_clear.setEnabled(bool(self._workspace_files) and self._task_thread is None)
+        self._update_workspace_heading(self._workspace_fold.isChecked())
+        self._workspace_more.setEnabled(bool(self._workspace_files) and not self._workspace_busy())
+
+    def _update_workspace_heading(self, collapsed):
+        button = self._workspace_fold
+        title = f'已打开文件（{len(self._workspace_files)}）'
+        if collapsed and self._workspace_active is not None:
+            title += f'  ·  当前：{self._workspace_files[self._workspace_active].path.name}'
+        button.setText(('▸  ' if collapsed else '▾  ') + title)
+        button.setToolTip(title)
+        button.setAccessibleName(('展开' if collapsed else '收起') + '已打开文件')
+        self._workspace_list.setVisible(not collapsed)
+
+    def append_workspace_result(self, x, y, z_mm, *, name, quality=None, metadata=None,
+                                columns=None):
+        """Freeze module output in a portable, independently editable workgroup entry."""
+        if getattr(self, '_automation_mode', False):
+            return None
+        from ..file_workspace import result_details
+
+        details = result_details(quality, metadata)
+        entries = self._workspace_files
+        stem = name
+        used = {entry.path.name for entry in entries}
+        number = 2
+        while f'{stem}.csv' in used:
+            stem = f'{name}（{number}）'
+            number += 1
+        try:
+            storage = TemporaryDirectory(prefix='surface-workspace-result-')
+            path = Path(storage.name).resolve() / f'{stem}.csv'
+            frame = pd.DataFrame({'X': x, 'Y': y, 'Z': z_mm})
+            for label, values in ({} if columns is None else columns).items():
+                frame[label] = values
+            frame.to_csv(path, index=False)
+            reader = {
+                'input': {'layout_mode': 'point_table', 'encoding': 'utf-8',
+                          'delimiter': ',', 'x_col_index': 1, 'y_col_index': 2,
+                          'z_col_index': 3, 'search_start_row': 0,
+                          **{f'{axis}_unit_override': 'mm' for axis in 'xyz'}},
+                'units': {f'{axis}_unit': 'mm' for axis in 'xyz'},
+                'large_file': {'auto_sample': False, 'mode': 'full'},
+            }
+            entry = WorkspaceFile(path, reader=reader, fingerprint=fingerprint(path),
+                                  storage=storage, result=details)
+        except (OSError, ValueError) as exc:
+            self._workflow_notice('warning', '无法将结果加入工作组', str(exc))
+            return None
+        self._workspace_files.append(entry)
+        self._refresh_file_workspace()
+        return entry
 
     def _capture_workspace_file(self):
         active = self._workspace_active
@@ -80,7 +138,11 @@ class FileWorkspaceMixin:
         entry = self._workspace_files[active]
         source = self.import_info.get('source_path')
         if source and Path(source).resolve() == entry.path:
-            self._workspace_files[active] = replace(entry, recipe=self._workspace_file_recipe())
+            recipe = self._workspace_file_recipe()
+            if entry.result is not None:
+                for section in ('input', 'large_file'):
+                    recipe[section].update(entry.reader.get(section, {}))
+            self._workspace_files[active] = replace(entry, recipe=recipe)
 
     def _workspace_file_recipe(self):
         recipe = self._current_recipe_dict()
@@ -127,6 +189,8 @@ class FileWorkspaceMixin:
             self._refresh_file_workspace()
             return False
 
+        previous_reader = self._current_recipe_dict() if entry.result is not None else None
+
         def done(ok):
             self._workspace_skip_recent = False
             if ok:
@@ -134,12 +198,14 @@ class FileWorkspaceMixin:
                 self._workspace_files = entries
                 self._workspace_active = index
                 self._capture_workspace_file()
+            if previous_reader is not None:
+                self._apply_recipe_import_settings(previous_reader, persist=False)
             self._refresh_file_workspace()
 
         self._workspace_skip_recent = entry.storage is not None
         try:
             started = self.load_path(entry.path, _file_recipe=entry.recipe, _file_reader=entry.reader,
-                                     _completion=done)
+                                     _file_result=entry.result, _completion=done)
         except (ValueError, OSError, TypeError) as exc:
             self._workspace_skip_recent = False
             self._workflow_notice('warning', '无法应用工作组设置', str(exc))
@@ -293,9 +359,8 @@ class FileWorkspaceMixin:
     def clear_file_workspace(self):
         if self._workspace_busy() or not self._workspace_files:
             return
-        if self._confirm_workspace_change('清空列表', '关闭列表中的全部文件？'):
-            if self._workspace_active is not None:
-                self._clear_workspace_display()
+        if self._confirm_workspace_change('清空列表', '关闭列表中的全部文件，并清空主控图和分析结果？'):
+            self._clear_workspace_display()
             self._workspace_files = []
             self._refresh_file_workspace()
 
@@ -322,6 +387,9 @@ class FileWorkspaceMixin:
         self._update_pipeline_label()
         self._clear_result_labels()
         self.lbl_filter_info.setText('尚未载入')
+        self.xy_raster.reset()
+        self.canvas.set_titles()
+        self.lbl_surface_residual_metrics.hide()
         for axes in (self.canvas.ax_xy, self.canvas.ax_xz, self.canvas.ax_yz, self.canvas.ax3d):
             axes.clear()
         self.canvas.draw()
@@ -384,7 +452,7 @@ class FileWorkspaceMixin:
                 reader = recipe or entry.reader
                 if reader:
                     workspace._apply_recipe_import_settings(reader, persist=False)
-                if not workspace.load_path(entry.path, _file_recipe=recipe, _file_reader=entry.reader):
+                if not workspace.load_path(entry.path, _file_recipe=recipe, _file_reader=entry.reader, _file_result=entry.result):
                     raise ValueError(f'无法导入 {entry.path.name}。')
                 if fingerprint(entry.path) != before:
                     raise ValueError(f'生成附件期间源文件已变化。{entry.path.name}')

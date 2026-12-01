@@ -4712,6 +4712,7 @@ class DataIOMixin:
         self._sigma_async_result = None; self._spatial_async_result = None
         self.cb_filter.setCurrentIndex(0)
         self.cb_surface_display.setCurrentIndex(0)
+        self.canvas.xy_mode.setCurrentIndex(self.canvas.xy_mode.findData('points'))
         self.display_surface_mode = 'raw'; self.display_detrended = False
         self.clear_rois(update=False)
         self._invalidate_smart_roi_runtime_cache(topology=True, masks=True, reason='载入内存结果编辑副本')
@@ -4734,7 +4735,7 @@ class DataIOMixin:
         remember_dialog_path('import', path)
         return self.open_workspace_file(path)
 
-    def load_path(self, path, _parsed_payload=None, *, _file_recipe=None, _file_reader=None, _completion=None):
+    def load_path(self, path, _parsed_payload=None, *, _file_recipe=None, _file_reader=None, _file_result=None, _completion=None):
         """Load a known path; used by both the file dialog and platform integration."""
         path = str(Path(path).expanduser().resolve())
         if (_parsed_payload is None
@@ -4783,6 +4784,7 @@ class DataIOMixin:
                             'lbl_rx', 'lbl_ry', 'lbl_filter_info')
                            if hasattr(self, name)}
             previous_recipe = self.pending_recipe
+            previous_xy_mode = self.canvas.xy_mode.currentIndex()
             reader = _file_recipe or _file_reader
             previous_import_settings = self._current_recipe_dict() if reader is not None else None
             if reader is not None:
@@ -4823,6 +4825,7 @@ class DataIOMixin:
                     self.adjustment_panel.result, self.adjustment_panel.context = adjustment_state
                     if self.adjustment_panel.result is not None:
                         self.adjustment_panel.render()
+                self.canvas.xy_mode.setCurrentIndex(previous_xy_mode)
                 self._update_import_status_label()
                 if (dataset_was_replaced and getattr(self, 'df_raw', None) is not None and
                         getattr(self, 'active_idx', None) is not None):
@@ -4843,7 +4846,7 @@ class DataIOMixin:
                 dialog.begin_commit()
                 self._import_ui_stage(88, '正在应用列映射与单位')
                 ok = self.load_path(path, _parsed_payload=payload, _file_recipe=_file_recipe,
-                                    _file_reader=_file_reader)
+                                    _file_reader=_file_reader, _file_result=_file_result)
                 completed = bool(ok and self._import_mapping_ready)
                 awaiting_mapping = bool(ok and self.import_info.get('mapping_required'))
                 if awaiting_mapping:
@@ -4903,6 +4906,13 @@ class DataIOMixin:
                 self.import_info = copy.deepcopy(_parsed_payload['import_info'])
                 self.last_import_note = str(_parsed_payload['last_import_note'])
 
+            if _file_result is not None:
+                provenance = _file_result['metadata']
+                self.import_info.update(memory_result=True, memory_quality=_file_result['quality'],
+                                        memory_provenance=provenance,
+                                        source_format=provenance.get('result_type', '计算结果'))
+            if self.pending_recipe is None:
+                self.canvas.xy_mode.setCurrentIndex(self.canvas.xy_mode.findData('points'))
             self.current_source_name = Path(path).name
             self.derived_columns = []
             self.worksheet_data = None

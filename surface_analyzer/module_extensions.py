@@ -215,6 +215,12 @@ class ModuleHost:
         return self.__window.load_memory_result(x, y, z_mm, name=name,
                                                 quality=quality, metadata=metadata)
 
+    def append_workspace_result(self, x, y, z_mm, *, name, quality=None, metadata=None,
+                                columns=None):
+        """Append a detached module output to the single-layer workgroup."""
+        return self.__window.append_workspace_result(
+            x, y, z_mm, name=name, quality=quality, metadata=metadata, columns=columns)
+
     def confirm_estimated_metrics(self, action):
         return self.__window._confirm_estimated_metrics(str(action))
 

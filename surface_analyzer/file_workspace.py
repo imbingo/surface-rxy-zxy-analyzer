@@ -22,6 +22,33 @@ class WorkspaceFile:
     reader: dict | None = None
     group: str = ''
     role: str = ''
+    result: dict | None = None
+
+
+def result_details(quality, metadata):
+    """Detach JSON-compatible provenance, representing non-finite statistics as null."""
+    import math
+
+    def normalize(value):
+        if isinstance(value, dict):
+            return {str(key): normalize(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [normalize(item) for item in value]
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        if hasattr(value, 'tolist'):
+            return normalize(value.tolist())
+        if isinstance(value, Path):
+            return str(value)
+        return value
+
+    quality = dict(quality or {})
+    quality.setdefault('estimated', False)
+    quality.setdefault('sampled', False)
+    quality.setdefault('extrema_preserved', True)
+    quality.setdefault('label', '抽样估计' if quality['estimated'] else '全量计算')
+    quality.setdefault('warning', '输入包含估计值，请核对结果质量。' if quality['estimated'] else '')
+    return normalize({'quality': quality, 'metadata': metadata or {}})
 
 
 def fingerprint(path):
@@ -62,6 +89,8 @@ def write_group(target, entries, active, *, attachments=(), check_cancel=lambda:
                 row = dict(name=source.name, sha256=digest, recipe=entry.recipe, reader=entry.reader)
                 if entry.group:
                     row.update(group=entry.group, role=entry.role)
+                if entry.result is not None:
+                    row['result'] = entry.result
                 rows.append(row)
             manifest = dict(format='SurfaceAnalyzerFileWorkspace', version=1, active=active, files=rows)
             archive.writestr('workspace.json', json.dumps(manifest, ensure_ascii=False, allow_nan=False))
@@ -117,6 +146,10 @@ def read_group(source, supported_suffixes, *, check_cancel=lambda: None):
                         raise ValueError('工作组导入参数格式无效。')
                 if any(not isinstance(row.get(key, ''), str) for key in ('group', 'role')):
                     raise ValueError('工作组分组标签无效。')
+                details = row.get('result')
+                if details is not None and (reader is None or not isinstance(details, dict) or
+                        any(not isinstance(details.get(key), dict) for key in ('quality', 'metadata'))):
+                    raise ValueError('工作组计算结果追溯格式无效。')
                 member = f'data/{index}/{name}'
                 size += archive.getinfo(member).file_size
                 entries.append((member, row, recipe))
@@ -132,7 +165,9 @@ def read_group(source, supported_suffixes, *, check_cancel=lambda: None):
                 if digest != row.get('sha256'):
                     raise ValueError(f"源文件校验失败。{row['name']}")
                 result.append(WorkspaceFile(path, recipe, fingerprint(path), digest, storage,
-                                            row.get('reader'), row.get('group', ''), row.get('role', '')))
+                                            row.get('reader'), row.get('group', ''), row.get('role', ''),
+                                            result_details(row['result']['quality'], row['result']['metadata'])
+                                            if row.get('result') is not None else None))
             return result, active
     except (KeyError, zipfile.BadZipFile) as exc:
         storage.cleanup()

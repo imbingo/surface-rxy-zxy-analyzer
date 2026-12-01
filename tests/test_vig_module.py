@@ -254,11 +254,15 @@ class VigExtensionModuleTests(unittest.TestCase):
         self.assertEqual(len([a for a in report.axes if (a.get_gid() or '').startswith('result-')]), 4)
         self.assertGreaterEqual(colorbar_axis.get_position().y0, 0.)
         self.assertLessEqual(colorbar_axis.get_position().y1, 1.)
+        entries = self.window._workspace_files
+        self.assertEqual(entries[-1].result['metadata']['result_type'], 'VIG 像面')
+        table = pd.read_csv(entries[-1].path)
+        np.testing.assert_allclose(table['Z'], table['image_um'] / 1000.)
         report_text = '\n'.join(
             [axis.get_title() for axis in report.axes]
             + [text.get_text() for axis in report.axes for text in axis.texts])
         for expected in (
-                'VIG 像面报告', f'主程序 {self.window.APP_VERSION}', 'vig-image', '1.3.0',
+                'VIG 像面报告', f'主程序 {self.window.APP_VERSION}', 'vig-image', '1.4.0',
                 'two.csv', 'three.csv', 'XY 匹配容差', '匹配摘要',
                 '导出坐标原点 有效点左下角归零', '结果判定',
                 '参与计算 12 点', 'Rx', 'P97/2', '合格'):
