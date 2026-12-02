@@ -60,7 +60,7 @@ def load_snapshot(folder):
         return unpack(json.loads((folder/'snapshot.json').read_text(encoding='utf-8')))
 
 
-def execute_group(recipe, files, output, report=lambda value,text:None):
+def execute_group(recipe, files, output, report=lambda value,text:None, *, thickness_payload_only=False):
     """Called only in an isolated GUI-capable child, or an isolated test."""
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QApplication
@@ -168,6 +168,8 @@ def execute_group(recipe, files, output, report=lambda value,text:None):
             metrics={f'{key}_{unit}':result['plane_metrics'][key] for key,unit in
                      (('rx','urad'),('ry','urad'),('pv','um'),('rms','um'),('ttv','um'),('mean_z','mm'))}
             metrics['matched_points']=len(result['z'])
+        if thickness_payload_only:
+            return result, records, registration_results, warnings
         report(88,'导出本组结果与追溯元数据')
         paths={}
         if recipe['export']['csv']:
@@ -223,7 +225,7 @@ def child_main(request_path):
         return 1
 
 
-def process_group(recipe, files, output, progress, cancel, timeout=1800, *, worker="composite"):
+def process_group(recipe, files, output, progress, cancel, timeout=1800, *, worker="composite", idle_timeout=None):
     output=Path(output)
     request=output/'request.json'
     atomic_json(request,dict(worker=worker,recipe=recipe,files=files,output=str(output.resolve())))
@@ -236,7 +238,8 @@ def process_group(recipe, files, output, progress, cancel, timeout=1800, *, work
     options={'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}
     with (output/'worker.log').open('w',encoding='utf-8') as log:
         child=subprocess.Popen(command,stdout=log,stderr=log,env=env,**options)
-        start=time.monotonic();offset=0
+        start=time.monotonic();last_progress=start;offset=0
+        code = None
         try:
             while True:
                 if cancel.is_set():raise TaskCancelled()
@@ -250,12 +253,21 @@ def process_group(recipe, files, output, progress, cancel, timeout=1800, *, work
                             if not line or not line.endswith('\n'):
                                 stream.seek(position);break
                             event=json.loads(line);progress(event['value'],event['text'])
+                            last_progress=time.monotonic()
                         offset=stream.tell()
-                try:code=child.wait(timeout=.15);break
+                if code is not None:
+                    break
+                if idle_timeout and time.monotonic()-last_progress > idle_timeout:
+                    raise TimeoutError(f'计算进程已连续 {idle_timeout:g} 秒没有报告进度，已终止本次计算。')
+                try:code=child.wait(timeout=.15)
                 except subprocess.TimeoutExpired:pass
             if cancel.is_set():raise TaskCancelled()
             path=output/'run.json'
-            if not path.exists():raise RuntimeError(f'组合计算进程异常退出（{code}），见 worker.log')
+            if not path.exists():
+                with (output/'worker.log').open('rb') as trace:
+                    trace.seek(max(0,trace.seek(0,os.SEEK_END)-4096))
+                    detail=trace.read().decode('utf-8',errors='replace').strip()
+                raise RuntimeError(f'计算进程异常退出（{code}）\n{detail}')
             result=json.loads(path.read_text(encoding='utf-8'))
             if code or result.get('status')!='success':raise ValueError(result.get('reason') or f'计算进程退出 {code}')
             return result

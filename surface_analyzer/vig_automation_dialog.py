@@ -3,12 +3,13 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
+from time import monotonic
 
 from PyQt6.QtCore import QLockFile, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (QComboBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
-    QHeaderView, QMessageBox)
+    QHeaderView, QMessageBox, QPlainTextEdit, QProgressBar)
 
 from .file_workspace import fingerprint, read_group
 from .composite_recipe import supported_suffixes
@@ -16,6 +17,65 @@ from .recipe_library import read_recipe
 from .vig_automation import (KEYWORDS, LABELS, STAGES, candidates, checkpoint, group_path,
                              material_folder, read_state, thickness_recipe, DEFAULT_GAP_TOLERANCE_UM,
                              gap_plan_changed)
+
+
+class StageProgress(QDialog):
+    def __init__(self, parent, stage, cancel):
+        super().__init__(parent)
+        self.setWindowTitle('VIG自动化运行进度 · ' + stage)
+        self.resize(680, 400)
+        self.started = monotonic()
+        self.latest = '准备任务'
+        self.cancel = cancel
+        layout = QVBoxLayout(self)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.bar = QProgressBar()
+        layout.addWidget(self.bar)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(500)
+        layout.addWidget(self.log)
+        self.button = QPushButton('取消计算')
+        self.button.clicked.connect(self.reject)
+        layout.addWidget(self.button)
+        self.clock = QTimer(self)
+        self.clock.timeout.connect(self.update_status)
+        self.clock.start(1000)
+        self.update_status()
+
+    def update_status(self):
+        elapsed = int(monotonic() - self.started)
+        self.status.setText(f'{self.latest} · 已运行 {elapsed // 60:02d}:{elapsed % 60:02d}')
+
+    def report(self, value, message):
+        self.bar.setValue(max(self.bar.value(), value))
+        if message != self.latest:
+            self.latest = message
+            self.log.appendPlainText(message)
+        self.update_status()
+
+    def finish(self, message, failed):
+        self.clock.stop()
+        if failed:
+            self.log.appendPlainText(f'失败阶段：{self.latest}\n{message}')
+            self.status.setText('本次运行失败')
+            self.cancel = None
+            self.button.setEnabled(True)
+            self.button.setText('关闭')
+        else:
+            self.deleteLater()
+            self.accept()
+
+    def reject(self):
+        if self.cancel is None:
+            self.deleteLater()
+            super().reject()
+        elif self.button.isEnabled():
+            self.button.setEnabled(False)
+            self.log.appendPlainText('已请求取消，正在等待当前操作退出。')
+            self.cancel()
 
 
 class VigAutomationDialog(QDialog):
@@ -50,7 +110,6 @@ class VigAutomationDialog(QDialog):
         recipes,_ = library.entries()
         for stage in STAGES:
             combo = QComboBox()
-            combo.addItem('沿用本件上次配置（首次直接相减）','saved')
             combo.addItem('直接相减',None)
             for entry in recipes:
                 if entry['kind']=='膜厚组合 Recipe':
@@ -141,8 +200,7 @@ class VigAutomationDialog(QDialog):
             self.plans = {}
             for stage,box in self.recipes.items():
                 value = box.currentData()
-                self.plans[stage] = (value if value in ('saved',None)
-                                     else thickness_recipe(read_recipe(value)))
+                self.plans[stage] = thickness_recipe(read_recipe(value)) if value else None
             current = self.owner._current_recipe_dict()
             self.reader = {k:deepcopy(current[k]) for k in ('units','input','large_file')}
             self.reader['large_file'].update(auto_sample=False,mode='full')
@@ -219,7 +277,7 @@ class VigAutomationDialog(QDialog):
         target = group_path(self.folder)
         state = read_state(target)
         found = candidates(self.folder,self.keywords)
-        plans = {k:state['plans'].get(k) if v=='saved' else v for k,v in self.plans.items()}
+        plans = self.plans
         selected = {}
         changed = set()
         used = {}
@@ -333,7 +391,9 @@ class VigAutomationDialog(QDialog):
         self.busy = True
         self.table.setEnabled(False)
         self.view.setEnabled(False)
-        self.notice.setText('正在处理 '+LABELS.get(stage,'输入变更'))
+        stage_label = LABELS.get(stage,'输入变更')
+        self.notice.setText('正在处理 '+stage_label)
+        details = StageProgress(self, stage_label, self.stop)
         def finish(message='',failed=False):
             self.busy = False
             self.table.setEnabled(True)
@@ -341,12 +401,15 @@ class VigAutomationDialog(QDialog):
                 self.stop()
             if message:
                 self.notice.setText(message)
+            details.finish(message,failed)
         started = self.owner._run_background_task(
             'VIG自动化 · '+LABELS.get(stage,'更新输入'),
             lambda progress,event:checkpoint(self.folder,selected,plans,self.reader,self.vig_config,
                                               stage,progress,event,gap_tolerance_mm=self.gap_tolerance_mm),
             lambda _:finish('工作组已保存。'),lambda error:finish(error,True),
-            on_cancel=lambda:finish('扫描已结束，已保存的工作组可继续使用。'))
+            on_cancel=lambda:finish('扫描已结束，已保存的工作组可继续使用。'),
+            on_progress=details.report)
+        details.open()
         if not started:
             finish('请等待主控任务完成。',True)
 

@@ -127,13 +127,13 @@ def execute_stage(job, files, output, progress):
     else:
         mapped = dict(zip(('stack','base1','base2'), (files[r] for r in STAGES[stage])))
         if recipe:
-            run = execute_group(thickness_recipe(recipe), mapped, output, progress)
-            snap = load_snapshot(output)
-            result, records = snap['result'], snap['records']
-            meta = {'recipe':recipe, 'registration':run['registration_results'], 'warnings':run['warnings']}
+            result, records, registration, warnings = execute_group(
+                thickness_recipe(recipe), mapped, output, progress, thickness_payload_only=True)
+            meta = {'recipe':recipe, 'registration':registration, 'warnings':warnings}
         else:
             records = {}
             for physical_role, (role, source) in zip(STAGES[stage], mapped.items()):
+                progress(5, f'读取 {LABELS[physical_role]} · {Path(source).name}')
                 w = window(role)
                 try:
                     w.apply_recipe(job['readers'][physical_role], remap_current_data=False, show_message=False)
@@ -148,12 +148,15 @@ def execute_stage(job, files, output, progress):
             tolerance = job['gap_tolerance_mm']
             result = Workspace._compute_gap_payload(records['stack'],records['base1'],records['base2'],
                                                     tolerance, progress, threading.Event())
+            progress(94, '检查 XY 测点是否一一对应')
             for role in ('base1','base2'):
                 indices = result['details'][role+'_index']
-                if not (len(set(indices)) == len(indices) == records[role]['n'] == records['stack']['n']):
+                if not (len(indices) == records[role]['n'] == records['stack']['n']
+                        and np.bincount(indices).max() == 1):
                     raise ValueError(f'直接相减要求所有 XY 测点一一对应（容差 {tolerance * 1000:g} µm）。')
             meta = {'mode':'直接相减', 'tolerance_mm':tolerance}
         if stage == 'gap3':
+            progress(95, '保存三层配准快照')
             for record in records.values():
                 record.pop('_gap_xy_tree',None)
             save_snapshot(output, records)
@@ -161,7 +164,9 @@ def execute_stage(job, files, output, progress):
         meta.update(metrics=result['plane_metrics'], formula=' − '.join(LABELS[r] for r in STAGES[stage]),
                     inputs=result['input_traces'])
         quality = {'estimated':any(r['metric_quality'].get('estimated') for r in records.values())}
+    progress(98, f'写入结果 CSV（{len(frame):,} 点）')
     frame.to_csv(output/'points.csv',index=False)
+    progress(99, '整理结果追溯信息')
     details = result_details(quality, plain(meta))
     (output/'run.json').write_text(json.dumps({'status':'success','details':details},ensure_ascii=False),
                                   encoding='utf-8')
@@ -179,6 +184,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
     state = read_state(target)
     entries = {}
     if target.exists():
+        progress(2, '解包并校验已有工作组')
         restored, _ = read_group(target, supported_suffixes(), check_cancel=check)
         entries = {e.role:e for e in restored}
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
@@ -200,9 +206,13 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                 raise ValueError(f'{path.name} 已改变，请重新扫描。')
             dest = work/role/path.name
             dest.parent.mkdir()
-            shutil.copyfile(path,dest)
-            digest = sha256_file(dest)
-            if fingerprint(path) != tuple(expected) or sha256_file(path) != digest:
+            progress(5, f'复制并校验输入 · {path.relative_to(folder)}')
+            with path.open('rb') as source, dest.open('wb') as destination:
+                while block := source.read(8 * 1024 * 1024):
+                    check()
+                    destination.write(block)
+            digest = sha256_file(dest,cancel_event=cancel)
+            if fingerprint(path) != tuple(expected) or sha256_file(path,cancel_event=cancel) != digest:
                 raise ValueError(f'{path.name} 写入尚未完成。')
             old = state['sources'].get(role,{})
             relative = path.relative_to(folder).as_posix()
@@ -223,11 +233,13 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
             attachments = [(STATE,manifest)]
             if 'gap3' in state['done']:
                 attachments.extend(('registration/'+n,cache/n) for n in CACHE)
+            progress(95, f'压缩并写入工作组 · {target.name}')
             write_group(target,list(entries.values()),list(entries).index(active),
                         attachments=attachments,check_cancel=check)
         if invalid:
             history = target.parent/'历史版本'
             history.mkdir(exist_ok=True)
+            progress(8, '备份上一版工作组')
             shutil.copyfile(target,history/(folder.name+'_'+uuid.uuid4().hex+'.zip'))
             for k in invalid:
                 entries.pop(k,None)
@@ -247,7 +259,9 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                 shutil.copyfile(cache/n,run/n)
         job = dict(stage=stage,recipe=plans.get(stage),gap_tolerance_mm=gap_tolerance_mm,
                    readers={k:entries[k].reader for k in deps},config=config)
-        result = process_group(job,files,run,progress,cancel,worker='vig_automation')
+        progress(10, '启动独立计算进程')
+        result = process_group(job,files,run,lambda value,message:progress(10+int(value*.84),message),
+                               cancel,worker='vig_automation',idle_timeout=300)
         if stage=='gap3':
             for n in CACHE:
                 shutil.copyfile(run/n,cache/n)

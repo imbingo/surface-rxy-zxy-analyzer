@@ -130,6 +130,9 @@ def test_dialog_stop_resume_conflict_and_complete(tmp_path,monkeypatch):
             assert d.grab().save(str(out/(name+'.png')))
     try:
         d.show()
+        for selector in d.recipes.values():
+            assert selector.currentText() == '直接相减'
+            assert selector.findData('saved') == -1
         assert d.gap_tolerance.value()==pytest.approx(.4)
         d.gap_tolerance.setValue(.6)
         d.root.setText(str(root))
@@ -167,3 +170,21 @@ def test_dialog_stop_resume_conflict_and_complete(tmp_path,monkeypatch):
     finally:
         d.close()
         w.close()
+
+
+def test_progress_keeps_failure_stage_and_reason():
+    from PyQt6.QtWidgets import QApplication
+    from surface_analyzer.vig_automation_dialog import StageProgress
+
+    app = QApplication.instance() or QApplication([])
+    dialog = StageProgress(None, '两层膜厚', lambda: None)
+    try:
+        dialog.report(78, '正在拟合膜厚结果并计算指标')
+        dialog.finish('进程退出，错误 1', True)
+        assert '失败阶段：正在拟合膜厚结果并计算指标' in dialog.log.toPlainText()
+        assert '进程退出，错误 1' in dialog.log.toPlainText()
+        assert dialog.button.text() == '关闭'
+        assert not dialog.clock.isActive()
+    finally:
+        dialog.close()
+        app.processEvents()

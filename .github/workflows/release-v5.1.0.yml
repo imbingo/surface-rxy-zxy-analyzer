@@ -1,6 +1,7 @@
 name: Build and release V5.1.0
 on:
   push:
+    branches: ['trial-v510-progress']
     tags: ['v5.1.0-r3']
   workflow_dispatch:
 permissions:

@@ -865,7 +865,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         self.statusBar().showMessage(str(message), int(timeout))
 
     def _run_background_task(self, name, fn, on_success, on_error=None,
-                             deliver_result_when_cancelled=False, on_cancel=None):
+                             deliver_result_when_cancelled=False, on_cancel=None, on_progress=None):
         """Run a cooperative task while exposing progress and cancellation."""
         if self._task_thread is not None:
             QMessageBox.information(self, "任务进行中", "请等待当前任务完成或先取消。")
@@ -884,6 +884,8 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
             control.setEnabled(False)
 
         worker.progress.connect(self._on_task_progress)
+        if on_progress is not None:
+            worker.progress.connect(on_progress)
         worker.succeeded.connect(on_success)
         worker.failed.connect(on_error or (lambda message: QMessageBox.critical(self, f"{name}失败", message)))
         worker.cancelled.connect(on_cancel or (lambda: self._show_status(f"{name}已取消", 5000)))

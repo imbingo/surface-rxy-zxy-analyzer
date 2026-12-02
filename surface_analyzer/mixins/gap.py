@@ -625,7 +625,7 @@ class GapAnalysisMixin:
         check_cancel()
         if len(gap_z) < 10:
             raise ValueError("容差范围内配对成功的有效点不足。请先粗对齐/自动匹配，或检查误差窗口。")
-        progress(92, "正在整理 Gap 结果")
+        progress(92, "正在整理配对点和膜厚差值")
         gap_name = f"GAP({stack['name']} - {base1['name']}"
         if base2 is not None:
             gap_name += f" - {base2['name']}"
@@ -646,6 +646,7 @@ class GapAnalysisMixin:
                 'base2_z': np.asarray(base2['z'])[idx2[valid]].copy(),
                 'base2_distance': dist2[valid].copy(),
             })
+        progress(93, "正在拟合膜厚结果并计算指标")
         plane_metrics = AnalysisMixin.compute_plane_metrics(sx[valid], sy[valid], gap_z)
         return {
             'x': sx[valid], 'y': sy[valid], 'z': gap_z, 'name': gap_name,
