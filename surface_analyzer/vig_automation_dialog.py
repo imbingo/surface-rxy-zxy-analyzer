@@ -106,6 +106,7 @@ class VigAutomationDialog(QDialog):
         self.code = QLineEdit(self.settings.value('vig_auto/code',''))
         form.addRow('物料编码',self.code)
         self.recipes = {}
+        self.recipe_browse_buttons = []
         library = owner._recipe_library()
         recipes,_ = library.entries()
         for stage in STAGES:
@@ -115,7 +116,17 @@ class VigAutomationDialog(QDialog):
                 if entry['kind']=='膜厚组合 Recipe':
                     combo.addItem(entry['name'],str(entry['path']))
             self.recipes[stage] = combo
-            form.addRow(LABELS[stage]+'组合 Recipe',combo)
+            browse_recipe = QPushButton('打开 Recipe…')
+            browse_recipe.clicked.connect(lambda checked=False, selector=combo: self.open_recipe_file(selector))
+            self.recipe_browse_buttons.append(browse_recipe)
+            recipe_row = QHBoxLayout()
+            recipe_row.addWidget(combo, 1)
+            recipe_row.addWidget(browse_recipe)
+            form.addRow(LABELS[stage]+'组合 Recipe',recipe_row)
+        if all(combo.count() == 1 for combo in self.recipes.values()):
+            hint = QLabel('Recipe 库中没有膜厚组合 Recipe，可用「打开 Recipe…」选择已保存的配方文件。')
+            hint.setWordWrap(True)
+            form.addRow(hint)
         self.gap_tolerance = QDoubleSpinBox()
         self.gap_tolerance.setDecimals(3)
         self.gap_tolerance.setRange(.001, 10000)
@@ -160,6 +171,21 @@ class VigAutomationDialog(QDialog):
         actions.addWidget(self.view)
         actions.addWidget(self.open_output)
         layout.addLayout(actions)
+
+    def open_recipe_file(self, selector):
+        path, _ = QFileDialog.getOpenFileName(self, '打开膜厚组合 Recipe', '', 'Recipe (*.json)')
+        if not path:
+            return
+        try:
+            recipe = thickness_recipe(read_recipe(path))
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, '无法使用该 Recipe', str(error))
+            return
+        index = selector.findData(path)
+        if index < 0:
+            selector.addItem(recipe['name'], path)
+            index = selector.count() - 1
+        selector.setCurrentIndex(index)
 
     def pick_root(self):
         value = QFileDialog.getExistingDirectory(self,'选择监控目录',self.root.text())
@@ -228,7 +254,7 @@ class VigAutomationDialog(QDialog):
             self.view.setEnabled(False)
             self.open_output.setEnabled(False)
             self.progress.clear()
-            for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,*self.recipes.values()):
+            for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,*self.recipes.values(),*self.recipe_browse_buttons):
                 control.setEnabled(False)
             self.start.setText('结束本次扫描')
             self.timer.start()
@@ -245,7 +271,7 @@ class VigAutomationDialog(QDialog):
         if self.lock:
             self.lock.unlock()
             self.lock = None
-        for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,*self.recipes.values()):
+        for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,*self.recipes.values(),*self.recipe_browse_buttons):
             control.setEnabled(True)
         self.start.setEnabled(True)
         self.start.setText('执行数据扫描')
@@ -352,6 +378,9 @@ class VigAutomationDialog(QDialog):
                 info = state['done'][k]
                 if 'mean_mm' in info:
                     status += f" · 平均膜厚 {info['mean_mm'] * 1000:.3f} µm"
+                if 'matched_points' in info:
+                    status += (f" · 配对 {info['matched_points']:,}/{info['stack_points']:,} 点"
+                               f"（跳过 {info['stack_points'] - info['matched_points']:,} 点）")
                 if info['estimated'] or info['partial']:
                     status += ' · '+(info['warning'] or '请核对结果质量')
             if needs:
@@ -363,7 +392,8 @@ class VigAutomationDialog(QDialog):
         stage = next((k for k,deps in STAGES.items() if k not in done and set(deps)<=selected.keys()),None)
         if stage is None and 'gap3' in done and 'vig' not in done and self.vig_config and set(STAGES['gap3'])<=selected.keys():
             stage = 'vig'
-        if stage is not None or dirty.intersection(state['done']):
+        if (stage is not None or dirty.intersection(state['done'])
+                or (state['done'] and not state.get('reports_included'))):
             self.start_job(selected,plans,stage)
         elif len(done)==3 and len(selected)==5:
             self.notice.setText('本件已完成 · '+str(target))

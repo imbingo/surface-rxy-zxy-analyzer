@@ -447,7 +447,7 @@ class FileWorkspaceMixin:
             return reports.isChecked(), summary.isChecked()
         return None
 
-    def _render_workspace_attachments(self, entries, output, reports, summary):
+    def _render_workspace_attachments(self, entries, output, reports, summary, *, report_progress=None):
         import csv
         from PyQt6.QtCore import QSettings
         from PyQt6.QtWidgets import QProgressDialog
@@ -459,9 +459,11 @@ class FileWorkspaceMixin:
                 if level == 'critical':
                     raise ValueError(f'{title} · {text}')
 
-        progress = QProgressDialog('正在生成工作组附件…', '取消', 0, len(entries), self)
-        progress.setWindowModality(Qt.WindowModality.WindowModal)
-        progress.setMinimumDuration(0)
+        progress = None
+        if report_progress is None:
+            progress = QProgressDialog('正在生成工作组附件…', '取消', 0, len(entries), self)
+            progress.setWindowModality(Qt.WindowModality.WindowModal)
+            progress.setMinimumDuration(0)
         settings = QSettings(str(output / 'report.ini'), QSettings.Format.IniFormat)
         settings.setValue(ui_theme.THEME_SETTINGS_KEY, ui_theme.manager().preference)
         workspace = ReportWorkspace(settings=settings)
@@ -470,10 +472,14 @@ class FileWorkspaceMixin:
         updated_entries = []
         try:
             for index, entry in enumerate(entries):
-                progress.setLabelText(f'正在生成附件 · {entry.path.name}')
-                progress.setValue(index)
-                if progress.wasCanceled():
-                    raise TaskCancelled()
+                message = f'正在生成附件 · {entry.path.name}（{index + 1}/{len(entries)}）'
+                if report_progress is not None:
+                    report_progress(index * 100 // len(entries), message)
+                else:
+                    progress.setLabelText(message)
+                    progress.setValue(index)
+                    if progress is not None and progress.wasCanceled():
+                        raise TaskCancelled()
                 before = fingerprint(entry.path)
                 if entry.fingerprint is not None and entry.fingerprint != before:
                     raise ValueError(f'源文件已变化。{entry.path.name}')
@@ -503,7 +509,7 @@ class FileWorkspaceMixin:
                              metrics['rx'], metrics['ry'], metrics['pv'], metrics['rms'],
                              metrics['ttv'], metrics['mean_z'],
                              workspace._current_metric_quality().get('label', '')))
-            if progress.wasCanceled():
+            if progress is not None and progress.wasCanceled():
                 raise TaskCancelled()
             if summary:
                 path = output / 'summary.csv'
@@ -516,8 +522,9 @@ class FileWorkspaceMixin:
         finally:
             workspace.close()
             workspace.deleteLater()
-            progress.close()
-            progress.deleteLater()
+            if progress is not None:
+                progress.close()
+                progress.deleteLater()
         return tuple(updated_entries), attachments
 
     def export_file_workspace(self, *, after_save=None):
@@ -574,13 +581,15 @@ class FileWorkspaceMixin:
 
         self._run_background_task('导出工作组', save, saved)
 
-    def import_file_workspace(self):
+    def import_file_workspace(self, *, paths=None):
         if self._workspace_busy():
             return
-        path, _ = QFileDialog.getOpenFileName(
-            self, '导入工作组', dialog_initial_path('import'), '工作组 (*.zip)')
-        if not path:
-            return
+        if paths is None:
+            path, _ = QFileDialog.getOpenFileName(
+                self, '导入工作组', dialog_initial_path('import'), '工作组 (*.zip)')
+            if not path:
+                return
+            paths = [path]
         append = False
         if self._workspace_files:
             dialog = QMessageBox(QMessageBox.Icon.Question, '导入工作组',
@@ -595,11 +604,18 @@ class FileWorkspaceMixin:
         self._capture_workspace_file()
         previous = list(self._workspace_files) if append else []
         suffixes = supported_suffixes()
-        remember_dialog_path('import', path)
+        remember_dialog_path('import', paths[-1])
 
         def load(progress, cancelled):
-            progress(10, '正在解包并校验工作组…')
-            return read_group(path, suffixes, check_cancel=lambda: self._check_workspace_cancel(cancelled))
+            entries = []
+            active = 0
+            for index, path in enumerate(paths):
+                progress(index * 100 // len(paths), f'正在解包并校验工作组 · {Path(path).name}')
+                group, selected = read_group(
+                    path, suffixes, check_cancel=lambda: self._check_workspace_cancel(cancelled))
+                active = len(entries) + selected
+                entries.extend(group)
+            return entries, active
 
         def ready(result):
             entries, active = result

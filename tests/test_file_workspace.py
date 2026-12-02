@@ -104,8 +104,14 @@ def test_workspace_switch_replace_archive_import_and_clear(tmp_path, monkeypatch
         assert window.df_raw is None
         assert window.parallel_base is not None
 
-        monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *a: (str(package), ''))
-        window.import_file_workspace()
+        from PyQt6.QtCore import QMimeData, QPointF, Qt, QUrl
+        from PyQt6.QtGui import QDropEvent
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(package))])
+        drop = QDropEvent(QPointF(), Qt.DropAction.CopyAction, mime,
+                          Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        window.dropEvent(drop)
+        assert drop.isAccepted()
         wait_for_window(app, window)
         assert [entry.path.name for entry in window._workspace_files] == ['first.csv', 'third.csv']
         assert window.transform_pipeline == ['ROT180']

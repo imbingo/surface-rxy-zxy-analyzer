@@ -1112,7 +1112,15 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
         paths = [url.toLocalFile() for url in urls if self._is_supported_drop_file(url.toLocalFile())]
         if paths and not self._workspace_busy():
-            self.append_workspace_files(paths)
+            groups = [path for path in paths if Path(path).suffix.casefold() == '.zip']
+            if groups and len(groups) != len(paths):
+                self._show_status('请分开拖入工作组 ZIP 和测量文件。', 5000)
+                event.ignore()
+                return
+            if groups:
+                self.import_file_workspace(paths=groups)
+            else:
+                self.append_workspace_files(paths)
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -1120,7 +1128,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
     @staticmethod
     def _is_supported_drop_file(path):
         from .composite_recipe import supported_suffixes
-        return Path(path).is_file() and Path(path).suffix.casefold() in supported_suffixes()
+        return Path(path).is_file() and Path(path).suffix.casefold() in (supported_suffixes() | {'.zip'})
 
 
     def _resize_edge_at(self, gpos):

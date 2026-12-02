@@ -218,6 +218,19 @@ class V455MatrixAndTraceabilityTests(unittest.TestCase):
         append.assert_called_once_with(files)
         self.assertTrue(event.accepted)
 
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            group_file = Path(directory) / 'material.ZIP'
+            group_file.touch()
+            group_event = Event([str(group_file)])
+            with patch.object(self.window, 'import_file_workspace') as import_group:
+                self.window.dragEnterEvent(group_event)
+                self.assertTrue(group_event.accepted)
+                group_event.accepted = False
+                self.window.dropEvent(group_event)
+            import_group.assert_called_once_with(paths=[str(group_file)])
+            self.assertTrue(group_event.accepted)
+
     @staticmethod
     def _parallel_record(name, pipeline, filter_name, offset=0.0):
         x = np.array([0.0, 1.0, 0.0, 1.0])

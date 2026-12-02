@@ -1,4 +1,5 @@
 import shutil
+import zipfile
 import os
 from pathlib import Path
 from threading import Event
@@ -43,6 +44,9 @@ def test_multiday_stage_checkpoints(tmp_path,monkeypatch):
     assert entries[i].role=='gap2'
     np.testing.assert_allclose(pd.read_csv(entries[i].path).Z,.18)
     assert len(entries)==4
+    with zipfile.ZipFile(target) as archive:
+        assert sum(name.startswith('reports/') for name in archive.namelist()) == 4
+        assert 'summary.csv' in archive.namelist()
     # Next shift has only the two new files. Previously confirmed sources come from the archive.
     for p,_ in selected.values(): p.unlink()
     selected=dict.fromkeys(selected)
@@ -55,6 +59,12 @@ def test_multiday_stage_checkpoints(tmp_path,monkeypatch):
     run('vig')
     entries,i=read_group(target,supported_suffixes())
     assert entries[i].role=='vig' and len(entries)==8
+    with zipfile.ZipFile(target) as archive:
+        reports = [name for name in archive.namelist() if name.startswith('reports/')]
+        assert len(reports) == 8
+        for report in reports:
+            with archive.open(report) as image:
+                assert image.read(8) == b'\x89PNG\r\n\x1a\n'
     assert np.isfinite(pd.read_csv(entries[i].path).Z).all()
     assert entries[i].result['metadata']['config']==config
     selected['two']=sample(folder/'两层_复测.csv',.49)
@@ -90,12 +100,14 @@ def test_recipe_recompute_and_unmatched_xy(tmp_path):
     shifted=folder/'mid_复测.csv'
     sample(shifted,.15)
     df=pd.read_csv(shifted)
-    df.loc[0,'X (mm)']=9.
+    df = df.iloc[1:]
     df.to_csv(shifted,index=False)
     paths['mid']=(shifted,fingerprint(shifted))
-    with pytest.raises(ValueError,match='一一对应'):
-        run()
-    assert 'gap2' not in read_state(target)['done']
+    run()
+    saved = read_state(target)['done']['gap2']
+    assert (saved['matched_points'], saved['stack_points']) == (29, 30)
+    entries, i = read_group(target, supported_suffixes())
+    np.testing.assert_allclose(pd.read_csv(entries[i].path).Z, np.full(29, .18))
     assert len(list((target.parent/'历史版本').glob('*.zip')))==2
 
 
@@ -119,7 +131,7 @@ def test_dialog_stop_resume_conflict_and_complete(tmp_path,monkeypatch):
     folder = root/'A017'
     d = VigAutomationDialog(w)
     def wait(until):
-        deadline=monotonic()+110
+        deadline=monotonic()+170
         while not until() and monotonic()<deadline:
             QTest.qWait(100)
         assert until(),d.notice.text()

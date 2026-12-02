@@ -108,6 +108,22 @@ def execute_stage(job, files, output, progress):
         w._automation_mode = True
         return w
 
+    if stage == 'reports':
+        owner = window(stage)
+        try:
+            entries = [WorkspaceFile(Path(item['path']), recipe=item['recipe'],
+                                     reader=item['reader'], result=item['result'])
+                       for item in job['entries']]
+            updated, attachments = owner._render_workspace_attachments(
+                entries, output, True, True, report_progress=progress)
+            payload = {'status': 'success', 'recipes': [entry.recipe for entry in updated],
+                       'attachments': [(name, path.name) for name, path in attachments]}
+            (output/'run.json').write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False),
+                                          encoding='utf-8')
+        finally:
+            owner.close()
+        return
+
     if stage == 'vig':
         from importlib import import_module
         w = window(stage)
@@ -148,12 +164,6 @@ def execute_stage(job, files, output, progress):
             tolerance = job['gap_tolerance_mm']
             result = Workspace._compute_gap_payload(records['stack'],records['base1'],records['base2'],
                                                     tolerance, progress, threading.Event())
-            progress(94, '检查 XY 测点是否一一对应')
-            for role in ('base1','base2'):
-                indices = result['details'][role+'_index']
-                if not (len(indices) == records[role]['n'] == records['stack']['n']
-                        and np.bincount(indices).max() == 1):
-                    raise ValueError(f'直接相减要求所有 XY 测点一一对应（容差 {tolerance * 1000:g} µm）。')
             meta = {'mode':'直接相减', 'tolerance_mm':tolerance}
         if stage == 'gap3':
             progress(95, '保存三层配准快照')
@@ -162,7 +172,8 @@ def execute_stage(job, files, output, progress):
             save_snapshot(output, records)
         frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':result['z'], **result['details']})
         meta.update(metrics=result['plane_metrics'], formula=' − '.join(LABELS[r] for r in STAGES[stage]),
-                    inputs=result['input_traces'])
+                    inputs=result['input_traces'], matched_points=len(result['z']),
+                    stack_points=records['stack']['n'])
         quality = {'estimated':any(r['metric_quality'].get('estimated') for r in records.values())}
     progress(98, f'写入结果 CSV（{len(frame):,} 点）')
     frame.to_csv(output/'points.csv',index=False)
@@ -228,13 +239,24 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
             invalid.add('vig')
         invalid &= state['done'].keys()
         def save(active):
+            report_dir = Path(tempfile.mkdtemp(prefix='reports-', dir=work))
+            report_inputs = [dict(path=str(e.path), recipe=e.recipe, reader=e.reader, result=e.result)
+                             for e in entries.values()]
+            progress(95, '生成工作组逐文件报告和汇总表')
+            rendered = process_group(dict(stage='reports', entries=report_inputs), {}, report_dir,
+                                     lambda _, message: progress(95, message), cancel,
+                                     worker='vig_automation', idle_timeout=300)
+            archived = [replace(entry, recipe=recipe)
+                        for entry, recipe in zip(entries.values(), rendered['recipes'], strict=True)]
+            state['reports_included'] = True
             manifest = work/STATE
             manifest.write_text(json.dumps(state,ensure_ascii=False),encoding='utf-8')
             attachments = [(STATE,manifest)]
+            attachments.extend((name, report_dir/filename) for name, filename in rendered['attachments'])
             if 'gap3' in state['done']:
                 attachments.extend(('registration/'+n,cache/n) for n in CACHE)
             progress(95, f'压缩并写入工作组 · {target.name}')
-            write_group(target,list(entries.values()),list(entries).index(active),
+            write_group(target,archived,list(entries).index(active),
                         attachments=attachments,check_cancel=check)
         if invalid:
             history = target.parent/'历史版本'
@@ -247,6 +269,8 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
             state['plans'].update(plans)
             save(next(iter(entries)))
         if stage is None:
+            if entries and not invalid:
+                save(next(reversed(entries)))
             return
         run = work/'run'
         run.mkdir()
@@ -279,7 +303,10 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                                     warning=quality.get('warning',''))
         if stage in STAGES:
             state.setdefault('gap_tolerances_mm', {})[stage] = gap_tolerance_mm
-            state['done'][stage]['mean_mm'] = result['details']['metadata']['metrics']['mean_z']
+            metadata = result['details']['metadata']
+            state['done'][stage].update(mean_mm=metadata['metrics']['mean_z'],
+                                        matched_points=metadata['matched_points'],
+                                        stack_points=metadata['stack_points'])
         state['plans'].update(plans)
         if stage=='vig':
             state['vig_config'] = config
