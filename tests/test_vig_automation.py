@@ -50,7 +50,7 @@ def test_multiday_stage_checkpoints(tmp_path,monkeypatch):
     # Next shift has only the two new files. Previously confirmed sources come from the archive.
     for p,_ in selected.values(): p.unlink()
     selected=dict.fromkeys(selected)
-    selected.update(three=sample(folder/'三层.csv',.67),up=sample(folder/'up.csv',.15))
+    selected.update(three=sample(folder/'3层束区.csv',.67),up=sample(folder/'up束区.csv',.15))
     run('gap3')
     assert set(read_state(target)['done'])=={'gap2','gap3'}
     entries,i=read_group(target,supported_suffixes())
@@ -67,7 +67,7 @@ def test_multiday_stage_checkpoints(tmp_path,monkeypatch):
                 assert image.read(8) == b'\x89PNG\r\n\x1a\n'
     assert np.isfinite(pd.read_csv(entries[i].path).Z).all()
     assert entries[i].result['metadata']['config']==config
-    selected['two']=sample(folder/'两层_复测.csv',.49)
+    selected['two']=sample(folder/'2层束区_复测.csv',.49)
     run('gap2')
     assert set(read_state(target)['done'])=={'gap2'}
     historic,=list((target.parent/'历史版本').glob('*.zip'))
@@ -161,22 +161,22 @@ def test_dialog_stop_resume_conflict_and_complete(tmp_path,monkeypatch):
         d = VigAutomationDialog(w)
         d.show()
         assert d.gap_tolerance.value()==pytest.approx(.6)
-        sample(folder/'三层.csv',.67)
+        sample(folder/'3层束区.csv',.67)
         (folder/'初测').mkdir()
         (folder/'次日'/'复测').mkdir(parents=True)
         sample(folder/'分析结果'/'mid_结果.csv',.9)
-        sample(folder/'初测'/'up.csv',.15)
-        sample(folder/'次日'/'复测'/'up.csv',.149)
+        sample(folder/'初测'/'up束区.csv',.15)
+        sample(folder/'次日'/'复测'/'up束区.csv',.149)
         d.start.click()
         wait(lambda:d.table.cellWidget(2,1) is not None and not d.busy)
         shot('02-retest-choice')
-        monkeypatch.setattr(QInputDialog,'getItem',lambda *a:('次日/复测/up.csv',True))
+        monkeypatch.setattr(QInputDialog,'getItem',lambda *a:('次日/复测/up束区.csv',True))
         d.table.cellWidget(2,1).click()
         wait(lambda:'本件已完成' in d.notice.text())
         shot('03-group-complete')
         assert not d.timer.isActive()
         state=read_state(group_path(folder))
-        assert state['sources']['up']['relative']=='次日/复测/up.csv'
+        assert state['sources']['up']['relative']=='次日/复测/up束区.csv'
         assert state['gap_tolerances_mm']==pytest.approx({'gap2':.0006,'gap3':.0006})
         assert state['done']['gap3']['mean_mm']==pytest.approx(.041)
     finally:
@@ -200,3 +200,107 @@ def test_progress_keeps_failure_stage_and_reason():
     finally:
         dialog.close()
         app.processEvents()
+
+
+def test_four_layer_uses_independent_fits_on_different_grids(tmp_path):
+    folder = tmp_path / 'A019'
+    folder.mkdir()
+    expected_inputs = {
+        'four': (21., -15., 8, 5),
+        'three': (8., -6., 6, 4),
+        'sheet4': (3., 2., 5, 3),
+    }
+    selected = {}
+    for index, (role, (rx, ry, nx, ny)) in enumerate(expected_inputs.items()):
+        x, y = np.meshgrid(index * 10 + np.arange(nx) * .113,
+                           index * 20 + np.arange(ny) * .073)
+        z = .7 + np.tan(rx / 1e6) * y - np.tan(ry / 1e6) * x
+        path = folder / (KEYWORDS[role] + '.csv')
+        pd.DataFrame({'X (mm)': x.ravel(), 'Y (mm)': y.ravel(),
+                      'Z (mm)': z.ravel()}).to_csv(path, index=False)
+        selected[role] = path, fingerprint(path)
+    reader = {'input': {}, 'units': {'z_unit': 'mm'}, 'large_file': {}}
+    checkpoint(folder, selected, {}, reader, None, 'gap4', lambda *args: None, Event())
+    target = group_path(folder)
+    state = read_state(target)
+    result = state['done']['gap4']
+    assert KEYWORDS['sheet4'] == 'MSD束区'
+    assert result['angles'] == pytest.approx({'rx_urad': 10., 'ry_urad': -11.}, abs=1e-6)
+    for role, (_, _, nx, ny) in expected_inputs.items():
+        assert result['fits'][role]['points'] == nx * ny
+    with zipfile.ZipFile(target) as archive:
+        with archive.open('四层膜厚 RxRy·束区内.csv') as report:
+            table = pd.read_csv(report)
+        assert list(table.rx_urad) == pytest.approx([21, 8, 3, 10], abs=1e-6)
+        assert list(table.ry_urad) == pytest.approx([-15, -6, 2, -11], abs=1e-6)
+        assert sum(name.startswith('reports/') for name in archive.namelist()) == 3
+        with archive.open('summary.csv') as summary:
+            metrics = pd.read_csv(summary)
+        assert len(metrics) == 4
+        angular = metrics.iloc[-1]
+        assert angular['文件'] == '四层膜厚 Rx/Ry·束区内'
+        assert angular['Rx (µrad)'] == pytest.approx(10., abs=1e-6)
+        assert angular['Ry (µrad)'] == pytest.approx(-11., abs=1e-6)
+        assert pd.isna(angular['Mean Z (mm)'])
+    entries, _ = read_group(target, supported_suffixes())
+    assert {entry.role for entry in entries} == set(expected_inputs)
+
+
+
+def test_regions_preserve_distinct_results(tmp_path):
+    folder = tmp_path / 'A020'
+    folder.mkdir()
+    values = {'two_pre': .48, 'three_pre': .67, 'up_pre': .15}
+    selected = {}
+    for offset, (role, value) in enumerate(values.items(), start=1):
+        path, _ = sample(folder / (KEYWORDS[role] + '.csv'), value)
+        shifted = pd.read_csv(path)
+        shifted['X (mm)'] += offset * 5
+        shifted['Y (mm)'] -= offset * 10
+        shifted.to_csv(path, index=False)
+        selected[role] = path, fingerprint(path)
+    reader = {'input': {}, 'units': {'z_unit': 'mm'}, 'large_file': {}}
+    def run(stage):
+        checkpoint(folder, selected, {}, reader, None, stage, lambda *args: None, Event(),
+                   zero_xy=True)
+
+    run('gap3_pre')
+    target = group_path(folder)
+    old = read_state(target)['done']['gap3_pre']
+    assert old['mean_mm'] == pytest.approx(.04)
+    assert old['dependencies'] == ['three_pre', 'two_pre', 'up_pre']
+    selected = dict.fromkeys(selected)
+    selected['two'] = sample(folder / (KEYWORDS['two'] + '.csv'), .49)
+    selected['three'] = sample(folder / (KEYWORDS['three'] + '.csv'), .675)
+    selected['up'] = sample(folder / (KEYWORDS['up'] + '.csv'), .15)
+    run('gap3')
+    result = read_state(target)['done']
+    assert result['gap3_pre']['mean_mm'] == pytest.approx(.04)
+    assert result['gap3']['mean_mm'] == pytest.approx(.035)
+    assert result['gap3_pre']['dependencies'] == ['three_pre', 'two_pre', 'up_pre']
+    with zipfile.ZipFile(target) as archive:
+        assert 'registration/gap3_pre/snapshot.npz' in archive.namelist()
+        assert 'registration/snapshot.npz' in archive.namelist()
+        summary = pd.read_csv(archive.open('summary.csv'))
+        assert {'三层膜厚·束区外.csv', '三层膜厚·束区内.csv'} <= set(summary['文件'])
+
+
+def test_curing_reference_and_effective_origin():
+    from surface_analyzer.vig_automation import changed_stages, stage_dependencies, zero_effective_xy
+
+    from surface_analyzer.vig_automation import matches_role
+    assert stage_dependencies('gap3_pre') == ('three_pre', 'two_pre', 'up_pre')
+    assert stage_dependencies('vig_pre') == ('three_pre', 'two_pre', 'up_pre')
+    assert stage_dependencies('gap4_pre') == ('four_pre', 'three_pre', 'sheet4_pre')
+    assert matches_role('3层非束区固化前', 'three_pre', KEYWORDS['three_pre'])
+    assert not matches_role('3层非束区固化后', 'three_pre', KEYWORDS['three_pre'])
+    assert not matches_role('3层束区外固化前', 'three', KEYWORDS['three'])
+    state = {'done': {'gap3_pre': {}}, 'plans': {}, 'gap_tolerances_mm': {'gap3_pre': .0004}}
+    assert not changed_stages(state, {'two'}, {}, .0004, None, False, {})
+    raw = {'x': np.array([5., 3.]), 'y': np.array([-1., 2.]), 'z': np.array([7., 8.])}
+    shifted = dict(raw)
+    zero_effective_xy(shifted)
+    np.testing.assert_equal(shifted['x'], [2., 0.])
+    np.testing.assert_equal(shifted['y'], [0., 3.])
+    np.testing.assert_equal(shifted['z'], raw['z'])
+    assert shifted['xy_zero_offset_mm'] == [3., -1.]

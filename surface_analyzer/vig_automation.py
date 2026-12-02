@@ -1,4 +1,5 @@
 """Stage checkpoints for one material. The portable workspace is the commit boundary."""
+import csv
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 import json
@@ -17,12 +18,63 @@ from .composite_runner import execute_group, load_snapshot, plain, save_snapshot
 from .file_workspace import WorkspaceFile, fingerprint, read_group, result_details, write_group
 from .workers import sha256_file
 
-KEYWORDS = dict(mid='mid', low='low', up='up', two='两层', three='三层')
-LABELS = {**KEYWORDS, 'gap2': '两层膜厚', 'gap3': '三层膜厚', 'vig': 'VIG像面'}
-STAGES = {'gap2': ('two', 'mid', 'low'), 'gap3': ('three', 'two', 'up')}
+ROLE_LABELS = dict(mid='mid', low='low', up='up', two='两层总成',
+                   three='三层总成', four='四层总成', sheet4='MSD')
+ROLE_KEYWORDS = dict(mid='mid', low='low', up='up', two='2层', three='3层', four='4层', sheet4='MSD')
+KEYWORDS = {role + suffix: word + region
+            for suffix, region in (('', '束区'), ('_pre', '非束区'))
+            for role, word in ROLE_KEYWORDS.items()}
+BASE_STAGES = {'gap2': ('two', 'mid', 'low'), 'gap3': ('three', 'two', 'up')}
+STAGES = {stage + suffix: tuple(role + suffix for role in roles)
+          for suffix in ('', '_pre') for stage, roles in BASE_STAGES.items()}
+VIG_STAGES = {'vig': 'gap3', 'vig_pre': 'gap3_pre'}
+THREE_STAGES = tuple(VIG_STAGES.values())
+ANGLE_STAGES = {'gap4': ('four', 'three', 'sheet4'),
+                'gap4_pre': ('four_pre', 'three_pre', 'sheet4_pre')}
+ANGLE_ROLES = tuple(role for roles in ANGLE_STAGES.values() for role in roles)
+LABELS = {key + suffix: label + '·' + region
+          for suffix, region in (('', '束区内'), ('_pre', '束区外'))
+          for key, label in {**ROLE_LABELS, 'gap2': '两层膜厚', 'gap3': '三层膜厚',
+                             'vig': 'VIG像面', 'gap4': '四层膜厚 Rx/Ry'}.items()}
 STATE = 'vig-automation.json'
 CACHE = ('snapshot.json', 'snapshot.npz')
 DEFAULT_GAP_TOLERANCE_UM = 0.4
+
+
+def stage_dependencies(stage):
+    if stage in ANGLE_STAGES:
+        return ANGLE_STAGES[stage]
+    return STAGES[VIG_STAGES.get(stage, stage)]
+
+
+def changed_stages(state, changed, plans, tolerance, config, zero_xy, angle_recipes):
+    dirty = set()
+    for stage, info in state['done'].items():
+        if stage not in (*STAGES, *VIG_STAGES, *ANGLE_STAGES):
+            continue
+        deps = stage_dependencies(stage)
+        if changed.intersection(deps) or tuple(info.get('dependencies', stage_dependencies(stage))) != deps:
+            dirty.add(stage)
+        if stage in STAGES and (gap_plan_changed(state, stage, plans.get(stage), tolerance)
+                                or info.get('zero_xy', False) != zero_xy):
+            dirty.add(stage)
+        if stage in ANGLE_STAGES and info.get('angle_recipes', {}) != {r: angle_recipes[r] for r in deps if r in angle_recipes}:
+            dirty.add(stage)
+        if stage in VIG_STAGES and config is not None and info.get('vig_config', state.get('vig_config')) != config:
+            dirty.add(stage)
+    dirty.update(stage for stage, gap in VIG_STAGES.items() if gap in dirty and stage in state['done'])
+    return dirty
+
+
+def zero_effective_xy(record):
+    x_min, y_min = float(np.min(record['x'])), float(np.min(record['y']))
+    record['x'] = record['x'] - x_min
+    record['y'] = record['y'] - y_min
+    record['xy_zero_offset_mm'] = [x_min, y_min]
+
+
+def cache_member(stage, name):
+    return f'registration/{name}' if stage == 'gap3' else f'registration/{stage}/{name}'
 
 
 def gap_plan_changed(state, stage, recipe, tolerance_mm):
@@ -54,6 +106,15 @@ def read_state(target):
         raise ValueError('同名工作组缺少有效的 VIG自动化记录，请核对文件。') from exc
 
 
+def matches_role(stem, role, keyword):
+    outside = role.endswith('_pre')
+    if outside and '固化后' in stem:
+        return False
+    if not outside and ('非束区' in stem or '束区外' in stem or '固化前' in stem):
+        return False
+    return keyword.casefold() in stem.casefold()
+
+
 def candidates(folder, keywords):
     paths = {role: [] for role in keywords}
     if folder.is_dir():
@@ -67,10 +128,10 @@ def candidates(folder, keywords):
                              and (directory/d).resolve() == (directory.resolve()/d))
             for name in sorted(files):
                 path = directory/name
-                if path.suffix.lower() not in suffixes or path.is_symlink() or not path.is_file():
+                if (path.suffix.lower() not in suffixes or path.is_symlink() or not path.is_file()):
                     continue
                 for role, keyword in keywords.items():
-                    if keyword.casefold() in path.stem.casefold():
+                    if matches_role(path.stem, role, keyword):
                         paths[role].append(path)
     return paths
 
@@ -124,7 +185,44 @@ def execute_stage(job, files, output, progress):
             owner.close()
         return
 
-    if stage == 'vig':
+    if stage in ANGLE_STAGES:
+        fits = {}
+        four, three, msd = ANGLE_STAGES[stage]
+        for index, role in enumerate(ANGLE_STAGES[stage]):
+            source = files[role]
+            progress(index * 30, f'独立拟合 {LABELS[role]} · {Path(source).name}')
+            w = window(role)
+            try:
+                recipe = job['angle_recipes'].get(role)
+                w.apply_recipe(recipe or job['readers'][role], remap_current_data=False, show_message=False)
+                if recipe is None:
+                    w.pending_recipe = None
+                if not w.load_path(source) or w.import_info.get('mapping_required'):
+                    raise ValueError(f'{LABELS[role]}：文件需要明确的列映射。')
+                if recipe is not None:
+                    for axis in 'xyz':
+                        column = recipe['column_mapping'].get(f'{axis}_col')
+                        if column not in w.absolute_raw_df.columns:
+                            raise ValueError(f'{LABELS[role]}：Recipe 所需源列 {column!r} 缺失。')
+                    replay = getattr(w, '_last_deletion_replay', {})
+                    if replay.get('status') not in (None, 'empty', 'ok', 'pending'):
+                        raise ValueError(f'{LABELS[role]}：Recipe 手动删除未能重放。')
+                record = w._current_gap_record()
+                if record['metric_quality'].get('estimated'):
+                    raise ValueError(f'{LABELS[role]}：四层膜厚计算需要全量测点。')
+                metrics = w.compute_plane_metrics(record['x'], record['y'], record['z'])
+                fits[role] = dict(rx_urad=metrics['rx'], ry_urad=metrics['ry'], points=record['n'])
+            finally:
+                w.close()
+        progress(95, '计算四层膜厚 Rx/Ry 分量差')
+        angles = {key: fits[four][key] - fits[three][key] - fits[msd][key]
+                  for key in ('rx_urad', 'ry_urad')}
+        payload = dict(status='success', angles=angles, fits=fits)
+        (output/'run.json').write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False),
+                                      encoding='utf-8')
+        return
+
+    if stage in VIG_STAGES:
         from importlib import import_module
         w = window(stage)
         try:
@@ -141,14 +239,16 @@ def execute_stage(job, files, output, progress):
         finally:
             w.close()
     else:
-        mapped = dict(zip(('stack','base1','base2'), (files[r] for r in STAGES[stage])))
+        roles = job['dependencies']
+        mapped = dict(zip(('stack','base1','base2'), (files[r] for r in roles)))
         if recipe:
             result, records, registration, warnings = execute_group(
-                thickness_recipe(recipe), mapped, output, progress, thickness_payload_only=True)
+                thickness_recipe(recipe), mapped, output, progress, thickness_payload_only=True,
+                prepare_record=zero_effective_xy if job['zero_xy'] else None)
             meta = {'recipe':recipe, 'registration':registration, 'warnings':warnings}
         else:
             records = {}
-            for physical_role, (role, source) in zip(STAGES[stage], mapped.items()):
+            for physical_role, (role, source) in zip(roles, mapped.items()):
                 progress(5, f'读取 {LABELS[physical_role]} · {Path(source).name}')
                 w = window(role)
                 try:
@@ -161,19 +261,24 @@ def execute_stage(job, files, output, progress):
                         raise ValueError('直接相减需要全量测点。')
                 finally:
                     w.close()
+            if job['zero_xy']:
+                for record in records.values():
+                    zero_effective_xy(record)
             tolerance = job['gap_tolerance_mm']
             result = Workspace._compute_gap_payload(records['stack'],records['base1'],records['base2'],
                                                     tolerance, progress, threading.Event())
             meta = {'mode':'直接相减', 'tolerance_mm':tolerance}
-        if stage == 'gap3':
+        if stage in THREE_STAGES:
             progress(95, '保存三层配准快照')
             for record in records.values():
                 record.pop('_gap_xy_tree',None)
             save_snapshot(output, records)
         frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':result['z'], **result['details']})
-        meta.update(metrics=result['plane_metrics'], formula=' − '.join(LABELS[r] for r in STAGES[stage]),
+        meta.update(metrics=result['plane_metrics'], formula=' − '.join(LABELS[r] for r in roles),
                     inputs=result['input_traces'], matched_points=len(result['z']),
-                    stack_points=records['stack']['n'])
+                    stack_points=records['stack']['n'],
+                    xy_zero_offsets_mm={r: rec['xy_zero_offset_mm'] for r,rec in zip(roles, records.values())
+                                        if 'xy_zero_offset_mm' in rec})
         quality = {'estimated':any(r['metric_quality'].get('estimated') for r in records.values())}
     progress(98, f'写入结果 CSV（{len(frame):,} 点）')
     frame.to_csv(output/'points.csv',index=False)
@@ -183,7 +288,9 @@ def execute_stage(job, files, output, progress):
                                   encoding='utf-8')
 
 
-def checkpoint(folder, selections, plans, reader, config, stage, progress, cancel, *, gap_tolerance_mm=DEFAULT_GAP_TOLERANCE_UM / 1000):
+def checkpoint(folder, selections, plans, reader, config, stage, progress, cancel, *, gap_tolerance_mm=DEFAULT_GAP_TOLERANCE_UM / 1000,
+               zero_xy=False, angle_recipes=None):
+    angle_recipes = angle_recipes or {}
     """Caller holds the material lock. Preserve a prior released group before invalidation."""
     from .composite_runner import process_group
     from .workers import TaskCancelled
@@ -202,12 +309,14 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
         work = Path(tmp)
         cache = work/'cache'
         cache.mkdir()
-        if 'gap3' in state['done']:
-            with zipfile.ZipFile(target) as archive:
-                for name in CACHE:
-                    with archive.open('registration/'+name) as src, (cache/name).open('wb') as dst:
-                        shutil.copyfileobj(src,dst)
-        invalid = set()
+        for gap in THREE_STAGES:
+            if gap in state['done']:
+                (cache/gap).mkdir()
+                with zipfile.ZipFile(target) as archive:
+                    for name in CACHE:
+                        with archive.open(cache_member(gap, name)) as src, (cache/gap/name).open('wb') as dst:
+                            shutil.copyfileobj(src, dst)
+        changed = set()
         for role, selection in selections.items():
             if selection is None:  # use the last confirmed, archived source
                 continue
@@ -228,16 +337,12 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
             old = state['sources'].get(role,{})
             relative = path.relative_to(folder).as_posix()
             if (digest,relative) != (old.get('sha256'),old.get('relative',old.get('name'))):
-                invalid.update(k for k,deps in STAGES.items() if role in deps)
+                changed.add(role)
             state['sources'][role] = dict(name=path.name,relative=relative,stamp=list(expected),sha256=digest,
                                           original_path=str(path.resolve()))
             entries[role] = WorkspaceFile(dest,reader=reader,sha256=digest,group=folder.name,role=role)
-        for k,plan in plans.items():
-            if k in state['done'] and gap_plan_changed(state,k,plan,gap_tolerance_mm):
-                invalid.add(k)
-        if 'gap3' in invalid or ('vig' in state['done'] and config is not None and state.get('vig_config') != config):
-            invalid.add('vig')
-        invalid &= state['done'].keys()
+        invalid = changed_stages(state, changed, plans, gap_tolerance_mm, config,
+                                 zero_xy, angle_recipes)
         def save(active):
             report_dir = Path(tempfile.mkdtemp(prefix='reports-', dir=work))
             report_inputs = [dict(path=str(e.path), recipe=e.recipe, reader=e.reader, result=e.result)
@@ -253,8 +358,29 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
             manifest.write_text(json.dumps(state,ensure_ascii=False),encoding='utf-8')
             attachments = [(STATE,manifest)]
             attachments.extend((name, report_dir/filename) for name, filename in rendered['attachments'])
-            if 'gap3' in state['done']:
-                attachments.extend(('registration/'+n,cache/n) for n in CACHE)
+            row = len(archived)
+            for angle_stage, angle_roles in ANGLE_STAGES.items():
+                if angle_stage not in state['done']:
+                    continue
+                angular = state['done'][angle_stage]
+                if tuple(angular.get('dependencies', ())) != angle_roles:
+                    continue
+                rows = [dict(role=LABELS[role], file=angular['sources'][role]['relative'],
+                             sha256=angular['sources'][role]['sha256'], **angular['fits'][role])
+                        for role in angle_roles]
+                formula = ' − '.join(LABELS[role] for role in angle_roles)
+                rows.append(dict(role=formula, **angular['angles']))
+                angular_file = work/(LABELS[angle_stage].replace('/', '')+'.csv')
+                pd.DataFrame(rows).fillna('').to_csv(angular_file, index=False, encoding='utf-8-sig')
+                attachments.append((angular_file.name, angular_file))
+                angles = angular['angles']
+                with (report_dir/'summary.csv').open('a', encoding='utf-8', newline='') as summary:
+                    row += 1
+                    csv.writer(summary).writerow((row, LABELS[angle_stage], '',
+                        angles['rx_urad'], angles['ry_urad'], '', '', '', '', '独立拟合角度差'))
+            for gap in THREE_STAGES:
+                if gap in state['done']:
+                    attachments.extend((cache_member(gap,n),cache/gap/n) for n in CACHE)
             progress(95, f'压缩并写入工作组 · {target.name}')
             write_group(target,archived,list(entries).index(active),
                         attachments=attachments,check_cancel=check)
@@ -274,21 +400,33 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
             return
         run = work/'run'
         run.mkdir()
-        deps = STAGES.get(stage,STAGES['gap3'])
+        deps = stage_dependencies(stage)
         files = {k:str(entries[k].path) for k in deps}
-        if stage=='vig':
-            if 'gap3' not in state['done']:
+        if stage in VIG_STAGES:
+            gap = VIG_STAGES[stage]
+            if gap not in state['done']:
                 raise ValueError('请先完成三层膜厚。')
             for n in CACHE:
-                shutil.copyfile(cache/n,run/n)
+                shutil.copyfile(cache/gap/n,run/n)
         job = dict(stage=stage,recipe=plans.get(stage),gap_tolerance_mm=gap_tolerance_mm,
-                   readers={k:entries[k].reader for k in deps},config=config)
+                   readers={k:entries[k].reader for k in deps},config=config, dependencies=deps,
+                   zero_xy=zero_xy, angle_recipes=angle_recipes)
         progress(10, '启动独立计算进程')
         result = process_group(job,files,run,lambda value,message:progress(10+int(value*.84),message),
                                cancel,worker='vig_automation',idle_timeout=300)
-        if stage=='gap3':
+        if stage in ANGLE_STAGES:
+            state['done'][stage] = dict(estimated=False, partial=False, warning='',
+                                       angles=result['angles'], fits=result['fits'],
+                                       dependencies=list(deps), angle_recipes={r: angle_recipes[r] for r in deps if r in angle_recipes},
+                                       sources={role: {**state['sources'][role],
+                                           'relative':state['sources'][role].get('relative', entries[role].path.name)}
+                                                for role in deps})
+            save(deps[0])
+            return
+        if stage in THREE_STAGES:
+            (cache/stage).mkdir(exist_ok=True)
             for n in CACHE:
-                shutil.copyfile(run/n,cache/n)
+                shutil.copyfile(run/n,cache/stage/n)
         path = work/(LABELS[stage]+'.csv')
         (run/'points.csv').rename(path)
         result['details']['metadata']['source_names'] = {k:state['sources'][k]['name'] for k in deps}
@@ -300,7 +438,8 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
         quality = result['details']['quality']
         state['done'][stage] = dict(estimated=bool(quality.get('estimated')),
                                     partial=bool(quality.get('partial')),
-                                    warning=quality.get('warning',''))
+                                    warning=quality.get('warning',''),
+                                    dependencies=list(deps), zero_xy=zero_xy)
         if stage in STAGES:
             state.setdefault('gap_tolerances_mm', {})[stage] = gap_tolerance_mm
             metadata = result['details']['metadata']
@@ -308,6 +447,6 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                                         matched_points=metadata['matched_points'],
                                         stack_points=metadata['stack_points'])
         state['plans'].update(plans)
-        if stage=='vig':
-            state['vig_config'] = config
+        if stage in VIG_STAGES:
+            state['done'][stage]['vig_config'] = config
         save(stage)

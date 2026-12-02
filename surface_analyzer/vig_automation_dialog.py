@@ -7,16 +7,16 @@ from time import monotonic
 
 from PyQt6.QtCore import QLockFile, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (QComboBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
-    QHeaderView, QMessageBox, QPlainTextEdit, QProgressBar)
+    QHeaderView, QMessageBox, QPlainTextEdit, QProgressBar, QTabWidget, QWidget)
 
 from .file_workspace import fingerprint, read_group
-from .composite_recipe import supported_suffixes
+from .composite_recipe import supported_suffixes, validate_single_snapshot
 from .recipe_library import read_recipe
-from .vig_automation import (KEYWORDS, LABELS, STAGES, candidates, checkpoint, group_path,
+from .vig_automation import (KEYWORDS, LABELS, STAGES, ANGLE_ROLES, candidates, checkpoint, group_path,
                              material_folder, read_state, thickness_recipe, DEFAULT_GAP_TOLERANCE_UM,
-                             gap_plan_changed)
+                             VIG_STAGES, ANGLE_STAGES, stage_dependencies, changed_stages, matches_role)
 
 
 class StageProgress(QDialog):
@@ -84,7 +84,7 @@ class VigAutomationDialog(QDialog):
         self.owner = owner
         self.settings = owner.settings
         self.setWindowTitle('VIG自动化')
-        self.resize(740, 580)
+        self.resize(900, 780)
         self.timer = QTimer(self)
         self.timer.setInterval(2000)
         self.timer.timeout.connect(self.scan)
@@ -109,24 +109,35 @@ class VigAutomationDialog(QDialog):
         self.recipe_browse_buttons = []
         library = owner._recipe_library()
         recipes,_ = library.entries()
-        for stage in STAGES:
-            combo = QComboBox()
-            combo.addItem('直接相减',None)
-            for entry in recipes:
-                if entry['kind']=='膜厚组合 Recipe':
-                    combo.addItem(entry['name'],str(entry['path']))
-            self.recipes[stage] = combo
-            browse_recipe = QPushButton('打开 Recipe…')
-            browse_recipe.clicked.connect(lambda checked=False, selector=combo: self.open_recipe_file(selector))
-            self.recipe_browse_buttons.append(browse_recipe)
-            recipe_row = QHBoxLayout()
-            recipe_row.addWidget(combo, 1)
-            recipe_row.addWidget(browse_recipe)
-            form.addRow(LABELS[stage]+'组合 Recipe',recipe_row)
-        if all(combo.count() == 1 for combo in self.recipes.values()):
-            hint = QLabel('Recipe 库中没有膜厚组合 Recipe，可用「打开 Recipe…」选择已保存的配方文件。')
-            hint.setWordWrap(True)
-            form.addRow(hint)
+        self.angle_selectors = {}
+        recipe_tabs = QTabWidget()
+        form.addRow(recipe_tabs)
+        for title, selectors, roles, is_angle in (
+                ('两层 / 三层膜厚', self.recipes, STAGES, False),
+                ('四层膜厚 Rx/Ry', self.angle_selectors, ANGLE_ROLES, True)):
+            page = QWidget()
+            recipe_form = QFormLayout(page)
+            recipe_tabs.addTab(page, title)
+            for role in roles:
+                combo = QComboBox()
+                combo.addItem('直接拟合' if is_angle else '直接相减', None)
+                kind = '单层 Recipe' if is_angle else '膜厚组合 Recipe'
+                for entry in recipes:
+                    if entry['kind'] == kind:
+                        combo.addItem(entry['name'], str(entry['path']))
+                selectors[role] = combo
+                browse_recipe = QPushButton('打开 Recipe…')
+                browse_recipe.clicked.connect(
+                    lambda checked=False, selector=combo, angle=is_angle: self.open_recipe_file(selector, angle))
+                self.recipe_browse_buttons.append(browse_recipe)
+                recipe_row = QHBoxLayout()
+                recipe_row.addWidget(combo, 1)
+                recipe_row.addWidget(browse_recipe)
+                recipe_form.addRow(LABELS[role], recipe_row)
+        self.zero_xy = QCheckBox('各层有效点左下角归零')
+        self.zero_xy.setChecked(self.settings.value('vig_auto/zero_xy', False, type=bool))
+        self.zero_xy.setToolTip('列映射、ROI 和滤波完成后归零，再执行 XY 配准或匹配。')
+        form.addRow(self.zero_xy)
         self.gap_tolerance = QDoubleSpinBox()
         self.gap_tolerance.setDecimals(3)
         self.gap_tolerance.setRange(.001, 10000)
@@ -144,7 +155,7 @@ class VigAutomationDialog(QDialog):
         row.addStretch()
         row.addWidget(self.start)
         layout.addLayout(row)
-        self.table = QTableWidget(5,3)
+        self.table = QTableWidget(len(KEYWORDS),3)
         self.table.setHorizontalHeaderLabels(['文件角色','匹配文件','状态'])
         self.table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.Stretch)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -172,12 +183,13 @@ class VigAutomationDialog(QDialog):
         actions.addWidget(self.open_output)
         layout.addLayout(actions)
 
-    def open_recipe_file(self, selector):
-        path, _ = QFileDialog.getOpenFileName(self, '打开膜厚组合 Recipe', '', 'Recipe (*.json)')
+    def open_recipe_file(self, selector, angle=False):
+        path, _ = QFileDialog.getOpenFileName(self, '打开单层 Recipe' if angle else '打开膜厚组合 Recipe', '', 'Recipe (*.json)')
         if not path:
             return
         try:
-            recipe = thickness_recipe(read_recipe(path))
+            recipe = read_recipe(path)
+            (validate_single_snapshot if angle else thickness_recipe)(recipe)
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, '无法使用该 Recipe', str(error))
             return
@@ -206,7 +218,7 @@ class VigAutomationDialog(QDialog):
         if dlg.exec():
             values = {k:v.text().strip() for k,v in fields.items()}
             if not all(values.values()) or len({v.casefold() for v in values.values()}) != len(values):
-                QMessageBox.warning(self,'关键词','请为五个角色分别填写不同的关键词。')
+                QMessageBox.warning(self,'关键词','请为各角色分别填写不同的关键词。')
                 return
             self.keywords = values
             for k,v in values.items():
@@ -227,6 +239,14 @@ class VigAutomationDialog(QDialog):
             for stage,box in self.recipes.items():
                 value = box.currentData()
                 self.plans[stage] = thickness_recipe(read_recipe(value)) if value else None
+            self.angle_recipes = {}
+            for role, box in self.angle_selectors.items():
+                if path := box.currentData():
+                    recipe = read_recipe(path)
+                    validate_single_snapshot(recipe)
+                    self.angle_recipes[role] = recipe
+            self.normalize_xy = self.zero_xy.isChecked()
+            self.settings.setValue('vig_auto/zero_xy', self.normalize_xy)
             current = self.owner._current_recipe_dict()
             self.reader = {k:deepcopy(current[k]) for k in ('units','input','large_file')}
             self.reader['large_file'].update(auto_sample=False,mode='full')
@@ -254,7 +274,7 @@ class VigAutomationDialog(QDialog):
             self.view.setEnabled(False)
             self.open_output.setEnabled(False)
             self.progress.clear()
-            for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,*self.recipes.values(),*self.recipe_browse_buttons):
+            for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,self.zero_xy,*self.recipes.values(),*self.angle_selectors.values(),*self.recipe_browse_buttons):
                 control.setEnabled(False)
             self.start.setText('结束本次扫描')
             self.timer.start()
@@ -271,7 +291,7 @@ class VigAutomationDialog(QDialog):
         if self.lock:
             self.lock.unlock()
             self.lock = None
-        for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,*self.recipes.values(),*self.recipe_browse_buttons):
+        for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,self.zero_xy,*self.recipes.values(),*self.angle_selectors.values(),*self.recipe_browse_buttons):
             control.setEnabled(True)
         self.start.setEnabled(True)
         self.start.setText('执行数据扫描')
@@ -309,9 +329,14 @@ class VigAutomationDialog(QDialog):
         used = {}
         new_stamps = {}
         waiting = {}
+        available = {role for role, paths in found.items() if paths}
         for row,role in enumerate(KEYWORDS):
             old = state['sources'].get(role)
             archived = old.get('relative',old['name']) if old else None
+            if archived and not matches_role(Path(archived).stem, role, self.keywords[role]):
+                old = archived = None
+            if old:
+                available.add(role)
             options = {}
             stable = True
             for path in found[role]:
@@ -365,17 +390,33 @@ class VigAutomationDialog(QDialog):
             if role not in selected:
                 waiting[role] = LABELS[role]+'（'+status+'）'
         self.stamps = new_stamps
-        dirty = {k for k,deps in STAGES.items() if changed.intersection(deps)
-                 or gap_plan_changed(state,k,plans[k],self.gap_tolerance_mm)}
-        if 'gap3' in dirty or (self.vig_config and self.vig_config!=state.get('vig_config')):
-            dirty.add('vig')
-        done = set(state['done'])-dirty
+        dirty = changed_stages(state, changed, plans, self.gap_tolerance_mm, self.vig_config,
+                               self.normalize_xy, self.angle_recipes)
+        done = {stage for stage in (*STAGES, *VIG_STAGES, *ANGLE_STAGES)
+                if stage in state['done'] and stage not in dirty
+                and set(stage_dependencies(stage)) <= available}
+        angles_expected = {stage for stage, roles in ANGLE_STAGES.items()
+                           if {roles[0], roles[2]} & available}
+        required = {stage for stage, deps in STAGES.items() if deps[0] in available}
+        if self.vig_config:
+            required.update(stage for stage, gap in VIG_STAGES.items() if gap in required)
+        required.update(angles_expected)
         lines = []
-        for k in (*STAGES,'vig'):
-            needs = [waiting[r] for r in STAGES.get(k,STAGES['gap3']) if r in waiting]
+        for k in (*STAGES, *VIG_STAGES, *ANGLE_STAGES):
+            deps = stage_dependencies(k)
+            needs = [waiting[r] for r in deps if r in waiting]
+            if deps[0].endswith('_pre') and deps[0] not in available:
+                lines.append(f'{LABELS[k]}：未提供（可选）')
+                continue
             status = '已保存' if k in done else '待计算'
+            if k in ANGLE_STAGES and k not in angles_expected:
+                lines.append(f'{LABELS[k]}：可选，等待四层或MSD')
+                continue
             if k in done:
                 info = state['done'][k]
+                if k in ANGLE_STAGES:
+                    angles = info['angles']
+                    status += f" · Rx {angles['rx_urad']:.3f} µrad，Ry {angles['ry_urad']:.3f} µrad"
                 if 'mean_mm' in info:
                     status += f" · 平均膜厚 {info['mean_mm'] * 1000:.3f} µm"
                 if 'matched_points' in info:
@@ -387,15 +428,20 @@ class VigAutomationDialog(QDialog):
                 status += ' · '+ '、'.join(needs)
             lines.append(f'{LABELS[k]}：{status}')
         self.progress.setText('\n'.join(lines))
-        self.view.setEnabled('gap2' in done)
+        self.view.setEnabled(bool({'gap2', 'gap2_pre'} & done))
         self.open_output.setEnabled(target.exists())
-        stage = next((k for k,deps in STAGES.items() if k not in done and set(deps)<=selected.keys()),None)
-        if stage is None and 'gap3' in done and 'vig' not in done and self.vig_config and set(STAGES['gap3'])<=selected.keys():
-            stage = 'vig'
-        if (stage is not None or dirty.intersection(state['done'])
+        stage = next((k for k in STAGES if k not in done
+                      and set(stage_dependencies(k)) <= selected.keys()), None)
+        if stage is None and self.vig_config:
+            stage = next((k for k, gap in VIG_STAGES.items() if gap in done and k not in done
+                          and set(stage_dependencies(k)) <= selected.keys()), None)
+        if stage is None:
+            stage = next((k for k, roles in ANGLE_STAGES.items()
+                          if k not in done and set(roles) <= selected.keys()), None)
+        if (stage is not None or dirty
                 or (state['done'] and not state.get('reports_included'))):
-            self.start_job(selected,plans,stage)
-        elif len(done)==3 and len(selected)==5:
+            self.start_job(selected, plans, stage)
+        elif required and required <= done and {'three', 'three_pre'} & available:
             self.notice.setText('本件已完成 · '+str(target))
             self.stop()
         elif 'gap3' in done and not self.vig_config:
@@ -435,7 +481,9 @@ class VigAutomationDialog(QDialog):
         started = self.owner._run_background_task(
             'VIG自动化 · '+LABELS.get(stage,'更新输入'),
             lambda progress,event:checkpoint(self.folder,selected,plans,self.reader,self.vig_config,
-                                              stage,progress,event,gap_tolerance_mm=self.gap_tolerance_mm),
+                                              stage,progress,event,gap_tolerance_mm=self.gap_tolerance_mm,
+                                              zero_xy=self.normalize_xy,
+                                              angle_recipes=self.angle_recipes),
             lambda _:finish('工作组已保存。'),lambda error:finish(error,True),
             on_cancel=lambda:finish('扫描已结束，已保存的工作组可继续使用。'),
             on_progress=details.report)
@@ -446,7 +494,7 @@ class VigAutomationDialog(QDialog):
     def view_gap(self):
         try:
             entries,_ = read_group(group_path(self.folder),supported_suffixes())
-            result = next(e for e in entries if e.role=='gap2')
+            result = next(e for role in ('gap2', 'gap2_pre') for e in entries if e.role == role)
             self.stop()
             self.owner.tabs.setCurrentIndex(0)
             self.owner._open_layer_workspace_group([result])

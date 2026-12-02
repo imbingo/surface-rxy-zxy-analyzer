@@ -60,7 +60,7 @@ def load_snapshot(folder):
         return unpack(json.loads((folder/'snapshot.json').read_text(encoding='utf-8')))
 
 
-def execute_group(recipe, files, output, report=lambda value,text:None, *, thickness_payload_only=False):
+def execute_group(recipe, files, output, report=lambda value,text:None, *, thickness_payload_only=False, prepare_record=None):
     """Called only in an isolated GUI-capable child, or an isolated test."""
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QApplication
@@ -115,6 +115,8 @@ def execute_group(recipe, files, output, report=lambda value,text:None, *, thick
             if quality.get('estimated') and recipe['policy']['estimated']=='reject':
                 raise ValueError(f'{role}：抽样／估算结果被运行前质量策略拒绝')
             if quality.get('estimated'):warnings.append(f'{role}：{quality.get("label", "抽样估算")}')
+            if prepare_record is not None:
+                prepare_record(record)
             records[role]=record
             provenance[role]=dict(path=str(source),sha256=before,
                 single_recipe=single,effective_single_recipe=record['single_recipe'],
