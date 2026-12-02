@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QLineEd
     QComboBox,QCheckBox,QPushButton,QDialogButtonBox,QFileDialog,QTableWidget,QTableWidgetItem,
     QHeaderView,QSpinBox,QMessageBox)
 from .composite_recipe import (required_roles,ROLE_LABELS,DEFAULT_KEYWORDS,validate_composite,
-                               validate_group,scan_groups,supported_suffixes)
+                               validate_group,scan_groups,supported_suffixes,match_folder)
 from .dialog_paths import dialog_initial_path,remember_dialog_path
 
 
@@ -181,3 +181,153 @@ class CompositeRunDialog(QDialog):
         if not self.buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled():return
         self.recipe['policy']=dict(estimated=self.estimated.currentData(),deletion_mismatch=self.deletion.currentData())
         validate_composite(self.recipe);self.accept()
+
+
+class LayerFolderDialog(QDialog):
+    """Match one import group per directory before writing interactive slots."""
+
+    def __init__(self, owner, module, root):
+        super().__init__(owner)
+        self.setWindowTitle('扫描文件夹并写入数据层')
+        self.resize(760, 460)
+        self.settings = owner.settings
+        self.module = module
+        self.root = Path(root)
+        self.files = None
+        self.preview_group = None
+        self.groups = []
+        self.settings_prefix = f'layer_folder_scan/{module}/'
+        layout = QVBoxLayout(self)
+        root_label = QLabel(str(self.root))
+        root_label.setTextFormat(Qt.TextFormat.PlainText)
+        root_label.setWordWrap(True)
+        layout.addWidget(root_label)
+        form = QFormLayout()
+        layout.addLayout(form)
+        defaults = ({'stack': '三层', 'base1': '两层', 'base2': '单层'}
+                    if module == 'thickness' else {'base': '基准', 'measure': '测量'})
+        self.entries = {
+            role: QLineEdit(str(self.settings.value(self.settings_prefix + role, keyword)))
+            for role, keyword in defaults.items()
+        }
+        for role, edit in self.entries.items():
+            form.addRow(ROLE_LABELS[role], edit)
+            edit.textChanged.connect(self._clear_matches)
+        self.include_base2 = QCheckBox('同时写入单片 2')
+        if module == 'thickness':
+            self.include_base2.setChecked(
+                self.settings.value(self.settings_prefix + 'include_base2', False, type=bool))
+            self.entries['base2'].setEnabled(self.include_base2.isChecked())
+            self.include_base2.toggled.connect(self.entries['base2'].setEnabled)
+            self.include_base2.toggled.connect(self._clear_matches)
+            layout.addWidget(self.include_base2)
+        note = QLabel('按文件名包含关键词匹配，搜索所选目录及各级子目录。'
+                      '每个目录单独成组，选择一组写入。'
+                      '导入使用主控当前的导入策略和单位设置，按各文件重新解析。'
+                      '主控当前的 ROI、滤波、姿态和手动删点不用于这组文件。')
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        scan = QPushButton('开始扫描')
+        scan.clicked.connect(self._scan)
+        layout.addWidget(scan)
+        self.notice = QLabel()
+        self.notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice.setWordWrap(True)
+        layout.addWidget(self.notice)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(('相对目录', '匹配文件', '状态'))
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.itemSelectionChanged.connect(self._update_selection)
+        layout.addWidget(self.table)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.write = buttons.addButton('写入选中组', QDialogButtonBox.ButtonRole.AcceptRole)
+        self.write_preview = buttons.addButton('写入并在主控查看', QDialogButtonBox.ButtonRole.ActionRole)
+        self._update_selection()
+        self.write.clicked.connect(lambda: self._confirm_group())
+        self.write_preview.clicked.connect(lambda: self._confirm_group(preview=True))
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _clear_matches(self):
+        self.groups = []
+        self.table.setRowCount(0)
+        self._update_selection()
+        self.notice.setText('关键词已更改，请重新扫描。')
+
+    def _scan(self):
+        from os import walk
+
+        config = {'module': self.module, 'include_base2': self.include_base2.isChecked()}
+        roles = required_roles(config)
+        keywords = {role: self.entries[role].text().strip() for role in roles}
+        if not all(keywords.values()):
+            self._clear_matches()
+            self.notice.setText('请为所有参与写入的槽位填写关键词。')
+            return
+        config['matching'] = {'keywords': keywords}
+        suffixes = supported_suffixes()
+        groups = []
+        try:
+            def report_error(error):
+                raise error
+
+            for directory, children, filenames in walk(self.root, onerror=report_error):
+                children.sort(key=str.casefold)
+                if not any(Path(name).suffix.casefold() in suffixes for name in filenames):
+                    continue
+                folder = Path(directory)
+                group = match_folder(folder, config, suffixes)
+                if any(group['files'].values()):
+                    groups.append((str(folder.relative_to(self.root)), group))
+        except OSError as exc:
+            self._clear_matches()
+            self.notice.setText(f'扫描失败。{exc}')
+            return
+        for role, edit in self.entries.items():
+            self.settings.setValue(self.settings_prefix + role, edit.text().strip())
+        self.settings.setValue(self.settings_prefix + 'include_base2', self.include_base2.isChecked())
+        self.groups = groups
+        self.table.clearSelection()
+        self.table.setRowCount(len(groups))
+        valid_rows = []
+        for row, (directory, group) in enumerate(groups):
+            matches = ' | '.join(
+                f'{ROLE_LABELS[role]}：' + ('、'.join(Path(f).name for f in files) or '—')
+                for role, files in group['files'].items())
+            status = '；'.join(group['errors']) or '可写入'
+            for col, value in enumerate((directory, matches, status)):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                self.table.setItem(row, col, item)
+            if not group['errors']:
+                valid_rows.append(row)
+        if len(valid_rows) == 1:
+            self.table.selectRow(valid_rows[0])
+        self._update_selection()
+        self.notice.setText(f'找到 {len(groups)} 组，其中 {len(valid_rows)} 组可以写入。')
+
+    def _selected_group(self):
+        rows = self.table.selectionModel().selectedRows()
+        return self.groups[rows[0].row()][1] if rows and rows[0].row() < len(self.groups) else None
+
+    def _update_selection(self):
+        group = self._selected_group()
+        valid = bool(group and not group['errors'])
+        self.write.setEnabled(valid)
+        self.write_preview.setEnabled(valid)
+
+    def _confirm_group(self, *, preview=False):
+        group = self._selected_group()
+        if not group or group['errors']:
+            return
+        self.files = {role: paths[0] for role, paths in group['files'].items()}
+        if preview:
+            row = self.table.selectionModel().selectedRows()[0].row()
+            relative_dir = self.groups[row][0]
+            module_name = '膜厚' if self.module == 'thickness' else '平行度'
+            folder_name = str(Path(self.root.name) / relative_dir)
+            self.preview_group = f'{module_name} · {folder_name}'
+        self.accept()

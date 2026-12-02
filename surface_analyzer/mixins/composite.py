@@ -8,6 +8,24 @@ from PyQt6.QtWidgets import (QMessageBox,QPushButton,QDialog,QVBoxLayout,QHBoxLa
 from ..composite_recipe import build_composite,validate_composite
 
 
+def layer_import_summary(record):
+    """Describe the units actually applied when this slot was captured."""
+    info = record.get('import_info') or {}
+    units = info.get('mapped_xyz_units') or {}
+    if not units:
+        return ''
+    parts = []
+    for axis in 'xyz':
+        if axis in 'xy' and info.get('input_semantics') == 'pixel_xy':
+            pitch = info.get(f'sampling_pitch_{axis}_um')
+            unit = '像素' if pitch is None else f'像素（{pitch:g} µm/px）'
+        else:
+            unit = units.get(axis)
+        if unit:
+            parts.append(f'{axis.upper()} {unit}')
+    return '解析单位 · ' + ' / '.join(parts) if parts else ''
+
+
 class CompositeMixin:
     def _workflow_notice(self, level, title, text):
         """Explicit interaction seam, overridden by an isolated automation workspace."""
@@ -17,13 +35,25 @@ class CompositeMixin:
         # A computed Gap / in-memory dataset cannot be reproduced by loading
         # one file with a single-layer Recipe. Keep manual use, reject saving
         # that slot as an apparently reproducible file-based composite.
-        if self.absolute_raw_df is None or not self.import_info.get('source_path'):
+        if (self.absolute_raw_df is None or self.import_info.get('memory_result')
+                or not self.import_info.get('source_path')):
             return None
         return deepcopy(self._current_recipe_dict())
 
     def _init_composite_actions(self):
         self._composite_save_buttons={}
         for module,tabs in (('thickness',self.gap_parameter_tabs),('parallelism',self.parallel_parameter_tabs)):
+            data_page = tabs.widget(0)
+            data_container = data_page.widget() if hasattr(data_page, 'widget') else data_page
+            scan = QPushButton('扫描文件夹并写入')
+            scan.clicked.connect(lambda checked=False, m=module: self.scan_layer_folder(m))
+            data_container.layout().insertWidget(1, scan)
+            self._task_controls.append(scan)
+            if module == 'thickness':
+                automate = QPushButton('VIG自动化')
+                automate.clicked.connect(self.open_vig_automation)
+                data_container.layout().insertWidget(2, automate)
+                self._task_controls.append(automate)
             # Parameter pages use scroll areas; append above their final stretch.
             page=tabs.widget(1 if module=='parallelism' else 2)
             container=page.widget() if hasattr(page,'widget') else page
@@ -37,6 +67,138 @@ class CompositeMixin:
             self._composite_save_buttons[module]=save
             self._task_controls.extend((save,run))
         self._refresh_composite_save_buttons()
+
+    def open_vig_automation(self):
+        from ..vig_automation_dialog import VigAutomationDialog
+        dialog = VigAutomationDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def scan_layer_folder(self, module):
+        from PyQt6.QtWidgets import QFileDialog
+        from ..composite_dialog import LayerFolderDialog
+        from ..dialog_paths import dialog_initial_path, remember_dialog_path
+
+        if self._task_thread is not None or self._pending_sigma_reanalysis:
+            return
+        root = QFileDialog.getExistingDirectory(
+            self, '选择要扫描的文件夹', dialog_initial_path('import'))
+        if not root:
+            return
+        remember_dialog_path('import', root, directory=True)
+        dialog = LayerFolderDialog(self, module, root)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if any(record is not None for record in self._composite_records(module).values()):
+            answer = QMessageBox.question(
+                self, '替换当前数据层',
+                '成功导入后将替换当前模块的数据槽并清除旧结果。'
+                '本次未选单片 2 时，该槽会清空。' if module == 'thickness' else
+                '成功导入后将替换基准面和测量面，并清除旧结果。',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            loaded = self._load_folder_layer_records(module, dialog.files, dialog.preview_group)
+        except (OSError, ValueError) as exc:
+            self._workflow_notice('warning', '数据层导入失败', str(exc))
+            return
+        if loaded is None:
+            self._show_status('已取消写入，数据层保持原样。', 5000)
+            return
+        records, previews = loaded
+        if any(record['metric_quality'].get('estimated') for record in records.values()):
+            answer = QMessageBox.question(
+                self, '确认抽样数据',
+                '本组含抽样或估算数据，是否写入？',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        if module == 'thickness':
+            self.data_stack = records['stack']
+            self.data_base1 = records['base1']
+            self.data_base2 = records.get('base2')
+            self._invalidate_gap_result()
+            self.select_gap_layer('base1')
+            self._update_gap_slot_labels()
+            self._sync_gap_action_state()
+        else:
+            self.parallel_base = records['base']
+            self.parallel_measure = records['measure']
+            self.parallel_result = None
+            self._update_parallel_ui()
+        self._show_status(f'已写入 {len(records)} 份数据层。', 5000)
+        if previews:
+            self._open_layer_workspace_group(previews)
+
+    def _load_folder_layer_records(self, module, files, preview_group=None):
+        from tempfile import TemporaryDirectory
+        from PyQt6.QtCore import QSettings
+        from PyQt6.QtWidgets import QProgressDialog
+        from ..app import SurfaceAnalyzerPro
+        from .. import theme as ui_theme
+        from ..composite_recipe import ROLE_LABELS
+        from ..file_workspace import WorkspaceFile, fingerprint
+
+        class ImportWorkspace(SurfaceAnalyzerPro):
+            def _workflow_notice(self, level, title, text):
+                self.import_message = f'{title}：{text}'
+
+        current = self._current_recipe_dict()
+        strategy = {key: current[key] for key in ('input', 'large_file', 'units')}
+        progress = QProgressDialog('正在导入数据层…', '取消', 0, len(files), self)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        records = {}
+        previews = []
+        try:
+            with TemporaryDirectory(prefix='surface-layer-import-') as directory:
+                settings = QSettings(str(Path(directory) / 'import.ini'), QSettings.Format.IniFormat)
+                settings.setValue(ui_theme.THEME_SETTINGS_KEY, ui_theme.manager().preference)
+                workspace = ImportWorkspace(settings=settings)
+                try:
+                    workspace._automation_mode = True
+                    workspace.apply_recipe(strategy, remap_current_data=False, show_message=False)
+                    workspace.pending_recipe = None
+                    for index, (role, path) in enumerate(files.items()):
+                        progress.setLabelText(f'正在导入{ROLE_LABELS[role]}：{Path(path).name}')
+                        progress.setValue(index)
+                        if progress.wasCanceled():
+                            return None
+                        # Auto headers override these fallbacks independently for each file.
+                        for axis in 'xyz':
+                            combo = getattr(workspace, f'cb_{axis}_unit')
+                            default = 'µm' if axis == 'z' else 'mm'
+                            combo.setCurrentText(strategy['units'].get(f'{axis}_unit') or default)
+                        source = Path(path).resolve()
+                        before = fingerprint(source) if preview_group else None
+                        workspace.import_message = ''
+                        loaded = workspace.load_path(path)
+                        if not loaded or workspace.import_info.get('mapping_required') or workspace.last_metrics is None:
+                            raise ValueError(f'{ROLE_LABELS[role]} · {Path(path).name}：'
+                                             f'{workspace.import_message or "文件需要手动列映射或没有有效数据。"}')
+                        record = (workspace._current_gap_record() if module == 'thickness'
+                                  else workspace._current_parallel_record())
+                        if record is None:
+                            raise ValueError(f'{ROLE_LABELS[role]}无法生成有效数据快照。')
+                        records[role] = record
+                        if preview_group:
+                            if fingerprint(source) != before:
+                                raise ValueError(f'{source.name} 在导入期间已变化，请重新扫描。')
+                            previews.append(WorkspaceFile(
+                                source, recipe=workspace._workspace_file_recipe(), fingerprint=before,
+                                group=preview_group, role=ROLE_LABELS[role]))
+                    if progress.wasCanceled():
+                        return None
+                finally:
+                    workspace.close()
+                    workspace.deleteLater()
+        finally:
+            progress.close()
+            progress.deleteLater()
+        return records, previews
 
     def batch_from_example(self, module):
         """Freeze per-slot settings; no library write and no manual deletion replay."""
@@ -214,7 +376,7 @@ class CompositeMixin:
                 self.gap_result=snapshot['result'];self.spin_tol.blockSignals(True);self.spin_tol.setValue(self.gap_result['tolerance']);self.spin_tol.blockSignals(False)
                 self._update_gap_slot_labels()
                 self._refresh_gap_registration(preserve_view=False,diagnostic=snapshot.get('display_diagnostic'))
-                self._sync_gap_action_state();self.load_gap_secondary()
+                self._sync_gap_action_state();self.load_gap_secondary(new_result=True)
         # The result table is also the display of successful group metrics.
         # Failed/cancelled rows contain no metric values.
         dialog=QDialog(self);dialog.setWindowTitle('组合运行结果');dialog.resize(1100,540)

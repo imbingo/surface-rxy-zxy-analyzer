@@ -67,6 +67,114 @@ class CompositeTests(unittest.TestCase):
         self.assertIsNotNone(w.last_metrics)
         return w._current_gap_record() if gap else w._current_parallel_record()
 
+    def test_quick_recipe_menu_routes_single_and_composite(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QPushButton
+
+        library = RecipeLibrary(self.root / 'recipes')
+        self.w._local_recipe_library = library
+        chosen = library.save(self.single, '工装 A')
+        library.favorite(chosen)
+        library.save(self.recipe(), '三层扣减')
+        menu = self.w.btn_import_recipe.menu()
+
+        def click_match(query, kind, action):
+            QTest.qWait(100)
+            menu.popup(QPoint(20, 40))
+            self.app.processEvents()
+            menu.search.setText(query)
+            self.app.processEvents()
+            self.assertTrue(menu.isVisible())
+            item = menu.tree.topLevelItem(0)
+            self.assertEqual(menu.tree.topLevelItemCount(), 1)
+            self.assertEqual((item.text(1), item.text(2)), (kind, action))
+            QTest.mouseClick(menu.tree.viewport(), Qt.MouseButton.LeftButton,
+                             pos=menu.tree.visualItemRect(item).center())
+            self.assertFalse(menu.isVisible())
+
+        click_match('工装', '单层', '直接应用')
+        self.assertEqual(self.w.current_recipe_name, '工装 A')
+        self.assertIsNotNone(self.w.pending_recipe)
+        self.assertIn(chosen.name, library.state()['recent'])
+        with patch.object(self.w, 'open_composite_run', return_value=False) as configure:
+            click_match('膜厚', '组合 · 膜厚', '配置运行…')
+        self.assertEqual(configure.call_args.args[0]['module'], 'thickness')
+        self.assertEqual(self.w.current_recipe_name, '工装 A')
+        self.assertEqual({button.text() for button in menu.findChildren(QPushButton)},
+                         {'从文件导入…', '配方管理…', '保存当前配方', '导出配方…'})
+        other = [action.text() for action in self.w.btn_other.menu().actions()]
+        self.assertIn('检查更新…', other)
+        self.assertNotIn('配方管理…', other)
+
+    def test_folder_scan_writes_one_group_with_units_and_retains_prior_slots_on_error(self):
+        from shutil import copyfile
+        from PyQt6.QtWidgets import QFileDialog, QPushButton
+        from surface_analyzer.composite_dialog import LayerFolderDialog
+
+        sample = self.root / 'batch' / 'nested' / 'item-a'
+        sample.mkdir(parents=True)
+        for role, filename in (('stack', '三层.csv'), ('base1', '两层.csv'),
+                               ('base2', '单层.csv'), ('base', 'control.csv'),
+                               ('measure', 'target.csv')):
+            copyfile(self.files[role], sample / filename)
+        target = sample / 'target.csv'
+        frame = pd.read_csv(target)
+        frame['Z'] *= 1000
+        frame.rename(columns={'Z': 'Z (um)'}).to_csv(target, index=False)
+        duplicate = self.root / 'batch' / 'item-b'
+        duplicate.mkdir()
+        for name in ('三层_1.csv', '三层_2.csv', '两层.csv'):
+            copyfile(self.files['stack'], duplicate / name)
+
+        self.w.cb_z_unit.setCurrentText('mm')
+        self.w.data_base2 = {'name': 'previous'}
+        self.w.gap_result = {'name': 'old result'}
+
+        def select_group(dialog):
+            if dialog.module == 'parallelism':
+                dialog.entries['base'].setText('CONTROL')
+                dialog.entries['measure'].setText('target')
+            else:
+                dialog.include_base2.setChecked(True)
+            dialog._scan()
+            if dialog.module == 'thickness':
+                self.assertEqual(len(dialog.groups), 2)
+                self.assertIn('歧义', dialog.groups[0][1]['errors'][0])
+                self.assertFalse(dialog.groups[1][1]['errors'])
+            self.assertTrue(dialog.write.isEnabled())
+            dialog._confirm_group()
+            return dialog.result()
+
+        with patch.object(QFileDialog, 'getExistingDirectory', return_value=str(self.root / 'batch')), \
+                patch('surface_analyzer.dialog_paths.remember_dialog_path'), \
+                patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                patch.object(LayerFolderDialog, 'exec', select_group):
+            for tabs in (self.w.gap_parameter_tabs, self.w.parallel_parameter_tabs):
+                scan = next(button for button in tabs.widget(0).findChildren(QPushButton)
+                            if button.text() == '扫描文件夹并写入')
+                scan.click()
+            self.assertEqual(self.w.data_base2['name'], '单层.csv')
+            self.assertEqual(self.w.data_stack['name'], '三层.csv')
+            self.assertEqual(self.w.data_base1['name'], '两层.csv')
+            np.testing.assert_allclose(self.w.data_stack['z'][0], 2.)
+            self.assertIsNone(self.w.gap_result)
+            self.assertEqual(self.w.parallel_base['name'], 'control.csv')
+            self.assertEqual(self.w.parallel_measure['name'], 'target.csv')
+            self.assertIn('解析单位 · X mm / Y mm / Z mm', self.w.lbl_stack_status.text())
+            self.assertIn('解析单位 · X mm / Y mm / Z µm', self.w.lbl_parallel_measure_status.text())
+            self.assertTrue(Path(self.w.lbl_parallel_measure_status.toolTip()).samefile(target))
+            np.testing.assert_allclose(self.w.parallel_measure['z'][0], 1.7)
+            self.assertIsNone(self.w.df_raw)
+            self.assertIsNotNone(self.w.data_base1['single_recipe'])
+            self.assertEqual(self.w.settings.value('layer_folder_scan/parallelism/base'), 'CONTROL')
+            previous = self.w.parallel_base
+            (sample / 'target.csv').write_text('X,Y,Z\n0,0,0\n', encoding='utf-8')
+            with patch.object(self.w, '_workflow_notice') as notice:
+                self.w.scan_layer_folder('parallelism')
+                self.assertIn('target.csv', notice.call_args.args[2])
+            self.assertIs(self.w.parallel_base, previous)
+
     def test_independent_slot_snapshots_are_deep_and_swapping_keeps_identity(self):
         w=self.w;w._automation_mode=True
         with patch.object(QMessageBox,'information',return_value=QMessageBox.StandardButton.Ok):

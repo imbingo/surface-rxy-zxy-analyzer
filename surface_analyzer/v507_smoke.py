@@ -12,9 +12,9 @@ def run(extension, output):
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
     import numpy as np
     import pandas as pd
-    from PyQt6.QtCore import QSettings, Qt
+    from PyQt6.QtCore import QSettings, Qt, QTimer
     from PyQt6.QtGui import QPalette
-    from PyQt6.QtWidgets import QApplication
+    from PyQt6.QtWidgets import QApplication, QMessageBox
     from .app import SurfaceAnalyzerPro
     from .composite_runner import process_group, load_snapshot
     from .composite_recipe import required_roles
@@ -114,7 +114,7 @@ def run(extension, output):
                 rec['metrics']=window.compute_plane_metrics(rec['x'],rec['y'],rec['z'])
                 rec['metric_quality']={'estimated':False,'label':'全量计算'}
             window.parallel_base=base;window.parallel_measure=stack
-            window.parallel_result=window._compute_parallel_result()
+            window._apply_parallel_result(window._compute_parallel_result())
             figure=window._render_parallel_report_figure();figure.canvas.draw()
             figure.savefig(captures/'parallel-report.png',dpi=120);figure.clear()
             payload.update(parallel_report=True)
@@ -168,12 +168,93 @@ def run(extension, output):
                 assert np.isclose(frame.X_mm.min(),0.) and np.isclose(frame.Y_mm.min(),0.)
                 saved=load_snapshot(child_dir)
                 np.testing.assert_allclose(saved['result']['image'],original)
+                if hasattr(module, 'reuse_registered_inputs'):
+                    window.data_stack = deepcopy(module.slots['three'])
+                    window.data_base1 = deepcopy(module.slots['two'])
+                    window.data_base2 = deepcopy(module.slots['up'])
+                    for record, dx, dy in ((window.data_base1, .25, -.15),
+                                           (window.data_base2, -.4, .3)):
+                        record.update(x=record['x'] - dx, y=record['y'] - dy,
+                                      offset_x=dx, offset_y=dy, registration_mode='manual')
+                    def confirm_reuse():
+                        dialog = application.activeModalWidget()
+                        dialog.button(QMessageBox.StandardButton.Yes).click()
+
+                    QTimer.singleShot(0, confirm_reuse)
+                    assert module.reuse_registered_inputs()
+                    linked = module.compute_snapshot(module.slots, recipe)
+                    np.testing.assert_allclose(linked['image'], original)
+                    assert linked['n_points'] == len(original)
+                    assert linked['input_traces']['up']['thickness_input']['registration_mode'] == 'manual'
+                    payload['vig_thickness_registration_reuse'] = True
                 payload.update(vig_loaded=True,vig_four_graphs=True,secondary_copy=True,
                                vig_child=True,electrode_file_fixed_modes=True,points=len(original))
             else:
                 try: window._vig_composite_module()
                 except ValueError: payload['without_vig']=True
                 else: raise AssertionError('Optional extension unexpectedly loaded')
+            from .file_workspace import read_group, write_group
+
+            def settle_file_task():
+                deadline = time.monotonic() + 45
+                while window._task_thread is not None and time.monotonic() < deadline:
+                    application.processEvents()
+                    time.sleep(.01)
+                application.processEvents()
+                assert window._task_thread is None
+
+            first = root / '组样本-1.csv'
+            second = root / '组样本-2.csv'
+            for path, offset in ((first, .4), (second, .6)):
+                pd.DataFrame(dict(X=x, Y=y, Z=offset + .012*x - .007*y)).to_csv(path, index=False)
+            window.append_workspace_files((first, second))
+            settle_file_task()
+            assert window.current_source_name == second.name
+            assert window._workspace_files[window._workspace_active].path.samefile(second)
+            payload['append_opens_latest_file'] = True
+
+            def open_entry(index):
+                window._switch_workspace_item(window._workspace_list.item(index))
+                settle_file_task()
+
+            first_index, second_index = (
+                next(i for i, entry in enumerate(window._workspace_files) if entry.path.samefile(path))
+                for path in (first, second))
+            open_entry(first_index)
+            assert window.current_source_name == first.name
+            assert window.canvas.xy_mode.currentData() == 'points'
+            window.transform_pipeline = ['ROT180']
+            window.update_analysis()
+            open_entry(second_index)
+            assert window.current_source_name == second.name
+            open_entry(first_index)
+            assert window.transform_pipeline == ['ROT180']
+            window._capture_workspace_file()
+            package = root / 'roundtrip.zip'
+            write_group(package, window._workspace_files, window._workspace_active)
+            unpacked, active = read_group(package, {'.csv'})
+            assert [entry.path.name for entry in unpacked[-2:]] == [first.name, second.name]
+            assert unpacked[active].recipe['transform_pipeline'] == ['ROT180']
+            types = {entry.result['metadata']['result_type'] for entry in unpacked if entry.result}
+            assert {'膜厚', '平行度'} <= types
+            if extension:
+                assert 'VIG 像面' in types
+            assert window._open_workspace_item(unpacked, active)
+            settle_file_task()
+            assert window.current_source_name == first.name
+            assert window._workspace_files[active].storage is not None
+            assert window.transform_pipeline == ['ROT180']
+            gap_index = next(i for i, entry in enumerate(unpacked)
+                             if entry.result and entry.result['metadata']['result_type'] == '膜厚')
+            open_entry(gap_index)
+            assert window.import_info['memory_provenance']['result_type'] == '膜厚'
+            np.testing.assert_allclose(window.df_raw.Z, gap['z'])
+            open_entry(active)
+            payload['workspace_result_archive'] = True
+            from PyQt6.QtTest import QTest
+            QTest.qWait(900)
+            capture('single-file-workspace')
+            payload['single_file_workspace_roundtrip'] = True
             window.close();window=None;application.processEvents()
             payload['ok']=True
     except Exception as exc:

@@ -16,6 +16,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.patches import FancyBboxPatch, Rectangle as MplRectangle, Circle as MplCircle
+from matplotlib.ticker import MaxNLocator
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.widgets import RectangleSelector
@@ -28,6 +29,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QPoint, QPointF, QEvent, QSettings, QThread, QTimer, QSize, pyqtSignal
 from PyQt6.QtGui import (
+    QAction,
     QColor, QPixmap, QPainter, QPen, QFont, QIcon, QFontDatabase, QShortcut, QKeySequence,
 )
 from scipy.spatial import cKDTree
@@ -43,7 +45,8 @@ from .widgets import (
     MultiViewCanvas, ParallelismCanvas, GapMatchCanvas, EmptyStateOverlay,
 )
 from .plotting import (
-    MAIN_3D_SCENE_ZOOM, fit_surface_box_to_canvas, pad_surface_limits, display_color_limits,
+    DEFAULT_3D_AZIMUTH, DEFAULT_3D_ELEVATION, MAIN_3D_SCENE_ZOOM,
+    fit_surface_box_to_canvas, pad_surface_limits, display_color_limits,
     set_surface_box_aspect, set_xy_equal_aspect,
 )
 from .polynomial import fit_polynomial_surface, evaluate_polynomial_surface
@@ -68,10 +71,10 @@ from .status_label import ImportStatusLabel
 from .pose_icons import workspace_icon, pose_pixmap
 from . import theme as ui_theme
 from .theme import bind_icon, icon_color
+from .mixins.file_workspace import FileWorkspaceMixin
 
 
-
-class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
+class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
     background_status = pyqtSignal(str, int)
     APP_VERSION = APP_VERSION
     SLOT_EMPTY_STYLE = "color: #7b8590; font-weight: 400;"
@@ -508,28 +511,22 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         ab.addWidget(self.header_source)
         ab.addStretch()
 
-        self.btn_import_recipe = QPushButton("Recipe 管理")
-        self.btn_import_recipe.setToolTip("搜索、收藏及快速加载 Recipe；支持从文件导入到本机配方库。")
-        self.btn_export_recipe = QPushButton("保存 Recipe")
-        self.btn_export_recipe.setToolTip("保存当前单位、列映射、物料旋转组合、滤波、ROI、大文件显示和Gap参数。")
-        recipe_save_menu = QMenu(self.btn_export_recipe)
-        recipe_save_menu.addAction('保存当前参数到 Recipe 库', self.save_recipe_to_library)
-        recipe_save_menu.addAction('导出当前参数到文件…', self.export_recipe)
+        self.btn_import_recipe = QPushButton('Recipe')
+        self.btn_import_recipe.setToolTip('选择一个单层 Recipe 直接应用。')
+        bind_icon(self.btn_import_recipe, lambda: workspace_icon('recipe'))
+        from .recipe_dialog import RecipeQuickMenu
+        self.btn_import_recipe.setMenu(RecipeQuickMenu(self))
+
+        self.btn_other = QPushButton('其他')
+        other_menu = QMenu(self.btn_other)
+        other_menu.addAction('判定规格…', self.open_judgment_spec_dialog)
+
         def show_extensions():
             from .extension_dialog import ExtensionDialog
-            ExtensionDialog(
-                self, module_registry=self.module_extension_registry).exec()
-        recipe_save_menu.addSeparator()
-        recipe_save_menu.addAction('扩展管理…', show_extensions)
-        self.btn_export_recipe.setMenu(recipe_save_menu)
-        self.btn_import_recipe.setText("Recipe")
-        bind_icon(self.btn_import_recipe, lambda: workspace_icon("recipe"))
-        recipe_menu = QMenu(self.btn_import_recipe)
-        recipe_menu.addAction("Recipe 管理", self.open_recipe_manager)
-        recipe_menu.addMenu(recipe_save_menu).setText("保存 / 导出 Recipe")
-        recipe_menu.addAction("判定规格…", self.open_judgment_spec_dialog)
-        self.btn_import_recipe.setMenu(recipe_menu)
-        self.btn_export_recipe.hide()
+            ExtensionDialog(self, module_registry=self.module_extension_registry).exec()
+
+        other_menu.addAction('扩展管理…', show_extensions)
+        self.btn_other.setMenu(other_menu)
         layout_short = {
             'point_table': 'XYZ', 'pixel_xy': 'Pixel XY',
             'height_matrix': 'Z矩阵', 'zygo_xyz': 'Zygo'
@@ -547,9 +544,15 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         self.btn_system_frame.setChecked(self.use_system_frame)
         self.btn_system_frame.setToolTip("使用 Windows 原生标题栏和窗口边框；修改后立即生效并自动记忆。")
         self.btn_system_frame.toggled.connect(self._set_system_frame_enabled)
-        recipe_menu.addAction(self.btn_system_frame.text(), self.btn_system_frame.click)
+        frame_action = other_menu.addAction('系统边框')
+        frame_action.setCheckable(True)
+        frame_action.setChecked(self.use_system_frame)
+        frame_action.toggled.connect(self.btn_system_frame.setChecked)
+        self.btn_system_frame.toggled.connect(frame_action.setChecked)
+        other_menu.addSeparator()
+        other_menu.addAction('检查更新…', self.check_for_updates)
         self.btn_system_frame.hide()
-        for b in (self.btn_import_recipe, self.btn_export_recipe, self.btn_bigfile_settings,
+        for b in (self.btn_import_recipe, self.btn_other, self.btn_bigfile_settings,
                   self.btn_recent_files, self.btn_system_frame):
             b.setFixedHeight(30)
             ab.addWidget(b)
@@ -716,6 +719,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
                 'export_actions': lambda: (
                     ("导出单层报告图", self.export_report_image, self.last_metrics is not None),
                     ("导出单层 CSV", self.save_file, self.last_metrics is not None),
+                    ("导出为组…", self.export_file_workspace, bool(self._workspace_files)),
                 ),
                 'status_text': lambda: '',
                 'show_export_origin_action': True,
@@ -816,7 +820,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         self._task_controls = [
             self.canvas.xy_mode, self.canvas.xy_resolution,
             self.btn_export_report, self.module_rail, self.top_import_button, self.btn_point_query, self.btn_open, self.btn_reset_all, self.btn_batch, self.btn_apply_map, self.btn_save,
-            self.btn_calc_gap, self.btn_calc_parallel, self.btn_import_recipe, self.btn_export_recipe,
+            self.btn_calc_gap, self.btn_calc_parallel, self.btn_import_recipe, self.btn_other,
             self.btn_roi_mouse, self.btn_del, self.btn_undo_del,
         ]
         for optional_control in (
@@ -840,6 +844,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         # Size queries during toolbar construction can polish widgets before
         # their final parents and object names exist. Resolve the theme once
         # the complete widget tree is in place.
+        self._task_controls.extend((self.btn_append_workspace, self._workspace_list, self._workspace_clear, self.btn_export_workspace))
         self._init_composite_actions()
         self.setStyleSheet(self.styleSheet())
 
@@ -860,7 +865,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         self.statusBar().showMessage(str(message), int(timeout))
 
     def _run_background_task(self, name, fn, on_success, on_error=None,
-                             deliver_result_when_cancelled=False, on_cancel=None):
+                             deliver_result_when_cancelled=False, on_cancel=None, on_progress=None):
         """Run a cooperative task while exposing progress and cancellation."""
         if self._task_thread is not None:
             QMessageBox.information(self, "任务进行中", "请等待当前任务完成或先取消。")
@@ -879,6 +884,8 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
             control.setEnabled(False)
 
         worker.progress.connect(self._on_task_progress)
+        if on_progress is not None:
+            worker.progress.connect(on_progress)
         worker.succeeded.connect(on_success)
         worker.failed.connect(on_error or (lambda message: QMessageBox.critical(self, f"{name}失败", message)))
         worker.cancelled.connect(on_cancel or (lambda: self._show_status(f"{name}已取消", 5000)))
@@ -934,11 +941,56 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         if self._pending_sigma_reanalysis:
             QTimer.singleShot(0, self._resume_pending_sigma_analysis)
 
+        self._finish_file_workspace_task()
+
     def _resume_pending_sigma_analysis(self):
         if self._task_thread is not None or not self._pending_sigma_reanalysis:
             return  # A later task cleanup will resume a still-pending request.
         self._pending_sigma_reanalysis = False
         self.update_analysis()
+
+    def check_for_updates(self):
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        from .update_check import RELEASES_URL, check_stable_version
+        from .workers import TaskCancelled
+
+        if self._task_thread is not None:
+            return
+
+        def check(progress, cancelled):
+            if cancelled.is_set():
+                raise TaskCancelled()
+            progress(25, '正在读取 GitHub 正式版信息…')
+            return check_stable_version(self.APP_VERSION)
+
+        def checked(result):
+            available, version, url = result
+            if not available:
+                self._show_status(f'当前版本 {self.APP_VERSION}，GitHub 最新正式版 {version}。', 7000)
+                QMessageBox.information(self, '检查更新',
+                                        f'当前版本 {self.APP_VERSION}，GitHub 最新正式版 {version}。')
+                return
+            dialog = QMessageBox(QMessageBox.Icon.Information, '发现新版本',
+                                 f'当前版本 {self.APP_VERSION}，最新正式版 {version}。',
+                                 QMessageBox.StandardButton.Close, self)
+            open_release = dialog.addButton('前往 Release 下载', QMessageBox.ButtonRole.ActionRole)
+            dialog.exec()
+            if dialog.clickedButton() is open_release and not QDesktopServices.openUrl(QUrl(url)):
+                QMessageBox.warning(self, '无法打开浏览器', f'请在浏览器打开以下地址。\n{url}')
+
+        def failed(message):
+            dialog = QMessageBox(
+                QMessageBox.Icon.Warning, '暂时无法检查更新',
+                '程序无法连接 GitHub 查询正式版。可以在浏览器中查看版本并下载安装包。',
+                QMessageBox.StandardButton.Close, self)
+            dialog.setDetailedText(message)
+            open_release = dialog.addButton('在浏览器查看版本', QMessageBox.ButtonRole.ActionRole)
+            dialog.exec()
+            if dialog.clickedButton() is open_release and not QDesktopServices.openUrl(QUrl(RELEASES_URL)):
+                QMessageBox.warning(self, '无法打开浏览器', f'请在浏览器打开以下地址。\n{RELEASES_URL}')
+
+        self._run_background_task('检查更新', check, checked, on_error=failed)
 
     def _set_system_frame_enabled(self, enabled):
         self.use_system_frame = bool(enabled)
@@ -1036,6 +1088,9 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         if not hasattr(self, "recent_files_menu"):
             return
         self.recent_files_menu.clear()
+        import_group = self.recent_files_menu.addAction('导入工作组…')
+        import_group.triggered.connect(self.import_file_workspace)
+        self.recent_files_menu.addSeparator()
         available = [p for p in self.recent_files if Path(p).is_file()]
         if not available:
             action = self.recent_files_menu.addAction("暂无最近文件")
@@ -1044,25 +1099,36 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         for path in available:
             action = self.recent_files_menu.addAction(Path(path).name)
             action.setToolTip(path)
-            action.triggered.connect(lambda checked=False, p=path: self.load_path(p))
+            action.triggered.connect(lambda checked=False, p=path: self.open_workspace_file(p))
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
-        if len(urls) == 1 and self._is_supported_drop_file(urls[0].toLocalFile()):
+        if any(self._is_supported_drop_file(url.toLocalFile()) for url in urls):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self, event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
-        if len(urls) == 1 and self._is_supported_drop_file(urls[0].toLocalFile()):
-            self.load_path(urls[0].toLocalFile())
+        paths = [url.toLocalFile() for url in urls if self._is_supported_drop_file(url.toLocalFile())]
+        if paths and not self._workspace_busy():
+            groups = [path for path in paths if Path(path).suffix.casefold() == '.zip']
+            if groups and len(groups) != len(paths):
+                self._show_status('请分开拖入工作组 ZIP 和测量文件。', 5000)
+                event.ignore()
+                return
+            if groups:
+                self.import_file_workspace(paths=groups)
+            else:
+                self.append_workspace_files(paths)
             event.acceptProposedAction()
+        else:
+            event.ignore()
 
     @staticmethod
     def _is_supported_drop_file(path):
         from .composite_recipe import supported_suffixes
-        return Path(path).is_file() and Path(path).suffix.casefold() in supported_suffixes()
+        return Path(path).is_file() and Path(path).suffix.casefold() in (supported_suffixes() | {'.zip'})
 
 
     def _resize_edge_at(self, gpos):
@@ -1266,11 +1332,14 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
     def _clear_result_labels(self):
         self._single_display_metrics = None
         self.lbl_std3.setText("--")
+        self.lbl_std3.setToolTip("")
         if not hasattr(self, 'lbl_eqn'):
             return
         self.lbl_eqn.setText("--")
+        self.lbl_eqn.setToolTip("")
         for lab in (self.lbl_z, self.lbl_pv, self.lbl_ttv, self.lbl_rx, self.lbl_ry):
             lab.setText("--")
+            lab.setToolTip("")
         self._refresh_judgment('single', values={})
         if hasattr(self, 'lbl_surface_residual_metrics'):
             self.lbl_surface_residual_metrics.setText("暂无可用结果")
@@ -1362,8 +1431,14 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
                 section_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
                 section_layout.setContentsMargins(0, 0, 0, 0)
                 section_layout.setSpacing(7)
-                toggle.toggled.connect(content.setVisible)
-                toggle.toggled.connect(lambda checked, button=toggle: self._set_disclosure(button, checked))
+                if widget.property("sectionTitle") == "当前工作组":
+                    self._workspace_fold = toggle
+                    toggle.setChecked(False)
+                    toggle.toggled.connect(self._update_workspace_heading)
+                    self._update_workspace_heading(False)
+                else:
+                    toggle.toggled.connect(content.setVisible)
+                    toggle.toggled.connect(lambda checked, button=toggle: self._set_disclosure(button, checked))
                 shell.addWidget(toggle)
                 shell.addWidget(content)
                 widget.hide()
@@ -1393,19 +1468,31 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         ll.addWidget(self.btn_bigfile_settings)
 
         # ---------- 1. 载入数据（批量处理紧邻）----------
-        ll.addWidget(self._step_header(1, "数据文件", active=True))
+        ll.addWidget(self._step_header(1, "当前工作组", active=True))
         file_layout = QHBoxLayout()
         file_layout.setSpacing(8)
         self.btn_open = QPushButton("打开文件")
-        self.btn_open.setObjectName("accentBtn")
+        self.btn_open.setToolTip("选择文件替换当前项，保留组内其他文件。")
         self.btn_open.setFixedHeight(38)
         self.btn_open.clicked.connect(self.load_file)
         self.btn_reset_all = QPushButton("重置")
         self.btn_reset_all.setFixedHeight(38)
         self.btn_reset_all.setFixedWidth(92)
         self.btn_reset_all.clicked.connect(lambda: self.reset_all())
-        file_layout.addWidget(self.btn_open)
-        file_layout.addWidget(self.btn_reset_all)
+        self.btn_append_workspace = QPushButton('追加文件 ▾')
+        self.btn_append_workspace.setFixedHeight(38)
+        self.btn_append_workspace.clicked.connect(self.choose_workspace_files)
+        file_layout.addWidget(self.btn_append_workspace)
+        self.btn_export_workspace = QPushButton("导出组")
+        self.btn_export_workspace.clicked.connect(self.export_file_workspace)
+        file_layout.addWidget(self.btn_export_workspace)
+        self._workspace_clear = QAction("清空列表", self)
+        self._workspace_clear.triggered.connect(self.clear_file_workspace)
+        clear = QToolButton()
+        clear.setDefaultAction(self._workspace_clear)
+        file_layout.addWidget(clear)
+        self.btn_export_workspace.setEnabled(False)
+        self._workspace_clear.setEnabled(False)
         ll.addLayout(file_layout)
 
         self.lbl_source = SourceLabel("当前数据: 未载入")
@@ -1414,12 +1501,16 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         self.lbl_source.setWordWrap(False)
 
         ll.addWidget(self.lbl_source)
+        ll.addWidget(self._make_file_workspace())
 
         self.btn_data_preview = QPushButton("数据预览与派生")
         self.btn_data_preview.setFixedHeight(34)
         self.btn_data_preview.setToolTip("查看分析输入、源文件和矩阵位置；用公式生成新 Z，保留源文件不变。")
         self.btn_data_preview.clicked.connect(self.open_data_preview)
-        ll.addWidget(self.btn_data_preview)
+        current_file_actions = QHBoxLayout()
+        current_file_actions.addWidget(self.btn_open)
+        current_file_actions.addWidget(self.btn_data_preview)
+        ll.addLayout(current_file_actions)
 
         self.btn_batch = QPushButton("批量处理 · 多选文件 → 每个出报告图")
         self.btn_batch.setFixedHeight(34)
@@ -1465,7 +1556,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         ml.addWidget(self.btn_apply_map, 3, 0, 1, 4)
         ll.addWidget(map_group)
 
-        file_layout.addWidget(self.btn_recent_files)
+        self.btn_recent_files.hide()
         data_layout.addWidget(self._step_header(0, "批量与重置"))
         self.btn_batch.setText("批量处理")
         data_layout.addWidget(self.btn_batch)
@@ -2548,6 +2639,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         self.display_detrended = False
         self._update_surface_display_metrics()
         self.clear_rois(update=False)
+        self.canvas.ax3d.view_init(elev=DEFAULT_3D_ELEVATION, azim=DEFAULT_3D_AZIMUTH)
         self.update_analysis()
         self._show_status("系统已完全重置（滤波已关闭，显示已恢复原始Z）", 3000)
 
@@ -2756,6 +2848,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         return tz, "Z (mm)", "Z"
 
     def update_analysis(self):
+        self._point_selection_ready = False
         if self.df_raw is None: return
         if hasattr(self, 'adjustment_panel'):
             self._parallel_revision = int(getattr(self, '_parallel_revision', 0) or 0) + 1
@@ -2966,7 +3059,28 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
 
             # 2. 最终拟合与指标（与批量处理共用 compute_plane_metrics）
             self._import_ui_stage(96, '正在计算平面、PV、Rx/Ry 和高阶残差')
-            m = self.compute_plane_metrics(fx, fy, fz)
+            try:
+                m = self.compute_plane_metrics(fx, fy, fz)
+            except ValueError as exc:
+                # The XYZ selection is still usable when Z(X,Y) has no fit.
+                self.last_metrics = None
+                self.current_coeffs = None
+                self.high_order_models = {}
+                self._high_order_inputs = None
+                self._analysis_revision += 1
+                self._clear_result_labels()
+                self.lbl_eqn.setText("高度面拟合不可用")
+                self.lbl_eqn.setToolTip(str(exc))
+                for label in (self.lbl_z, self.lbl_pv, self.lbl_ttv, self.lbl_rx, self.lbl_ry, self.lbl_std3):
+                    label.setText("不可用")
+                    label.setToolTip(str(exc))
+                self._update_surface_display_metrics()
+                self.draw_plots(tx, ty, analysis_tz, roi_mask_all=roi_mask_all)
+                self.setup_selectors()
+                self._refresh_roi_ui(update=False, effective_roi_mask=roi_mask_all)
+                self._point_selection_ready = True
+                self._show_status(f"高度面拟合不可用：{exc}", 10000)
+                return
             c = m['coeffs']
             self.current_coeffs = c
             mean_z, ttv, pv, rx, ry = m['mean_z'], m['ttv'], m['pv'], m['rx'], m['ry']
@@ -3024,6 +3138,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
             plot_seconds = time.perf_counter() - plot_started
             self.setup_selectors()
             self._refresh_roi_ui(update=False, effective_roi_mask=roi_mask_all)
+            self._point_selection_ready = True
             self.smart_roi_performance.update({
                 'mask_combine_seconds': float(mask_seconds),
                 'analysis_seconds': float(analysis_seconds),
@@ -3179,14 +3294,15 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
                 canvas.draw_idle()
 
     def _configure_projection_hover(self, tx, ty, raw_z, display_z,
-                                    xy_indices, detail_indices, z_label):
+                                    xy_indices, detail_indices, z_label, side_indices=None):
         """Bind visible projection points to their source rows for hover."""
         self._projection_hover = {}
         self._projection_hover_trees = {}
+        side_indices = side_indices or {}
         definitions = {
             'XY': (self.canvas.ax_xy, np.asarray(xy_indices, dtype=int), tx, ty),
-            'XZ': (self.canvas.ax_xz, np.asarray(detail_indices, dtype=int), tx, display_z),
-            'YZ': (self.canvas.ax_yz, np.asarray(detail_indices, dtype=int), ty, display_z),
+            'XZ': (self.canvas.ax_xz, np.asarray(side_indices.get('XZ', detail_indices), dtype=int), tx, display_z),
+            'YZ': (self.canvas.ax_yz, np.asarray(side_indices.get('YZ', detail_indices), dtype=int), ty, display_z),
         }
         for view, (axis, indices, horizontal, vertical) in definitions.items():
             if len(indices):
@@ -3334,6 +3450,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
             return source_idx, False
 
         xy_plot_idx, xy_sampled = (xy_source_idx, False) if raster_enabled else sample_for_display(xy_plot_idx)
+        detail_source_idx = detail_plot_idx
         detail_sampled = len(detail_plot_idx) > display_limit
         lod_key = (
             int(self._df_version), int(self._analysis_revision), 'detail',
@@ -3345,7 +3462,16 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
             required, detail_plot_idx = cached
         else:
             required = critical_indices(tx,ty,tz,detail_plot_idx,self.current_coeffs)
-            detail_plot_idx = spatial_lod_indices(tx,ty,detail_plot_idx,display_limit,required)
+            if detail_sampled and self.current_coeffs is None:
+                budget = max(1, (display_limit - len(required)) // 3)
+                detail_plot_idx = np.unique(np.concatenate((
+                    required,
+                    spatial_lod_indices(tx, ty, detail_source_idx, budget),
+                    spatial_lod_indices(tx, tz, detail_source_idx, budget),
+                    spatial_lod_indices(ty, tz, detail_source_idx, budget),
+                )))
+            else:
+                detail_plot_idx = spatial_lod_indices(tx,ty,detail_plot_idx,display_limit,required)
             if PERFORMANCE_POLICY.lod_cache_enabled:
                 self._lod_cache.put(lod_key, (required, detail_plot_idx))
         self._last_critical_plot_indices = required
@@ -3442,12 +3568,21 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
             self.canvas.ax_xy.set_xlim(xmin-padx, xmax+padx)
             self.canvas.ax_xy.set_ylim(ymin-pady, ymax+pady)
         set_xy_equal_aspect(self.canvas.ax_xy)
+        if self.current_coeffs is None:
+            self.canvas.ax_xy.xaxis.set_major_locator(MaxNLocator(nbins=2))
         self._draw_roi_overlays(self.canvas.ax_xy, view='XY')
         sc_params = dict(sc_params,vmin=self._detail_color_limits[0],vmax=self._detail_color_limits[1])
+        side_indices = {}
         if len(detail_x) > 0:
             self.canvas.ax3d.scatter(detail_x, detail_y, detail_z, c=detail_z, depthshade=False, **sc_params)
-            self.canvas.ax_xz.scatter(detail_x, detail_z, c=detail_z, **sc_params)
-            self.canvas.ax_yz.scatter(detail_y, detail_z, c=detail_z, **sc_params)
+            for view, ax, horizontal in (('XZ', self.canvas.ax_xz, tx),
+                                         ('YZ', self.canvas.ax_yz, ty)):
+                projection_idx = (spatial_lod_indices(
+                    horizontal, plot_z_all, detail_source_idx, display_limit, required)
+                    if detail_sampled else detail_plot_idx)
+                side_indices[view] = projection_idx
+                projection_z = plot_z_all[projection_idx]
+                ax.scatter(horizontal[projection_idx], projection_z, c=projection_z, **sc_params)
             # Marker-only Line3D stays visible above the fitted-plane collection.
             if len(required):
                 self.canvas.ax3d.plot(tx[required], ty[required], plot_z_all[required],
@@ -3475,23 +3610,33 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
                 zz = c[0] * xx + c[1] * yy + c[2]
             self.canvas.ax3d.plot_surface(xx, yy, zz, color='#3498db', alpha=0.3, edgecolor='none')
 
-        if len(detail_x) > 0:
-            pad_surface_limits(self.canvas.ax3d, detail_x, detail_y, detail_z)
-            _, fitted_zoom = fit_surface_box_to_canvas(
-                self.canvas.ax3d, detail_x, detail_y, detail_z,
-                max_zoom=MAIN_3D_SCENE_ZOOM, min_z_ratio=0.18,
-                horizontal_padding_px=28, vertical_padding_px=20)
-            self._last_3d_fit_data = (
-                np.asarray(detail_x), np.asarray(detail_y), np.asarray(detail_z))
-            self._last_3d_fitted_zoom = fitted_zoom
-            # The enlarged scene needs a tighter Z-label offset to keep the
-            # complete unit label inside the card at common 1366/1920 widths.
-            self.canvas.ax3d.zaxis.labelpad = 4
+        self._last_3d_fit_data = None
+        self._last_3d_box_aspect = None
+        self._last_3d_fitted_zoom = None
+        if len(detail_x) and self.current_coeffs is None:
+            # A height-view aspect would compress the Z range and collapse the
+            # transverse axis of a vertical wall. Use equal scales for raw XYZ.
+            plot_points = np.column_stack((detail_x, detail_y, detail_z))
+            lo, hi = plot_points.min(axis=0), plot_points.max(axis=0)
+            center = lo + (hi - lo) / 2
+            radius = max(float((hi - lo).max()) * .56, 1e-6)
+            for axis, midpoint, setter in zip(
+                    (a3.xaxis, a3.yaxis, a3.zaxis), center,
+                    (a3.set_xlim3d, a3.set_ylim3d, a3.set_zlim3d)):
+                setter(midpoint - radius, midpoint + radius)
+                axis.set_major_locator(MaxNLocator(nbins=3))
+                axis.labelpad = 2
+            self._last_3d_box_aspect = (1, 1, 1)
+        elif len(detail_x):
+            pad_surface_limits(a3, detail_x, detail_y, detail_z)
+        if len(detail_x):
+            self._last_3d_fit_data = (detail_x, detail_y, detail_z)
+            self._fit_main_3d_scene()
 
         self._draw_temp_selection_overlay(tx, ty, plot_z_all, display_limit)
         self._configure_projection_hover(
             tx, ty, raw_z, plot_z_all, xy_source_idx, detail_plot_idx,
-            z_axis_label)
+            z_axis_label, side_indices)
 
         if view_state is None:
             self._remember_plot_home_state()
@@ -3528,6 +3673,13 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
         self.canvas.ax3d.set_zlim3d(zlim)
         self.canvas.ax3d.view_init(elev=elev, azim=azim)
 
+    def _fit_main_3d_scene(self):
+        _, self._last_3d_fitted_zoom = fit_surface_box_to_canvas(
+            self.canvas.ax3d, *self._last_3d_fit_data,
+            max_zoom=MAIN_3D_SCENE_ZOOM, min_z_ratio=0.18,
+            horizontal_padding_px=14, vertical_padding_px=10,
+            box_aspect=self._last_3d_box_aspect)
+
     def on_3d_canvas_resize(self, event):
         """Refit the default 3D scene when its card or focus mode is resized."""
         data = getattr(self, '_last_3d_fit_data', None)
@@ -3535,10 +3687,7 @@ class SurfaceAnalyzerPro(CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysis
             return
         self._fitting_3d_canvas = True
         try:
-            _, fitted_zoom = fit_surface_box_to_canvas(
-                self.canvas.ax3d, *data, max_zoom=MAIN_3D_SCENE_ZOOM,
-                min_z_ratio=0.18, horizontal_padding_px=28, vertical_padding_px=20)
-            self._last_3d_fitted_zoom = fitted_zoom
+            self._fit_main_3d_scene()
             event.canvas.draw_idle()
         finally:
             self._fitting_3d_canvas = False

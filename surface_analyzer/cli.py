@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _run_check_module_extension(extension_dir: str, output_json: str | None) -> int:
     from .module_extensions import (
-        API_VERSION, ModuleExtensionRegistry, validate_module_object,
+        API_VERSION, CAPABILITIES, ModuleExtensionRegistry, validate_module_object,
     )
 
     extension_path = Path(extension_dir).expanduser().resolve()
@@ -85,6 +85,7 @@ def _run_check_module_extension(extension_dir: str, output_json: str | None) -> 
             raise ValueError(entry.get('status', '扩展清单无效'))
         host = type('HeadlessModuleHost', (), {
             'api_version': API_VERSION,
+            'capabilities': CAPABILITIES,
             'app_version': APP_VERSION,
         })()
         module = registry.load(entry, host)
@@ -224,7 +225,7 @@ def _run_gui(input_path: str | None) -> int:
         stage("正在恢复导入策略与界面设置...")
         window.show()
         if input_path:
-            QTimer.singleShot(0, lambda: window.load_path(input_path))
+            QTimer.singleShot(0, lambda: window.open_workspace_file(input_path))
         splash.finish(window)
         window.statusBar().showMessage(f"{APP_VERSION} 已就绪", 4000)
         return app.exec()

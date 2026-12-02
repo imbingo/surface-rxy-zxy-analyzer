@@ -14,6 +14,7 @@ import time
 from collections import deque
 from pathlib import Path
 from datetime import datetime
+from uuid import uuid4
 
 import pandas as pd
 import numpy as np
@@ -42,6 +43,7 @@ from ..delimited_text import detect_delimiter, tokenize_delimited_line
 from ..data_scale import scale_summary
 from ..dialog_paths import dialog_initial_path, remember_dialog_path
 from ..format_extensions import FormatRegistry, ReadContext
+from ..plotting import DEFAULT_3D_AZIMUTH, DEFAULT_3D_ELEVATION
 from ..import_preflight import IMPORT_GUARD_POLICY, validate_selected_layout
 from ..text_scan import prefix_lines, blank_record, PrefixSearchLimitError
 from ..matrix_sampling import (MatrixSampler, numeric_matrix_row, pixel_pitch_summary,
@@ -566,7 +568,7 @@ class DataIOMixin:
         if hasattr(self, 'empty_state'):
             self.empty_state.setVisible(frame is None)
         if hasattr(self, 'btn_open'):
-            self.btn_open.setText("打开文件" if frame is None else "更换文件")
+            self.btn_open.setText("打开文件" if frame is None else "更换当前文件…")
         if hasattr(self, 'lbl_import_status'):
             self.lbl_import_status.setText(summary_text)
             self.lbl_import_status.setToolTip(
@@ -4686,6 +4688,7 @@ class DataIOMixin:
         valid = np.logical_and.reduce([np.isfinite(v) for v in arrays])
         if valid.sum() < 3:
             raise ValueError('内存结果有效点不足')
+        self._capture_workspace_file()
         self.df_raw = pd.DataFrame(dict(zip(('X','Y','Z'), (v[valid] for v in arrays))))
         self.absolute_raw_df = None  # Not a replayable source file.
         self.derived_columns = []; self.worksheet_data = None; self.pending_recipe = None
@@ -4709,6 +4712,7 @@ class DataIOMixin:
         self._sigma_async_result = None; self._spatial_async_result = None
         self.cb_filter.setCurrentIndex(0)
         self.cb_surface_display.setCurrentIndex(0)
+        self.canvas.xy_mode.setCurrentIndex(self.canvas.xy_mode.findData('points'))
         self.display_surface_mode = 'raw'; self.display_detrended = False
         self.clear_rois(update=False)
         self._invalidate_smart_roi_runtime_cache(topology=True, masks=True, reason='载入内存结果编辑副本')
@@ -4718,6 +4722,8 @@ class DataIOMixin:
         self.lbl_source.setText('当前数据: ' + str(name))
         self.update_analysis()
         self.tabs.setCurrentIndex(0)
+        self._workspace_active = None
+        self._refresh_file_workspace()
         return True
 
     def load_file(self):
@@ -4727,13 +4733,13 @@ class DataIOMixin:
         if not path:
             return False
         remember_dialog_path('import', path)
-        return self.load_path(path)
+        return self.open_workspace_file(path)
 
-    def load_path(self, path, _parsed_payload=None):
+    def load_path(self, path, _parsed_payload=None, *, _file_recipe=None, _file_reader=None, _file_result=None, _completion=None):
         """Load a known path; used by both the file dialog and platform integration."""
         path = str(Path(path).expanduser().resolve())
         if (_parsed_payload is None
-                and self.isVisible() and self._task_thread is None):
+                and (self.isVisible() or _completion is not None) and self._task_thread is None):
             previous_info = copy.deepcopy(getattr(self, 'import_info', {}))
             previous_note = str(getattr(self, 'last_import_note', ''))
             state_names = (
@@ -4741,6 +4747,7 @@ class DataIOMixin:
                 'manual_delete_operations', '_manual_delete_mask_history',
                 'pending_delete_operation', 'active_idx', 'transform_pipeline',
                 'current_coeffs', 'current_source_name', 'n_filtered', 'last_metrics',
+                '_point_selection_ready',
                 'last_sigma_summary', 'last_spatial_filter_summary',
                 '_analysis_z_full', '_spatial_async_result',
                 'high_order_models', '_high_order_inputs',
@@ -4776,9 +4783,17 @@ class DataIOMixin:
                            ('lbl_source', 'lbl_eqn', 'lbl_z', 'lbl_pv', 'lbl_ttv',
                             'lbl_rx', 'lbl_ry', 'lbl_filter_info')
                            if hasattr(self, name)}
+            previous_recipe = self.pending_recipe
+            previous_xy_mode = self.canvas.xy_mode.currentIndex()
+            reader = _file_recipe or _file_reader
+            previous_import_settings = self._current_recipe_dict() if reader is not None else None
+            if reader is not None:
+                self._apply_recipe_import_settings(reader, persist=False)
+                self.pending_recipe = _file_recipe
             from ..import_progress import ImportProgressDialog
             dialog = ImportProgressDialog(Path(path).name, self)
             self._import_dialog = dialog
+            self._file_workspace_import_error = ''
             self._import_mapping_ready = False
             dialog.cancelRequested.connect(self._cancel_background_task)
             dialog.open()
@@ -4788,6 +4803,9 @@ class DataIOMixin:
                 dataset_was_replaced = old_df is not missing_state and self.df_raw is not old_df
                 self.import_info = previous_info
                 self.last_import_note = previous_note
+                self.pending_recipe = previous_recipe
+                if previous_import_settings is not None:
+                    self._apply_recipe_import_settings(previous_import_settings, persist=False)
                 for name, value in previous_state.items():
                     if value is missing_state:
                         if hasattr(self, name):
@@ -4807,6 +4825,7 @@ class DataIOMixin:
                     self.adjustment_panel.result, self.adjustment_panel.context = adjustment_state
                     if self.adjustment_panel.result is not None:
                         self.adjustment_panel.render()
+                self.canvas.xy_mode.setCurrentIndex(previous_xy_mode)
                 self._update_import_status_label()
                 if (dataset_was_replaced and getattr(self, 'df_raw', None) is not None and
                         getattr(self, 'active_idx', None) is not None):
@@ -4826,10 +4845,13 @@ class DataIOMixin:
             def success(payload):
                 dialog.begin_commit()
                 self._import_ui_stage(88, '正在应用列映射与单位')
-                ok = self.load_path(path, _parsed_payload=payload)
+                ok = self.load_path(path, _parsed_payload=payload, _file_recipe=_file_recipe,
+                                    _file_reader=_file_reader, _file_result=_file_result)
                 completed = bool(ok and self._import_mapping_ready)
                 awaiting_mapping = bool(ok and self.import_info.get('mapping_required'))
                 if awaiting_mapping:
+                    if _completion is not None:
+                        _completion(True)
                     # Reading succeeded. Keep the parsed data available to the
                     # mapping panel rather than rolling back the new dataset.
                     dialog.finish_mapping_required()
@@ -4839,7 +4861,8 @@ class DataIOMixin:
                     return
                 if completed:
                     self._on_task_progress(100, "文件导入、标准化与首次分析完成")
-                dialog.finish(completed, '读取已结束，分析尚未完成。请检查列映射、有效点数与导入提示。')
+                detail = self._file_workspace_import_error or '读取已结束，分析尚未完成。请检查列映射、有效点数与导入提示。'
+                dialog.finish(completed, detail)
                 self._import_dialog = None
                 if completed:
                     self.statusBar().clearMessage()
@@ -4847,14 +4870,24 @@ class DataIOMixin:
                     dialog.deleteLater()
                 else:
                     restore_previous()
+                    if _file_recipe is not None and previous_import_settings is not None and self.df_raw is not None:
+                        self.apply_recipe(previous_import_settings, remap_current_data=False,
+                                          show_message=False, file_workspace=True)
+                        self.pending_recipe = previous_recipe
+                if _completion is not None:
+                    _completion(completed)
 
             def failure(message):
                 restore_previous()
+                if _completion is not None:
+                    _completion(False)
                 dialog.finish(False, f'导入失败：{message}')
                 self._import_dialog = None
 
             def cancelled():
                 restore_previous()
+                if _completion is not None:
+                    _completion(False)
                 dialog.finish(False, '已取消导入，保留此前有效数据。')
                 self._import_dialog = None
                 self._show_status("文件导入已取消，已保留此前有效数据。", 5000)
@@ -4873,6 +4906,13 @@ class DataIOMixin:
                 self.import_info = copy.deepcopy(_parsed_payload['import_info'])
                 self.last_import_note = str(_parsed_payload['last_import_note'])
 
+            if _file_result is not None:
+                provenance = _file_result['metadata']
+                self.import_info.update(memory_result=True, memory_quality=_file_result['quality'],
+                                        memory_provenance=provenance,
+                                        source_format=provenance.get('result_type', '计算结果'))
+            if self.pending_recipe is None:
+                self.canvas.xy_mode.setCurrentIndex(self.canvas.xy_mode.findData('points'))
             self.current_source_name = Path(path).name
             self.derived_columns = []
             self.worksheet_data = None
@@ -4880,6 +4920,10 @@ class DataIOMixin:
                 self._materialize_derived_columns(self.pending_recipe.get('derived_columns', []), self.pending_recipe.get('worksheet'))
             self.lbl_source.setText(f"当前数据: {self.current_source_name}")
 
+            if _file_reader is not None and _file_recipe is None:
+                fallback_units = _file_reader.get('units', {})
+                for axis in 'xyz':
+                    self._safe_set_combo_text(getattr(self, f'cb_{axis}_unit'), fallback_units.get(f'{axis}_unit'))
             cols = [str(c) for c in self.absolute_raw_df.columns]
             for combo, default in ((self.cb_x_unit, 'mm'), (self.cb_y_unit, 'mm'),
                                    (self.cb_z_unit, 'µm')):
@@ -5001,17 +5045,26 @@ class DataIOMixin:
                 self._safe_set_combo_text(self.cb_y_unit, units.get('y_unit'))
                 self._safe_set_combo_text(self.cb_z_unit, units.get('z_unit'))
                 mapping = self.pending_recipe.get('column_mapping', {}) or {}
+                if _file_recipe is not None and any(mapping.get(f'{axis}_col') not in cols for axis in 'xyz'):
+                    raise ValueError('工作组保存的列映射在源文件中不可用。')
+
                 self._safe_set_combo_text(self.cb_x_col, mapping.get('x_col'))
                 self._safe_set_combo_text(self.cb_y_col, mapping.get('y_col'))
                 self._safe_set_combo_text(self.cb_z_col, mapping.get('z_col'))
                 if self.apply_mapping(preserve_analysis_settings=True) is False:
                     raise ValueError("列映射或数据标准化失败。")
-                self.apply_recipe(self.pending_recipe, path_hint='已随当前文件自动应用', remap_current_data=False, show_message=not getattr(self, '_automation_mode', False))
+                self.apply_recipe(
+                    self.pending_recipe, path_hint='已随当前文件自动应用', remap_current_data=False,
+                    show_message=_file_recipe is None and not getattr(self, '_automation_mode', False),
+                    file_workspace=_file_recipe is not None)
+                if _file_recipe is not None and self._last_deletion_replay['status'] not in ('ok', 'empty'):
+                    raise ValueError(self._last_deletion_replay.get('message') or '工作组删点状态无法恢复。')
             else:
                 if self.apply_mapping() is False:
                     raise ValueError("列映射或数据标准化失败。")
             self._update_import_status_label()
-            self._remember_recent_file(path)
+            if not getattr(self, '_workspace_skip_recent', False):
+                self._remember_recent_file(path)
             if self.last_import_note and not self.import_info.get('mapping_required'):
                 self._show_status(self.last_import_note.replace('\n', ' | '), 15000)
                 self.btn_bigfile_settings.setToolTip(
@@ -5024,7 +5077,10 @@ class DataIOMixin:
                     "提示: 多层寄存器仍保留之前的数据，如属不同物料请到[多层]页点击[清空全部寄存器]。", 10000)
             return True
         except Exception as e:
-            self._workflow_notice("critical", "导入失败", str(e))
+            if _file_recipe is not None and getattr(self, '_import_dialog', None) is not None:
+                self._file_workspace_import_error = str(e)
+            else:
+                self._workflow_notice("critical", "导入失败", str(e))
             return False
 
     def _import_ui_stage(self, value, message):
@@ -5186,6 +5242,10 @@ class DataIOMixin:
                     f"映射后分析输入 {len(temp_df):,} 超过统一导入上限 "
                     f"{self._large_text_import_limit():,}；reader hard-cap 未生效。")
             self.df_raw = temp_df[out_cols]
+            self.import_info['mapped_point_frame'] = uuid4().hex
+            self.import_info['mapped_xyz_units'] = dict(zip('xyz', (x_unit, y_unit, z_unit)))
+            derived_names = {item['name'] for item in getattr(self, 'derived_columns', [])}
+            self.import_info['mapped_xyz_derived'] = bool(derived_names.intersection((xc, yc, zc)))
             self._update_smart_tolerance_recommendation(self.df_raw['Z'].to_numpy(dtype=float),
                                                         apply_value=not preserve_analysis_settings)
             self.import_info['valid_rows'] = len(self.df_raw)
@@ -5203,6 +5263,7 @@ class DataIOMixin:
             self._invalidate_smart_roi_runtime_cache(
                 topology=True, masks=True, reason='数据或列映射已更新')
             if preserve_analysis_settings:
+                self.canvas.ax3d.view_init(elev=DEFAULT_3D_ELEVATION, azim=DEFAULT_3D_AZIMUTH)
                 self.manual_mask = np.ones(len(self.df_raw), dtype=bool)
                 self.temp_selected_mask = np.zeros(len(self.df_raw), dtype=bool)
                 self.manual_delete_operations = []
@@ -5215,7 +5276,7 @@ class DataIOMixin:
             else:
                 self.reset_all(confirm=False)
             if getattr(self, '_import_dialog', None) is not None:
-                self._import_mapping_ready = (self.last_metrics is not None or
+                self._import_mapping_ready = (self._point_selection_ready or
                                               self._pending_sigma_reanalysis)
             return True
         except Exception as e:

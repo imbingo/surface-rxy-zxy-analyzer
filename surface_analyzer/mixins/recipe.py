@@ -49,8 +49,8 @@ class RecipeMixin:
     def _set_recipe_identity(self, name):
         self.current_recipe_name = str(name)
         short = str(name) if len(str(name)) <= 14 else str(name)[:13] + '…'
-        self.btn_import_recipe.setText('Recipe 管理' if self.width() < 1200 else 'Recipe · ' + short)
-        self.btn_import_recipe.setToolTip(f'参数来源：{name}\n打开 Recipe 管理；修改参数后请保存为新的 Recipe。')
+        self.btn_import_recipe.setText('Recipe' if self.width() < 1200 else 'Recipe · ' + short)
+        self.btn_import_recipe.setToolTip(f'参数来源：{name}\n点击选择 Recipe 直接应用。')
 
     def save_recipe_to_library(self):
         from PyQt6.QtWidgets import QInputDialog
@@ -63,6 +63,7 @@ class RecipeMixin:
             library = self._recipe_library()
             path = library.save(self._current_recipe_dict(), name)
             library.mark_used(path)
+            self.current_recipe_path = Path(path)
             self._set_recipe_identity(name)
             self._show_status(f'Recipe 已保存到本机库：{path.name}', 6000)
         except (OSError, ValueError) as exc:
@@ -83,6 +84,7 @@ class RecipeMixin:
                         self._show_status(f'组合任务已启动，但最近使用记录未保存：{exc}',8000)
                 return bool(started)
             self.apply_recipe(data, path_hint=name, show_message=False)
+            self.current_recipe_path = Path(path)
             self._set_recipe_identity(name)
             try:
                 self._recipe_library().mark_used(path)
@@ -213,42 +215,20 @@ class RecipeMixin:
                 if ret != QMessageBox.StandardButton.Yes:
                     return
             self.apply_recipe(recipe, path_hint=Path(path).name)
+            self.current_recipe_path = Path(path).resolve()
+            self._set_recipe_identity(str(recipe.get('library_metadata', {}).get('name') or Path(path).stem))
         except TaskCancelled:
             self._show_status('已取消 Recipe 公式回放，当前分析保持不变。',5000)
         except Exception as e:
             QMessageBox.critical(self, "Recipe导入失败", str(e))
 
-    def apply_recipe(self, recipe, path_hint='', remap_current_data=True, show_message=True):
-        """将Recipe写入UI；若尚未载入数据，列映射名称会暂存，下一次载入文件后自动匹配。"""
-        if recipe.get('recipe_type') == 'SurfaceAnalyzerCompositeRecipe':
-            raise ValueError('组合 Recipe 必须通过按角色选文件的运行入口执行，不能作为单层参数应用')
-        try:
-            schema_version = int(recipe.get('schema_version', 1) or 1)
-        except (TypeError, ValueError, OverflowError):
-            schema_version = 1
-        if schema_version > 11:
-            raise ValueError(
-                f"该 Recipe schema {schema_version} 高于当前支持的 schema 11，"
-                "为避免覆盖未知字段，已停止加载。")
-        from ..adjustment_panel import validate_fixture, default_fixture
-        # Validate formula/source compatibility before changing workspace settings.
-        prepared_frame = None
-        if self.absolute_raw_df is not None:
-            base = self.absolute_raw_df.drop(columns=[d['name'] for d in getattr(self, 'derived_columns', [])], errors='ignore')
-            prepared_frame = self._prepare_derived_frame(base, recipe.get('derived_columns', []), recipe.get('worksheet'))
-        from ..rendering.settings import validate_display
-        render_display = validate_display(recipe.get('display', {}) or {})
-        adjustment = validate_fixture(recipe.get('adjustment_config', default_fixture()))
-        self.clear_parallel_surfaces()
-        self.adjustment_panel.load_fixture(adjustment)
-        self.adjustment_recipe_name = path_hint
-        self.pending_recipe = recipe
+    def _apply_recipe_import_settings(self, recipe, *, persist=True):
         input_config = recipe.get('input', {}) or {}
         input_layout = str(input_config.get('layout_mode', getattr(self, 'input_layout_mode', 'point_table')))
         if input_layout in ('point_table', 'pixel_xy', 'height_matrix', 'zygo_xyz'):
             self.input_layout_mode = input_layout
-            self.settings.setValue(
-                "input_layout_mode", self.input_layout_mode)
+            if persist:
+                self.settings.setValue("input_layout_mode", self.input_layout_mode)
         self.import_encoding = str(input_config.get('encoding', getattr(self, 'import_encoding', 'auto')) or 'auto')
         self.import_delimiter = str(input_config.get('delimiter', getattr(self, 'import_delimiter', 'auto')) or 'auto')
         self.import_x_col = int(input_config.get('x_col_index', getattr(self, 'import_x_col', 0)) or 0)
@@ -263,21 +243,8 @@ class RecipeMixin:
         legacy_pitch = recipe.get('large_file', {}) or {}
         explicit_pitch = any(k in legacy_pitch for k in ('sampling_pitch_x_um','sampling_pitch_y_um','matrix_pitch_x_um','matrix_pitch_y_um'))
         self.pitch_source = str(input_config.get('pitch_source') or ('manual' if explicit_pitch else 'auto'))
-        self.settings.setValue(
-            "pitch_source", self.pitch_source)
-        units = recipe.get('units', {}) or {}
-        self._safe_set_combo_text(self.cb_x_unit, units.get('x_unit'))
-        self._safe_set_combo_text(self.cb_y_unit, units.get('y_unit'))
-        self._safe_set_combo_text(self.cb_z_unit, units.get('z_unit'))
-        mapping = recipe.get('column_mapping', {}) or {}
-        self._materialize_derived_columns(recipe.get('derived_columns', []), recipe.get('worksheet'), prepared_frame)
-        applied_cols = []
-        if self.cb_x_col.count() > 0 and self._safe_set_combo_text(self.cb_x_col, mapping.get('x_col')):
-            applied_cols.append('X')
-        if self.cb_y_col.count() > 0 and self._safe_set_combo_text(self.cb_y_col, mapping.get('y_col')):
-            applied_cols.append('Y')
-        if self.cb_z_col.count() > 0 and self._safe_set_combo_text(self.cb_z_col, mapping.get('z_col')):
-            applied_cols.append('Z')
+        if persist:
+            self.settings.setValue("pitch_source", self.pitch_source)
         lf = recipe.get('large_file', {}) or {}
         self.large_file_mode = str(lf.get('mode', self.large_file_mode))
         self.auto_sample_large_text = bool(lf.get('auto_sample', self.auto_sample_large_text))
@@ -341,6 +308,47 @@ class RecipeMixin:
         self.height_matrix_rows = bounded_int(
             lf.get('matrix_rows'), getattr(self, 'height_matrix_rows', 0), 0, 100000)
         self.large_file_mode = self._matching_bigfile_mode()
+
+    def apply_recipe(self, recipe, path_hint='', remap_current_data=True, show_message=True, *, file_workspace=False):
+        """将Recipe写入UI；若尚未载入数据，列映射名称会暂存，下一次载入文件后自动匹配。"""
+        if recipe.get('recipe_type') == 'SurfaceAnalyzerCompositeRecipe':
+            raise ValueError('组合 Recipe 必须通过按角色选文件的运行入口执行，不能作为单层参数应用')
+        try:
+            schema_version = int(recipe.get('schema_version', 1) or 1)
+        except (TypeError, ValueError, OverflowError):
+            schema_version = 1
+        if schema_version > 11:
+            raise ValueError(
+                f"该 Recipe schema {schema_version} 高于当前支持的 schema 11，"
+                "为避免覆盖未知字段，已停止加载。")
+        from ..adjustment_panel import validate_fixture, default_fixture
+        # Validate formula/source compatibility before changing workspace settings.
+        prepared_frame = None
+        if self.absolute_raw_df is not None:
+            base = self.absolute_raw_df.drop(columns=[d['name'] for d in getattr(self, 'derived_columns', [])], errors='ignore')
+            prepared_frame = self._prepare_derived_frame(base, recipe.get('derived_columns', []), recipe.get('worksheet'))
+        from ..rendering.settings import validate_display
+        render_display = validate_display(recipe.get('display', {}) or {})
+        adjustment = validate_fixture(recipe.get('adjustment_config', default_fixture()))
+        if not file_workspace:
+            self.clear_parallel_surfaces()
+            self.adjustment_panel.load_fixture(adjustment)
+            self.adjustment_recipe_name = path_hint
+        self.pending_recipe = recipe
+        self._apply_recipe_import_settings(recipe, persist=not file_workspace)
+        units = recipe.get('units', {}) or {}
+        self._safe_set_combo_text(self.cb_x_unit, units.get('x_unit'))
+        self._safe_set_combo_text(self.cb_y_unit, units.get('y_unit'))
+        self._safe_set_combo_text(self.cb_z_unit, units.get('z_unit'))
+        mapping = recipe.get('column_mapping', {}) or {}
+        self._materialize_derived_columns(recipe.get('derived_columns', []), recipe.get('worksheet'), prepared_frame)
+        applied_cols = []
+        if self.cb_x_col.count() > 0 and self._safe_set_combo_text(self.cb_x_col, mapping.get('x_col')):
+            applied_cols.append('X')
+        if self.cb_y_col.count() > 0 and self._safe_set_combo_text(self.cb_y_col, mapping.get('y_col')):
+            applied_cols.append('Y')
+        if self.cb_z_col.count() > 0 and self._safe_set_combo_text(self.cb_z_col, mapping.get('z_col')):
+            applied_cols.append('Z')
         self.import_info['display_limit'] = self.display_point_limit
         self.import_info['sample_method'] = self._sample_method_label()
         self.import_info['grid_count'] = self.large_text_grid_count
@@ -350,9 +358,9 @@ class RecipeMixin:
         self.import_info['matrix_z_unit'] = self.height_matrix_z_unit
         self.import_info['search_start_row'] = self.import_search_start_row
         gap = recipe.get('gap', {}) or {}
-        if hasattr(self, 'spin_tol'):
+        if not file_workspace and hasattr(self, 'spin_tol'):
             self.spin_tol.setValue(float(gap.get('tolerance_mm', self.spin_tol.value())))
-        if isinstance(recipe.get('judgment'), dict) and hasattr(self, 'set_judgment_spec'):
+        if not file_workspace and isinstance(recipe.get('judgment'), dict) and hasattr(self, 'set_judgment_spec'):
             self.set_judgment_spec(recipe['judgment'])
         if 'single_metrics' in recipe:
             self.set_single_metric_config(recipe['single_metrics'])

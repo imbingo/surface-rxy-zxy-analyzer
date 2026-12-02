@@ -1,3 +1,4 @@
+from copy import deepcopy
 import os
 import shutil
 import sys
@@ -10,8 +11,9 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import numpy as np
 import pandas as pd
-from PyQt6.QtCore import QSettings
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PyQt6.QtCore import QSettings, Qt, QTimer
+from PyQt6.QtGui import QPalette
+from PyQt6.QtWidgets import QApplication, QFileDialog, QLabel, QMessageBox
 from matplotlib.figure import Figure
 
 from surface_analyzer.app import SurfaceAnalyzerPro
@@ -87,6 +89,94 @@ class VigExtensionModuleTests(unittest.TestCase):
         return package.engine.compute_vig_image(
             self.two_record, self.three_record,
             {'up': self.t_up, 'mid': self.t_mid, 'low': self.t_low})
+
+    def test_reuse_thickness_inputs_translates_to_two_layer_reference(self):
+        module, window = self.module, self.window
+        self.assertFalse(module.reuse_registered_inputs())
+        self.assertIs(module.slots['two'], self.two_record)
+
+        window.data_stack = deepcopy(self.three_record)
+        window.data_base1 = deepcopy(self.two_record)
+        window.data_base1.update(x=self.x - .25, y=self.y + .15, offset_x=.25, offset_y=-.15,
+                                 registration_mode='auto')
+        window.data_base2 = deepcopy(self.two_record)
+        window.data_base2.update(name='upper.csv', z=np.full_like(self.x, self.t_up / 1000),
+                                 x=self.x + .4, y=self.y - .3, offset_x=-.4, offset_y=.3,
+                                 registration_mode='manual')
+        previous_mid = module.slots['mid']
+        previous_result = object()
+        module.result = previous_result
+
+        for button, accepted in (('No', False), ('Yes', True)):
+            def choose():
+                dialog = self.qt.activeModalWidget()
+                dialog.button(getattr(QMessageBox.StandardButton, button)).click()
+
+            QTimer.singleShot(0, choose)
+            self.assertIs(module.reuse_registered_inputs(), accepted)
+            if not accepted:
+                self.assertIs(module.result, previous_result)
+                self.assertIs(module.slots['three'], self.three_record)
+
+        self.assertIsNone(module.result)
+        self.assertIs(module.slots['mid'], previous_mid)
+        self.assertFalse(module.btn_save_composite.isEnabled())
+        for slot in ('two', 'three', 'up'):
+            np.testing.assert_allclose(module.slots[slot]['x'], self.x - .25)
+            np.testing.assert_allclose(module.slots[slot]['y'], self.y + .15)
+        np.testing.assert_allclose(module.slots['up']['thickness_input']['applied_offset_mm'], [-.65, .45])
+        np.testing.assert_allclose(window.data_base2['x'], self.x + .4)
+        window.data_base2['z'][:] = 0
+        np.testing.assert_allclose(module.slots['up']['z'], self.t_up / 1000)
+
+        config = {'electrodes': {'up': {'mode': 'file'},
+                  'mid': {'mode': 'fixed', 'value_um': self.t_mid},
+                  'low': {'mode': 'fixed', 'value_um': self.t_low}},
+                  'calculation': {'tolerance_mm': .01}}
+        payload = module.compute_snapshot(module.slots, config)
+        baseline = self._compute()
+        self.assertEqual(payload['n_points'], len(self.x))
+        np.testing.assert_allclose(payload['image'], baseline['image'])
+        self.assertEqual(payload['input_traces']['up']['thickness_input']['registration_mode'], 'manual')
+        module._apply_vig_payload(payload)
+        self.assertTrue(any('thickness_input' in line for line in module._export_metadata()))
+
+    def test_calculation_confirmation_is_readable_in_both_themes(self):
+        def luminance(color):
+            channels = (color.redF(), color.greenF(), color.blueF())
+            linear = [channel / 12.92 if channel <= .04045
+                      else ((channel + .055) / 1.055) ** 2.4 for channel in channels]
+            return sum(weight * channel for weight, channel in zip((.2126, .7152, .0722), linear))
+
+        for theme in ('light', 'dark'):
+            self.window.set_theme_preference(theme, persist=False)
+            observed = []
+
+            def inspect_and_decline():
+                dialog = self.qt.activeModalWidget()
+                if isinstance(dialog, QMessageBox):
+                    body = next((label for label in dialog.findChildren(QLabel)
+                                if '开始计算？' in label.text()), None)
+                    if body is None:
+                        dialog.reject()
+                        return
+                    foreground = body.palette().color(QPalette.ColorRole.WindowText)
+                    background = dialog.palette().color(QPalette.ColorRole.Window)
+                    observed.extend((dialog.parentWidget(), body.font().pixelSize(),
+                                     sorted((luminance(foreground), luminance(background))),
+                                     dialog.textFormat()))
+                    dialog.button(QMessageBox.StandardButton.No).click()
+                elif dialog is not None:
+                    dialog.reject()
+
+            QTimer.singleShot(0, inspect_and_decline)
+            self.assertFalse(self.module.calculate_vig())
+            parent, size, (low, high), text_format = observed
+            self.assertIs(parent, self.module.btn_calculate)
+            self.assertGreaterEqual(size, 14)
+            self.assertGreaterEqual((high + .05) / (low + .05), 4.5)
+            self.assertEqual(text_format, Qt.TextFormat.PlainText)
+            self.assertFalse(self.module._task_running)
 
     def test_navigation_snapshot_defaults_and_result_cards(self):
         self.assertEqual(len(self.window.module_buttons), 4)
@@ -164,11 +254,15 @@ class VigExtensionModuleTests(unittest.TestCase):
         self.assertEqual(len([a for a in report.axes if (a.get_gid() or '').startswith('result-')]), 4)
         self.assertGreaterEqual(colorbar_axis.get_position().y0, 0.)
         self.assertLessEqual(colorbar_axis.get_position().y1, 1.)
+        entries = self.window._workspace_files
+        self.assertEqual(entries[-1].result['metadata']['result_type'], 'VIG 像面')
+        table = pd.read_csv(entries[-1].path)
+        np.testing.assert_allclose(table['Z'], table['image_um'] / 1000.)
         report_text = '\n'.join(
             [axis.get_title() for axis in report.axes]
             + [text.get_text() for axis in report.axes for text in axis.texts])
         for expected in (
-                'VIG 像面报告', 'V5.0.8', 'vig-image', '1.2.0',
+                'VIG 像面报告', f'主程序 {self.window.APP_VERSION}', 'vig-image', '1.4.0',
                 'two.csv', 'three.csv', 'XY 匹配容差', '匹配摘要',
                 '导出坐标原点 有效点左下角归零', '结果判定',
                 '参与计算 12 点', 'Rx', 'P97/2', '合格'):

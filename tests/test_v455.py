@@ -195,7 +195,7 @@ class V455MatrixAndTraceabilityTests(unittest.TestCase):
         pd.testing.assert_frame_equal(self.window.df_raw, loaded_df)
         self.assertEqual(self.window.import_info, loaded_info)
 
-    def test_drop_event_delegates_to_the_same_load_path(self):
+    def test_drop_event_appends_supported_files(self):
         class Url:
             def __init__(self, value): self.value = value
             def toLocalFile(self): return self.value
@@ -203,19 +203,33 @@ class V455MatrixAndTraceabilityTests(unittest.TestCase):
         class Mime:
             def __init__(self, value): self.value = value
             def hasUrls(self): return True
-            def urls(self): return [Url(self.value)]
+            def urls(self): return [Url(path) for path in self.value]
 
         class Event:
             def __init__(self, value): self.value = value; self.accepted = False
             def mimeData(self): return Mime(self.value)
             def acceptProposedAction(self): self.accepted = True
 
-        event = Event("C:/demo/matrix.csv")
-        with patch.object(self.window, "_is_supported_drop_file", return_value=True), \
-                patch.object(self.window, "load_path", return_value=True) as load_path:
+        files = ["C:/demo/matrix.csv", "C:/demo/other.csv"]
+        event = Event([files[0], "C:/demo/ignore.png", files[1]])
+        with patch.object(self.window, "_is_supported_drop_file", side_effect=lambda path: path in files), \
+                patch.object(self.window, "append_workspace_files") as append:
             self.window.dropEvent(event)
-        load_path.assert_called_once_with("C:/demo/matrix.csv")
+        append.assert_called_once_with(files)
         self.assertTrue(event.accepted)
+
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            group_file = Path(directory) / 'material.ZIP'
+            group_file.touch()
+            group_event = Event([str(group_file)])
+            with patch.object(self.window, 'import_file_workspace') as import_group:
+                self.window.dragEnterEvent(group_event)
+                self.assertTrue(group_event.accepted)
+                group_event.accepted = False
+                self.window.dropEvent(group_event)
+            import_group.assert_called_once_with(paths=[str(group_file)])
+            self.assertTrue(group_event.accepted)
 
     @staticmethod
     def _parallel_record(name, pipeline, filter_name, offset=0.0):

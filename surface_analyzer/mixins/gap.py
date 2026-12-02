@@ -12,12 +12,14 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
 from scipy.spatial import cKDTree
 
 from ..workers import TaskCancelled
 from ..dialog_paths import dialog_initial_path, remember_dialog_path
 from .analysis import AnalysisMixin
+from .composite import layer_import_summary
 from ..judgment import judgment_summary
 
 
@@ -50,8 +52,11 @@ class GapAnalysisMixin:
         dy = float(rec.get('offset_y', 0.0))
         mode = ('固定基准' if fixed else GapAnalysisMixin.GAP_REGISTRATION_MODE_LABELS.get(
             rec.get('registration_mode', 'none'), '未配准'))
-        return (f"来源: {rec['name']} ({int(rec['n']):,} 点) | {quality}\n"
-                f"XY 配准位移: ΔX {dx:+.4f} mm | ΔY {dy:+.4f} mm | {mode}")
+        return '\n'.join(filter(None, (
+            f"来源: {rec['name']} ({int(rec['n']):,} 点) | {quality}",
+            layer_import_summary(rec),
+            f"XY 配准位移: ΔX {dx:+.4f} mm | ΔY {dy:+.4f} mm | {mode}",
+        )))
 
     def _update_gap_slot_labels(self):
         if not hasattr(self, 'lbl_stack_status'):
@@ -62,6 +67,8 @@ class GapAnalysisMixin:
         for label, record, color in ((self.lbl_stack_status, self.data_stack, '#475569'),
                                      (self.lbl_base1_status, self.data_base1, '#2563eb'),
                                      (self.lbl_base2_status, self.data_base2, '#7c3aed')):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setToolTip(str(((record or {}).get('import_info') or {}).get('source_path') or ''))
             label.setStyleSheet(self.SLOT_EMPTY_STYLE if record is None
                                 else f"color: {color}; font-weight: 400;")
         if hasattr(self, '_sync_status_widgets'):
@@ -618,7 +625,7 @@ class GapAnalysisMixin:
         check_cancel()
         if len(gap_z) < 10:
             raise ValueError("容差范围内配对成功的有效点不足。请先粗对齐/自动匹配，或检查误差窗口。")
-        progress(92, "正在整理 Gap 结果")
+        progress(92, "正在整理配对点和膜厚差值")
         gap_name = f"GAP({stack['name']} - {base1['name']}"
         if base2 is not None:
             gap_name += f" - {base2['name']}"
@@ -639,6 +646,7 @@ class GapAnalysisMixin:
                 'base2_z': np.asarray(base2['z'])[idx2[valid]].copy(),
                 'base2_distance': dist2[valid].copy(),
             })
+        progress(93, "正在拟合膜厚结果并计算指标")
         plane_metrics = AnalysisMixin.compute_plane_metrics(sx[valid], sy[valid], gap_z)
         return {
             'x': sx[valid], 'y': sy[valid], 'z': gap_z, 'name': gap_name,
@@ -712,10 +720,10 @@ class GapAnalysisMixin:
         self._gap_plane_metrics(payload)
         self._refresh_gap_registration(preserve_view=True)
         self._sync_gap_action_state()
-        self.load_gap_secondary()
+        self.load_gap_secondary(new_result=True)
         self._show_status(f"膜厚计算完成，已载入主控编辑副本，共 {len(payload['z']):,} 点。", 8000)
 
-    def load_gap_secondary(self):
+    def load_gap_secondary(self, *, new_result=False):
         payload = self.gap_result
         if payload is None:
             return False
@@ -724,13 +732,37 @@ class GapAnalysisMixin:
         quality = {'estimated': estimated,
                    'sampled': payload.get('sampled', False),
                    'extrema_preserved': payload.get('extrema_preserved', True)}
+        from ..file_workspace import result_details
+
+        metadata = {'result_type': '膜厚', 'inputs': payload['layers'],
+                    'input_traces': payload.get('input_traces', {}),
+                    'metrics': self._gap_plane_metrics(payload),
+                    'tolerance': payload['tolerance'], 'reports': payload['reports'],
+                    'original_points': len(payload['z'])}
+        previous_path = None if new_result else getattr(self, '_workspace_gap_path', None)
+        existing = next((i for i, item in enumerate(self._workspace_files)
+                         if item.path == previous_path), None)
+        if existing is not None:
+            self.tabs.setCurrentIndex(0)
+            if existing == self._workspace_active:
+                return True
+            self._capture_workspace_file()
+            return self._open_workspace_item(list(self._workspace_files), existing)
+
+        frame = self._gap_result_frame()
+        entry = self.append_workspace_result(
+            payload['x'], payload['y'], payload['z'], name='膜厚结果', quality=quality,
+            metadata=metadata, columns=frame.drop(columns=['X_mm', 'Y_mm', 'Gap_mm']))
         self.load_memory_result(payload['x'], payload['y'], payload['z'],
             name=payload['name'] + '（膜厚编辑副本）', quality=quality,
-            metadata={'result_type':'膜厚', 'inputs':payload['layers'],
-                      'input_traces':payload.get('input_traces', {}),
-                      'tolerance':payload['tolerance'], 'reports':payload['reports'],
-                      'original_points':len(payload['z'])})
+                                metadata=result_details(quality, metadata)['metadata'])
         self.import_info['source_format'] = '膜厚扣减结果'
+        if entry is not None:
+            self._workspace_gap_path = entry.path
+            self._workspace_active = len(self._workspace_files) - 1
+            self.import_info['source_path'] = str(entry.path)
+            self._capture_workspace_file()
+            self._refresh_file_workspace()
         return True
 
     def _gap_result_frame(self):
