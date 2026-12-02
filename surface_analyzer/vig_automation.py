@@ -22,6 +22,12 @@ LABELS = {**KEYWORDS, 'gap2': '两层膜厚', 'gap3': '三层膜厚', 'vig': 'VI
 STAGES = {'gap2': ('two', 'mid', 'low'), 'gap3': ('three', 'two', 'up')}
 STATE = 'vig-automation.json'
 CACHE = ('snapshot.json', 'snapshot.npz')
+DEFAULT_GAP_TOLERANCE_UM = 0.4
+
+
+def gap_plan_changed(state, stage, recipe, tolerance_mm):
+    return (recipe != state['plans'].get(stage) or
+            (recipe is None and tolerance_mm != state.get('gap_tolerances_mm', {}).get(stage, .001)))
 
 
 def material_folder(root, code):
@@ -139,13 +145,14 @@ def execute_stage(job, files, output, progress):
                         raise ValueError('直接相减需要全量测点。')
                 finally:
                     w.close()
+            tolerance = job['gap_tolerance_mm']
             result = Workspace._compute_gap_payload(records['stack'],records['base1'],records['base2'],
-                                                    .001, progress, threading.Event())
+                                                    tolerance, progress, threading.Event())
             for role in ('base1','base2'):
                 indices = result['details'][role+'_index']
                 if not (len(set(indices)) == len(indices) == records[role]['n'] == records['stack']['n']):
-                    raise ValueError('直接相减要求所有 XY 测点一一对应（容差 0.001 mm）。请配置膜厚组合 Recipe。')
-            meta = {'mode':'直接相减', 'tolerance_mm':.001}
+                    raise ValueError(f'直接相减要求所有 XY 测点一一对应（容差 {tolerance * 1000:g} µm）。')
+            meta = {'mode':'直接相减', 'tolerance_mm':tolerance}
         if stage == 'gap3':
             for record in records.values():
                 record.pop('_gap_xy_tree',None)
@@ -160,7 +167,7 @@ def execute_stage(job, files, output, progress):
                                   encoding='utf-8')
 
 
-def checkpoint(folder, selections, plans, reader, config, stage, progress, cancel):
+def checkpoint(folder, selections, plans, reader, config, stage, progress, cancel, *, gap_tolerance_mm=DEFAULT_GAP_TOLERANCE_UM / 1000):
     """Caller holds the material lock. Preserve a prior released group before invalidation."""
     from .composite_runner import process_group
     from .workers import TaskCancelled
@@ -205,7 +212,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                                           original_path=str(path.resolve()))
             entries[role] = WorkspaceFile(dest,reader=reader,sha256=digest,group=folder.name,role=role)
         for k,plan in plans.items():
-            if k in state['done'] and plan != state['plans'].get(k):
+            if k in state['done'] and gap_plan_changed(state,k,plan,gap_tolerance_mm):
                 invalid.add(k)
         if 'gap3' in invalid or ('vig' in state['done'] and config is not None and state.get('vig_config') != config):
             invalid.add('vig')
@@ -238,7 +245,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                 raise ValueError('请先完成三层膜厚。')
             for n in CACHE:
                 shutil.copyfile(cache/n,run/n)
-        job = dict(stage=stage,recipe=plans.get(stage),
+        job = dict(stage=stage,recipe=plans.get(stage),gap_tolerance_mm=gap_tolerance_mm,
                    readers={k:entries[k].reader for k in deps},config=config)
         result = process_group(job,files,run,progress,cancel,worker='vig_automation')
         if stage=='gap3':
@@ -257,6 +264,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                                     partial=bool(quality.get('partial')),
                                     warning=quality.get('warning',''))
         if stage in STAGES:
+            state.setdefault('gap_tolerances_mm', {})[stage] = gap_tolerance_mm
             state['done'][stage]['mean_mm'] = result['details']['metadata']['metrics']['mean_z']
         state['plans'].update(plans)
         if stage=='vig':

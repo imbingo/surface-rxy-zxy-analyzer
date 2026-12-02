@@ -130,6 +130,8 @@ def test_dialog_stop_resume_conflict_and_complete(tmp_path,monkeypatch):
             assert d.grab().save(str(out/(name+'.png')))
     try:
         d.show()
+        assert d.gap_tolerance.value()==pytest.approx(.4)
+        d.gap_tolerance.setValue(.6)
         d.root.setText(str(root))
         d.code.setText('A017')
         d.start.click()
@@ -143,6 +145,7 @@ def test_dialog_stop_resume_conflict_and_complete(tmp_path,monkeypatch):
         d.close()
         d = VigAutomationDialog(w)
         d.show()
+        assert d.gap_tolerance.value()==pytest.approx(.6)
         sample(folder/'三层.csv',.67)
         (folder/'初测').mkdir()
         (folder/'次日'/'复测').mkdir(parents=True)
@@ -159,6 +162,7 @@ def test_dialog_stop_resume_conflict_and_complete(tmp_path,monkeypatch):
         assert not d.timer.isActive()
         state=read_state(group_path(folder))
         assert state['sources']['up']['relative']=='次日/复测/up.csv'
+        assert state['gap_tolerances_mm']==pytest.approx({'gap2':.0006,'gap3':.0006})
         assert state['done']['gap3']['mean_mm']==pytest.approx(.041)
     finally:
         d.close()

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QLockFile, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from PyQt6.QtWidgets import (QComboBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
     QHeaderView, QMessageBox)
 
@@ -14,7 +14,8 @@ from .file_workspace import fingerprint, read_group
 from .composite_recipe import supported_suffixes
 from .recipe_library import read_recipe
 from .vig_automation import (KEYWORDS, LABELS, STAGES, candidates, checkpoint, group_path,
-                             material_folder, read_state, thickness_recipe)
+                             material_folder, read_state, thickness_recipe, DEFAULT_GAP_TOLERANCE_UM,
+                             gap_plan_changed)
 
 
 class VigAutomationDialog(QDialog):
@@ -56,6 +57,14 @@ class VigAutomationDialog(QDialog):
                     combo.addItem(entry['name'],str(entry['path']))
             self.recipes[stage] = combo
             form.addRow(LABELS[stage]+'组合 Recipe',combo)
+        self.gap_tolerance = QDoubleSpinBox()
+        self.gap_tolerance.setDecimals(3)
+        self.gap_tolerance.setRange(.001, 10000)
+        self.gap_tolerance.setSingleStep(.1)
+        self.gap_tolerance.setSuffix(' µm')
+        self.gap_tolerance.setValue(self.settings.value(
+            'vig_auto/gap_tolerance_um', DEFAULT_GAP_TOLERANCE_UM, type=float))
+        form.addRow('膜厚 XY 匹配容差（直接相减）', self.gap_tolerance)
         row = QHBoxLayout()
         self.rules = QPushButton('配置关键词…')
         self.rules.clicked.connect(self.edit_keywords)
@@ -127,6 +136,8 @@ class VigAutomationDialog(QDialog):
             if not root or not Path(root).is_dir():
                 raise ValueError('请选择已有监控目录。')
             self.folder = material_folder(Path(root).resolve(),self.code.text().strip())
+            self.gap_tolerance_mm = self.gap_tolerance.value() / 1000
+            self.settings.setValue('vig_auto/gap_tolerance_um', self.gap_tolerance.value())
             self.plans = {}
             for stage,box in self.recipes.items():
                 value = box.currentData()
@@ -159,7 +170,7 @@ class VigAutomationDialog(QDialog):
             self.view.setEnabled(False)
             self.open_output.setEnabled(False)
             self.progress.clear()
-            for control in (self.root,self.code,self.browse,self.rules,*self.recipes.values()):
+            for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,*self.recipes.values()):
                 control.setEnabled(False)
             self.start.setText('结束本次扫描')
             self.timer.start()
@@ -176,7 +187,7 @@ class VigAutomationDialog(QDialog):
         if self.lock:
             self.lock.unlock()
             self.lock = None
-        for control in (self.root,self.code,self.browse,self.rules,*self.recipes.values()):
+        for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,*self.recipes.values()):
             control.setEnabled(True)
         self.start.setEnabled(True)
         self.start.setText('执行数据扫描')
@@ -271,7 +282,7 @@ class VigAutomationDialog(QDialog):
                 waiting[role] = LABELS[role]+'（'+status+'）'
         self.stamps = new_stamps
         dirty = {k for k,deps in STAGES.items() if changed.intersection(deps)
-                 or plans[k]!=state['plans'].get(k)}
+                 or gap_plan_changed(state,k,plans[k],self.gap_tolerance_mm)}
         if 'gap3' in dirty or (self.vig_config and self.vig_config!=state.get('vig_config')):
             dirty.add('vig')
         done = set(state['done'])-dirty
@@ -333,7 +344,7 @@ class VigAutomationDialog(QDialog):
         started = self.owner._run_background_task(
             'VIG自动化 · '+LABELS.get(stage,'更新输入'),
             lambda progress,event:checkpoint(self.folder,selected,plans,self.reader,self.vig_config,
-                                              stage,progress,event),
+                                              stage,progress,event,gap_tolerance_mm=self.gap_tolerance_mm),
             lambda _:finish('工作组已保存。'),lambda error:finish(error,True),
             on_cancel=lambda:finish('扫描已结束，已保存的工作组可继续使用。'))
         if not started:
