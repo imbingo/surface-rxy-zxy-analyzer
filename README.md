@@ -1,6 +1,19 @@
-# Surface Rxy ZXY Analyzer V5.0.9
+# Surface Rxy ZXY Analyzer
 
-**V5.0.8 已正式发布：[下载安装包](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/tag/v5.0.8) · [Windows 验证与校验值](docs/V5.0.8_RELEASE_VERIFICATION.md)。** 最新布局修订见 [报告全图与整体界面复核](docs/V5.0.8_LAYOUT_REVIEW.md)，包含默认隐藏主控 3σ、Recipe 显式恢复显示及搜索框配色检查。
+<!-- downloads:start -->
+## 最新版 Windows 安装包
+
+| 项目 | 版本 | 下载 | 用途 |
+|---|---|---|---|
+| 主程序 | 5.1.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.0-r4/SurfaceRxyZxyAnalyzer_Setup_V5.1.0.exe) | 首次安装 |
+| 通用三维拟合 | 1.4.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/generic-plane-fit-v1.4.0/SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.4.0.exe) | 球心、孔圆心和三维拟合 |
+| VIG 像面计算 | 1.4.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.0.19/SurfaceAnalyzer_VigImageExtension_Setup_V1.4.0.exe) | VIG 像面分析 |
+| Sensofar PLUX 读取 | 1.0.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v4.7.7/SurfaceAnalyzer_SensofarPLUX_Setup_V1.0.0.exe) | 导入 .plux 文件 |
+
+首次使用先安装主程序，再按需安装扩展。单独更新扩展时，退出主程序，运行对应的 Setup，然后重新打开软件。
+<!-- downloads:end -->
+
+**V5.0.8 历史发布：[下载安装包](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/tag/v5.0.8) · [Windows 验证与校验值](docs/V5.0.8_RELEASE_VERIFICATION.md)。** 最新布局修订见 [报告全图与整体界面复核](docs/V5.0.8_LAYOUT_REVIEW.md)，包含默认隐藏主控 3σ、Recipe 显式恢复显示及搜索框配色检查。
 
 面型及 Rxy 分析工具 **V5.0 — 统一分析工作台**。独立模块导航、单层/膜厚/平行度参数页、四视图共享色标及导入策略页签。V5.0.5 新增单层导出按有效点左下角归零选项；V5.0.4 新增组合 Recipe、按文件夹批量运行，并修复 VR 高度矩阵长前缀导入，详见 [发布说明](docs/RELEASE_NOTES_V5.0.5.md)。
 
@@ -11,7 +24,7 @@
 
 操作与截图见 [通用三维拟合](docs/GENERIC_PLANE_FIT.md)。
 
-## V5.0.8（已发布）
+## V5.0.8（历史变更）
 
 - 膜厚／平行度／VIG 从已完成示例直接批量运行；组合 Recipe 统一在管理器保存和复用。
 - 膜厚计算后自动载入单层主控独立编辑副本，使用原主控报告；平行度报告按确认布局重排。
@@ -30,9 +43,8 @@
 
 操作与注意事项见 [V5.0.7 使用说明与验收](docs/V5.0.7_GUIDE_AND_VALIDATION.md)。本分支构建只上传 Actions 附件，不发布 GitHub Release。
 
-## 当前版本入口
+## 源码运行入口
 
-- Windows 安装包由 GitHub Actions 验证并构建，在 GitHub Release 下载 `SurfaceRxyZxyAnalyzer_Setup_V5.0.8.exe`、可选 VIG 1.2.0 扩展及校验文件。
 - 源码用户双击 `start_surface_analyzer_v5_0_5.bat`，首次运行需要 Python 及依赖下载访问。
 - 推荐 Python 入口为 `python -m surface_analyzer`；旧版本命名的入口仍可启动当前模块。
 - 环境检查执行 `start_surface_analyzer_v5_0_5.bat --check`。

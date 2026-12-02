@@ -1,0 +1,43 @@
+name: Sync installer downloads
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/sync-downloads.yml'
+      - 'scripts/sync_downloads.py'
+  release:
+    types: [published]
+  schedule:
+    # Releases published by GITHUB_TOKEN do not trigger release workflows.
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: sync-installer-downloads
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Update the homepage and Latest Release notes
+        shell: bash
+        run: |
+          payload="$RUNNER_TEMP/downloads-release.json"
+          release_id=$(python3 scripts/sync_downloads.py "$GITHUB_REPOSITORY" "$payload")
+          if ! git diff --quiet -- README.md; then
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m 'Refresh latest installer downloads' -- README.md
+            git push origin HEAD:main
+          fi
+          if [[ -n "$release_id" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+              --input "$payload" --silent
+          fi
