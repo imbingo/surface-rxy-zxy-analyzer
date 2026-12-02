@@ -2,6 +2,7 @@
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -51,12 +52,20 @@ def candidates(folder, keywords):
     paths = {role: [] for role in keywords}
     if folder.is_dir():
         suffixes = supported_suffixes()
-        for path in sorted(folder.iterdir()):
-            if not path.is_file() or path.suffix.lower() not in suffixes:
-                continue
-            for role, keyword in keywords.items():
-                if keyword.casefold() in path.stem.casefold():
-                    paths[role].append(path)
+        def scan_error(error):
+            raise error
+
+        for root, dirs, files in os.walk(folder, onerror=scan_error):
+            directory = Path(root)
+            dirs[:] = sorted(d for d in dirs if directory/d != group_path(folder).parent
+                             and (directory/d).resolve() == (directory.resolve()/d))
+            for name in sorted(files):
+                path = directory/name
+                if path.suffix.lower() not in suffixes or path.is_symlink() or not path.is_file():
+                    continue
+                for role, keyword in keywords.items():
+                    if keyword.casefold() in path.stem.casefold():
+                        paths[role].append(path)
     return paths
 
 
@@ -189,9 +198,10 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
             if fingerprint(path) != tuple(expected) or sha256_file(path) != digest:
                 raise ValueError(f'{path.name} 写入尚未完成。')
             old = state['sources'].get(role,{})
-            if (digest,path.name) != (old.get('sha256'),old.get('name')):
+            relative = path.relative_to(folder).as_posix()
+            if (digest,relative) != (old.get('sha256'),old.get('relative',old.get('name'))):
                 invalid.update(k for k,deps in STAGES.items() if role in deps)
-            state['sources'][role] = dict(name=path.name,stamp=list(expected),sha256=digest,
+            state['sources'][role] = dict(name=path.name,relative=relative,stamp=list(expected),sha256=digest,
                                           original_path=str(path.resolve()))
             entries[role] = WorkspaceFile(dest,reader=reader,sha256=digest,group=folder.name,role=role)
         for k,plan in plans.items():
@@ -237,6 +247,8 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
         path = work/(LABELS[stage]+'.csv')
         (run/'points.csv').rename(path)
         result['details']['metadata']['source_names'] = {k:state['sources'][k]['name'] for k in deps}
+        result['details']['metadata']['source_paths'] = {
+            k:state['sources'][k].get('relative', state['sources'][k]['name']) for k in deps}
         result['details']['metadata']['source_sha256'] = {k:state['sources'][k]['sha256'] for k in deps}
         entries[stage] = WorkspaceFile(path,reader=result_reader(),result=result['details'],
                                        group=folder.name,role=stage)

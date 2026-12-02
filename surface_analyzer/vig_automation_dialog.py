@@ -78,7 +78,7 @@ class VigAutomationDialog(QDialog):
         layout.addWidget(self.vig_label)
         self.progress = QLabel()
         self.progress.setWordWrap(True)
-        self.notice = QLabel('选定一个物料编号，扫描其目录内的测量文件。')
+        self.notice = QLabel('扫描本物料目录及各级子目录，自动跳过「分析结果」。')
         self.notice.setWordWrap(True)
         layout.addWidget(self.progress)
         layout.addWidget(self.notice)
@@ -216,21 +216,23 @@ class VigAutomationDialog(QDialog):
         waiting = {}
         for row,role in enumerate(KEYWORDS):
             old = state['sources'].get(role)
+            archived = old.get('relative',old['name']) if old else None
             options = {}
             stable = True
             for path in found[role]:
                 stamp = fingerprint(path)
                 new_stamps[path] = stamp
                 stable &= self.stamps.get(path)==stamp and stamp[0]>0
-                if old and path.name==old['name'] and list(stamp)==old['stamp']:
+                relative = path.relative_to(self.folder).as_posix()
+                if old and relative==archived and list(stamp)==old['stamp']:
                     continue
-                options[path.name] = (path,stamp)
+                options[relative] = (path,stamp)
             if old:
-                options['已归档 · '+old['name']] = None
+                options['已归档 · '+archived] = None
             key = (role,tuple((name,str(value)) for name,value in options.items()))
             # Remember the operator's choice for exactly this set of file revisions.
             # Any new or modified candidate requires another explicit choice.
-            signature = [(p.name,new_stamps[p]) for p in found[role]]
+            signature = [(p.relative_to(self.folder).as_posix(),new_stamps[p]) for p in found[role]]
             choice_id = sha256(json.dumps([str(self.folder),role,signature]).encode()).hexdigest()
             chosen = next(iter(options),None)
             if len(options)>1:
@@ -238,8 +240,8 @@ class VigAutomationDialog(QDialog):
                 chosen = self.choices.get(key)
                 if chosen is None and confirmed:
                     info = json.loads(confirmed)
-                    if old and (old['name'],old['stamp'])==(info['name'],info['stamp']):
-                        chosen = '已归档 · '+old['name']
+                    if old and (archived,old['stamp'])==(info['name'],info['stamp']):
+                        chosen = '已归档 · '+archived
                     elif info['name'] in options and options[info['name']] is not None:
                         chosen = info['name']
             self.table.removeCellWidget(row,1)
@@ -259,7 +261,7 @@ class VigAutomationDialog(QDialog):
                     path = options[chosen][0]
                     changed.add(role)
                 else:
-                    path = self.folder/old['name']
+                    path = self.folder/archived
                 if path in used:
                     raise ValueError(f'{path.name} 同时匹配 {LABELS[used[path]]} 和 {LABELS[role]}，请修改关键词。')
                 used[path] = role
@@ -310,7 +312,8 @@ class VigAutomationDialog(QDialog):
         if ok:
             self.choices[key] = value
             selection = options[value]
-            confirmed = (dict(name=selection[0].name,stamp=list(selection[1])) if selection else old)
+            confirmed = (dict(name=value,stamp=list(selection[1])) if selection else
+                         dict(name=old.get('relative',old['name']),stamp=old['stamp']))
             self.settings.setValue('vig_auto/choices/'+choice_id,json.dumps(confirmed))
         self.timer.start()
         self.scan()
