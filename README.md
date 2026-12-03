@@ -5,8 +5,8 @@
 
 | 项目 | 版本 | 下载 | 用途 |
 |---|---|---|---|
-| 主程序 | 5.1.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.0-r4/SurfaceRxyZxyAnalyzer_Setup_V5.1.0.exe) | 首次安装 |
-| 通用三维拟合 | 1.4.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/generic-plane-fit-v1.4.0/SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.4.0.exe) | 球心、孔圆心和三维拟合 |
+| 主程序 | 5.1.4 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.4/SurfaceRxyZxyAnalyzer_Setup_V5.1.4.exe) | 首次安装 |
+| 通用三维拟合 | 1.6.3 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.3/SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.6.3.exe) | 球心、孔圆心和三维拟合 |
 | VIG 像面计算 | 1.4.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.0.19/SurfaceAnalyzer_VigImageExtension_Setup_V1.4.0.exe) | VIG 像面分析 |
 | Sensofar PLUX 读取 | 1.0.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v4.7.7/SurfaceAnalyzer_SensofarPLUX_Setup_V1.0.0.exe) | 导入 .plux 文件 |
 
