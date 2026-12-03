@@ -368,6 +368,7 @@ def test_sampled_matrix_uses_full_file_for_pv_counts_and_color_range(workspace,t
 def test_coordinate_points_build_all_axes_and_convert(workspace,tmp_path,primary,secondary):
     import json
     app,window,module=workspace
+    window.module_buttons[-1].click()
     for name,point in [('P1',[10.,20.,30.]),('P2',[20.,20.,30.]),('P3',[10.,40.,30.])]:
         module.add_coordinate_point(name,point)
     module.construct_kind.setCurrentText('三点平面')
@@ -395,6 +396,7 @@ def test_coordinate_points_build_all_axes_and_convert(workspace,tmp_path,primary
     with patch.object(type(module.host),'save_path',return_value=str(path)):
         module.export_report();wait(app,window)
     assert '手动输入' in path.read_text(encoding='utf-8')
+    module.workflow.setCurrentIndex(1)
     capture(app,window,'coordinate-points-'+primary+'.png')
     with pytest.raises(ValueError): module.add_coordinate_point('Local',[0,0,0])
     with pytest.raises(ValueError): module.add_coordinate_point('Invalid',[float('nan'),0,0])
@@ -422,6 +424,7 @@ def test_manual_point_dialog_and_excel_single_point(workspace,tmp_path):
     from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLineEdit, QDoubleSpinBox
     import pandas as pd
     app,window,module=workspace
+    window.module_buttons[-1].click()
     module.workflow.setCurrentIndex(0)
     def fill():
         dialog=app.activeModalWidget()

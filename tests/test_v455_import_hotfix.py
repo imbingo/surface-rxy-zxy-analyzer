@@ -9,6 +9,7 @@ import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from surface_analyzer.app import SurfaceAnalyzerPro
@@ -23,7 +24,7 @@ class V455UnifiedImportHotfixTests(unittest.TestCase):
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
-        self.window = SurfaceAnalyzerPro()
+        self.window = SurfaceAnalyzerPro(settings=QSettings(str(Path(self.directory.name)/'settings.ini'), QSettings.Format.IniFormat))
         self.window.import_encoding = "auto"
         self.window.import_delimiter = "auto"
         self.window.import_search_start_row = 0
@@ -184,7 +185,7 @@ class V455UnifiedImportHotfixTests(unittest.TestCase):
         outputs = []
         for mode, path in (("point_table", xyz_path), ("pixel_xy", pixel_path),
                            ("height_matrix", matrix_path)):
-            window = SurfaceAnalyzerPro()
+            window = SurfaceAnalyzerPro(settings=QSettings(str(Path(self.directory.name)/f'{mode}.ini'), QSettings.Format.IniFormat))
             self.addCleanup(window.close)
             window.input_layout_mode = mode
             window.height_matrix_pitch_x_um = 1000.0
