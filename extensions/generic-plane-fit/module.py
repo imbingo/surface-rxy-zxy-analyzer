@@ -1,5 +1,7 @@
 """Named feature workspace with datum alignment and point conversion."""
 from pathlib import Path
+from copy import deepcopy
+from collections import OrderedDict
 import csv
 import json
 import shutil
@@ -67,6 +69,8 @@ class GenericPlaneFitModule:
         self.records = {}
         self.converted = {}
         self.frame = None
+        self.frames = {}
+        self.frame_results = OrderedDict()
 
     @staticmethod
     def icon(color):
@@ -89,7 +93,7 @@ class GenericPlaneFitModule:
 
     def build_sidebar(self, parent):
         layout = QVBoxLayout(parent)
-        layout.addWidget(label('测量特征'))
+        layout.addWidget(label('特征与坐标系'))
         layout.addWidget(label('在主控导入并选区，每次添加保存一份独立测点。'))
         self.name = QLineEdit()
         self.name.setPlaceholderText('特征名称（可自动命名）')
@@ -117,13 +121,19 @@ class GenericPlaneFitModule:
         self.table.setColumnWidth(1, 78)
         self.table.setColumnWidth(2, 65)
         self.table.itemSelectionChanged.connect(self.render)
+        self.table.cellDoubleClicked.connect(self.activate_frame_row)
         layout.addWidget(self.table, 1)
-        self.remove = QPushButton('移除选中特征')
+        self.apply_saved = QPushButton('应用选中坐标系')
+        self.apply_saved.clicked.connect(self.apply_selected_frame)
+        layout.addWidget(self.apply_saved)
+        self.active_frame_label = label('当前：机器坐标（未建立工件坐标系）')
+        layout.addWidget(self.active_frame_label)
+        self.remove = QPushButton('移除选中条目')
         self.remove.clicked.connect(self.remove_selected)
         layout.addWidget(self.remove)
         self.note = label('')
         layout.addWidget(self.note)
-        self.host.register_task_controls((self.add, self.input_point, self.remove, self.name, self.kind, self.reject, self.table))
+        self.host.register_task_controls((self.add, self.input_point, self.apply_saved, self.remove, self.name, self.kind, self.reject, self.table))
         return parent
 
     def build_panel(self):
@@ -194,7 +204,8 @@ class GenericPlaneFitModule:
         form.addRow(row)
         self.frame_name = QLineEdit('工件坐标系')
         form.addRow('坐标系名称', self.frame_name)
-        self.apply = QPushButton('建立坐标系')
+        self.apply = QPushButton('保存并应用坐标系')
+        self.apply.setToolTip('坐标系保存到左侧列表；同名会更新，新建请填写不同名称。')
         self.apply.clicked.connect(self.build_frame)
         form.addRow(self.apply)
         self.frame_note = label('默认沿用机器 XYZ 方向和机器原点。')
@@ -294,16 +305,76 @@ class GenericPlaneFitModule:
                 names.append(item.text())
         return names
 
+    def selected_frames(self):
+        return [self.table.item(index.row(),0).text()
+                for index in self.table.selectionModel().selectedRows()
+                if self.table.item(index.row(),0) is not None
+                and self.table.item(index.row(),0).data(Qt.ItemDataRole.UserRole)=='frame'
+                and self.table.item(index.row(),0).text() in self.frames]
+
+    def activate_frame_row(self, row, column):
+        item = self.table.item(row,0)
+        if item is not None and item.data(Qt.ItemDataRole.UserRole)=='frame':
+            self.apply_selected_frame()
+
+    def trim_frame_results(self):
+        def size():
+            return sum(r['points'].nbytes for results in self.frame_results.values()
+                       for r in results.values())
+        active = self.frame['name'] if self.frame else None
+        while len(self.frame_results)>2 or size()>256*1024*1024:
+            key = next((key for key in self.frame_results if key!=active),None)
+            if key is None:
+                break
+            del self.frame_results[key]
+
+    def apply_selected_frame(self):
+        names = self.selected_frames()
+        if len(names)!=1:
+            self.message('请选择一个坐标系条目，再点击应用。')
+            return
+        name=names[0]
+        frame=deepcopy(self.frames[name])
+        controls=(*self.sources,*self.axes,self.origin,*self.origin_inputs,self.frame_name)
+        blockers=[QSignalBlocker(control) for control in controls]
+        try:
+            definition=frame['definition']
+            for combo,key in zip(self.sources,definition['source_keys']):
+                index=combo.findData(key)
+                if index<0:
+                    combo.addItem(str(key)+'（来源已移除）',key)
+                    index=combo.count()-1
+                combo.setCurrentIndex(index)
+            for combo,value in zip(self.axes,frame['axes']): combo.setCurrentText(value)
+            key=definition['origin_key']
+            index=self.origin.findData(key)
+            if index<0:
+                self.origin.addItem(str(key)+'（来源已移除）',key)
+                index=self.origin.count()-1
+            self.origin.setCurrentIndex(index)
+            for field,value in zip(self.origin_inputs,definition['custom_origin']): field.setValue(value)
+            self.frame_name.setText(name)
+        finally:
+            del blockers
+        self.frame=frame
+        self.converted=self.frame_results.setdefault(name,{})
+        self.frame_results.move_to_end(name)
+        self.trim_frame_results()
+        self.origin_row.setVisible(key=='custom')
+        self.frame_note.setText(name+'已应用；使用保存时的原点和轴方向快照。修改来源后需重新保存建系。')
+        self.refresh()
+        self.message('已应用坐标系 '+name+'；后续计算与转换使用此坐标系。')
+
     def angle(self, degrees):
         return '不可定义' if degrees is None else f'{degrees * UNITS[self.unit.currentText()]:.6g}'
 
     def unique_name(self, kind, text):
         if text.strip():
-            if text.strip() in self.records:
+            if text.strip() in self.records or text.strip() in self.frames:
                 raise ValueError('名称已使用，请输入另一个名称。')
             return text.strip()
         index = 1
-        while f'{kind} {index}' in self.records:
+        while f'{kind} {index}' in self.records or f'{kind} {index}' in self.frames:
             index += 1
         return f'{kind} {index}'
 
@@ -489,26 +560,33 @@ class GenericPlaneFitModule:
 
     def remove_selected(self):
         names = self.selected()
-        if not names:
+        frames = self.selected_frames()
+        if not names and not frames:
             return
         blockers = [QSignalBlocker(self.table), QSignalBlocker(self.table.selectionModel())]
         try:
             self.table.clearSelection()
             for name in names:
                 self.records.pop(name)
-            self.invalidate_frame(render_view=False)
+            for name in frames:
+                self.frames.pop(name)
+                self.frame_results.pop(name,None)
+            for results in self.frame_results.values():
+                for name in names: results.pop(name,None)
+            if names or (self.frame and self.frame['name'] in frames):
+                self.invalidate_frame(render_view=False)
             self.refresh()
         finally:
             del blockers
-        self.message('已移除所选特征。已有构造特征保留其构造时的几何结果。')
+        self.message('已移除选中条目。其余构造特征和坐标系保留建立时的几何快照。')
 
     def refresh(self, select=None):
-        selection = self.selected() if self.table.rowCount() else []
+        selection = (self.selected()+self.selected_frames()) if self.table.rowCount() else []
         if select:
             selection = [select]
         table_was_blocked = self.table.blockSignals(True)
         self.table.clearSelection()
-        self.table.setRowCount(len(self.records))
+        self.table.setRowCount(len(self.records)+len(self.frames))
         for row, (name, record) in enumerate(self.records.items()):
             count = len(record['snapshot']['xyz']) if record['snapshot'] else 0
             if record.get('full_quality'):
@@ -517,10 +595,25 @@ class GenericPlaneFitModule:
             for col, text in enumerate((name, record['geometry'].kind, f'{count:,}' if count else '—', status)):
                 item = QTableWidgetItem(text)
                 item.setToolTip(record['scope'])
+                if col==0: item.setData(Qt.ItemDataRole.UserRole,'feature')
                 self.table.setItem(row, col, item)
             if name in selection:
                 for col in range(4):
                     self.table.item(row, col).setSelected(True)
+        for row,(name,frame) in enumerate(self.frames.items(),start=len(self.records)):
+            active = self.frame is not None and self.frame['name']==name
+            status = '当前应用' if active else '已保存'
+            tooltip=(name+' · 坐标系快照\n原点 XYZ (mm)：'+str(frame['origin'])+
+                     '\n'+', '.join(a+' ← '+source for a,source in zip(frame['axes'],frame['sources']))+
+                     '\n双击或点击“应用选中坐标系”切换。')
+            for col,text in enumerate((name,'坐标系','—',status)):
+                item=QTableWidgetItem(text)
+                item.setToolTip(tooltip)
+                if col==0: item.setData(Qt.ItemDataRole.UserRole,'frame')
+                if active:
+                    font=item.font();font.setBold(True);item.setFont(font)
+                self.table.setItem(row,col,item)
+                if name in selection: item.setSelected(True)
         self.table.blockSignals(table_was_blocked)
         for combo in (*self.sources, self.origin):
             previous = combo.currentData()
@@ -536,6 +629,9 @@ class GenericPlaneFitModule:
                 if combo is self.origin or record['geometry'].direction is not None:
                     combo.addItem(name, name)
             index = combo.findData(previous)
+            if index<0 and previous is not None and self.frame is not None and not isinstance(previous,int):
+                combo.addItem(str(previous)+'（来源已移除）',previous)
+                index=combo.count()-1
             combo.setCurrentIndex(index if index >= 0 else (2 if combo is self.sources[0] else 0))
             combo.blockSignals(False)
         self.sync_operands()
@@ -544,7 +640,7 @@ class GenericPlaneFitModule:
 
     def invalidate_frame(self, *_signal_arguments, render_view=True):
         self.frame = None
-        self.converted.clear()
+        self.converted = {}
         self.origin_row.setVisible(self.origin.currentData() == 'custom')
         self.frame_note.setText('坐标系定义待建立。请选择主轴、定向和原点后点击建立。')
         if render_view:
@@ -552,6 +648,13 @@ class GenericPlaneFitModule:
 
     def build_frame(self):
         try:
+            if any(not isinstance(c.currentData(),int) and c.currentData() not in self.records for c in self.sources):
+                raise ValueError('建系来源已移除，请重新选择特征；已保存的坐标系仍可直接应用。')
+            if self.origin.currentData() not in ('machine','custom') and self.origin.currentData() not in self.records:
+                raise ValueError('原点来源已移除，请重新选择；已保存的坐标系仍可直接应用。')
+            name=self.frame_name.text().strip() or '工件坐标系'
+            if name in self.records:
+                raise ValueError('坐标系名称与已有特征重复，请使用另一个名称。')
             vectors = [np.eye(3)[c.currentData()] if isinstance(c.currentData(), int)
                        else self.records[c.currentData()]['geometry'].direction for c in self.sources]
             basis = alignment(*vectors, *(c.currentText() for c in self.axes))
@@ -561,15 +664,21 @@ class GenericPlaneFitModule:
                 origin = np.array([c.value() for c in self.origin_inputs])
             elif key != 'machine':
                 origin = self.records[key]['geometry'].point.copy()
-            self.frame = dict(name=self.frame_name.text().strip() or '工件坐标系',
+            self.frame = dict(name=name,
                               basis=basis, origin=origin, sources=[c.currentText() for c in self.sources],
-                              axes=[c.currentText() for c in self.axes], origin_source=self.origin.currentText())
-            self.converted.clear()
+                              axes=[c.currentText() for c in self.axes], origin_source=self.origin.currentText(),
+                              definition=dict(source_keys=[c.currentData() for c in self.sources],
+                                  origin_key=key, custom_origin=[c.value() for c in self.origin_inputs]))
+            self.frames[name]=deepcopy(self.frame)
+            self.converted={}
+            self.frame_results[name]=self.converted
+            self.frame_results.move_to_end(name)
+            self.trim_frame_results()
             self.frame_note.setText(self.frame['name']+'已建立。'+
                 '，'.join(a+' ← '+s for a, s in zip(self.frame['axes'], self.frame['sources']))+
                 '；原点取'+self.frame['origin_source']+'。请确认输入坐标可直接比较。')
-            self.message('坐标系已建立，可查看结果或转换选中特征。')
-            self.render()
+            self.message('坐标系已保存到左侧并应用，可查看结果或转换选中特征。')
+            self.refresh()
         except ValueError as exc:
             self.message(str(exc))
 
@@ -621,6 +730,7 @@ class GenericPlaneFitModule:
 
         def accept(results):
             self.converted.update(results)
+            self.trim_frame_results()
             self.message('已转换 '+ '、'.join(results))
             self.render()
         self.host.run_task('转换测量特征坐标系', work, accept,
@@ -725,6 +835,14 @@ class GenericPlaneFitModule:
         if not hasattr(self, 'ax'):
             return
         selected = self.selected()
+        self.apply_saved.setEnabled(len(self.selected_frames())==1)
+        self.active_frame_label.setText('当前：'+self.frame['name'] if self.frame else '当前：机器坐标（未应用工件坐标系）')
+        for row in range(len(self.records),self.table.rowCount()):
+            name=self.table.item(row,0).text()
+            active=self.frame is not None and self.frame['name']==name
+            self.table.item(row,3).setText('当前应用' if active else '已保存')
+            for col in range(4):
+                item=self.table.item(row,col);font=item.font();font.setBold(active);item.setFont(font)
         shown = selected or list(self.records)
         unit = self.unit.currentText()
         self.results.setHorizontalHeaderLabels(('特征', 'Rx ('+unit+')', 'Ry ('+unit+')',
@@ -994,17 +1112,18 @@ class GenericPlaneFitModule:
 
     def export_actions(self):
         enabled = any(n in self.converted for n in self.selected())
-        return [('导出特征与建系 JSON', self.export_result, bool(self.records)),
+        return [('导出特征与建系 JSON', self.export_result, bool(self.records or self.frames)),
                 ('导出转换测点 CSV',self.export_csv,enabled),
                 ('导出坐标转换报告',self.export_report,enabled)]
 
     def export_result(self):
         path = self.host.save_path('导出特征与建系', '测量特征.json', 'JSON (*.json)')
-        if not path or not self.records:
+        if not path or not (self.records or self.frames):
             return
+        frames=deepcopy(self.frames)
         records, frame, unit = dict(self.records), self.frame, self.unit.currentText()
         def work(progress, cancelled):
-            payload = dict(schema_version=1, angle_display_unit=unit, frame=frame, features={})
+            payload = dict(schema_version=2, angle_display_unit=unit, frame=frame, saved_frames=frames, features={})
             for i, (name, record) in enumerate(records.items()):
                 if cancelled.is_set():
                     raise TaskCancelled()
@@ -1026,7 +1145,7 @@ class GenericPlaneFitModule:
         self.host.run_task('导出特征与建系',work,lambda _:self.message('特征与建系已导出。'))
 
     def status_text(self):
-        return f'通用三维拟合 · {len(self.records)} 个特征 · {len(self.converted)} 个转换结果'
+        return f'通用三维拟合 · {len(self.records)} 个特征 · {len(self.frames)} 个坐标系 · {len(self.converted)} 个当前转换结果'
 
     def on_idle(self):
         self.render()

@@ -211,7 +211,7 @@ def test_remove_selected_refreshes_references_before_render(workspace, tmp_path,
     module.remove_selected()
     app.processEvents()
     assert set(module.records)=={'A','B','AB'}-removed
-    assert module.table.rowCount()==len(module.records)
+    assert module.table.rowCount()==len(module.records)+len(module.frames)
     assert module.frame is None and not module.converted
     assert not module.selected()
     assert module.workflow.currentIndex()==step
@@ -221,7 +221,7 @@ def test_remove_selected_refreshes_references_before_render(workspace, tmp_path,
         np.testing.assert_array_equal(module.records['AB']['geometry'].direction,line)
     # The real button path must safely handle an empty selection and remove the remainder.
     module.remove.click()
-    select(module,set(module.records))
+    module.table.selectAll()
     module.remove.click()
     app.processEvents()
     assert not module.records and module.table.rowCount()==0
@@ -504,3 +504,61 @@ def test_frame_origin_and_axes_visible_at_large_offsets_and_after_conversion(wor
         capture(app,window,'coordinate-frame-'+str(step)+'.png')
     module.axes[0].setCurrentText('-X')
     assert module.frame is None and module._frame_display is None
+
+
+def test_saved_frame_rows_apply_switch_conversion_and_export(workspace,tmp_path):
+    import json
+    app,window,module=workspace
+    window.module_buttons[-1].click()
+    module.add_coordinate_point('测点',[30.,2.,3.])
+    for name,x in [('坐标A',10.),('坐标B',20.)]:
+        module.origin.setCurrentText('指定 XYZ')
+        for field,value in zip(module.origin_inputs,[x,0.,0.]): field.setValue(value)
+        module.frame_name.setText(name);module.apply.click()
+    assert set(module.frames)=={'坐标A','坐标B'}
+    assert module.table.rowCount()==3
+    for combo in (*module.sources,module.origin,*module.operands):
+        assert not set(module.frames).intersection(combo.itemData(i) for i in range(combo.count()))
+    for name,expected in [('坐标A',20.),('坐标B',10.),('坐标A',20.)]:
+        select(module,{name,'测点'})
+        assert module.selected()==['测点'] and module.selected_frames()==[name]
+        module.apply_saved.click()
+        assert module.frame['name']==name and name in module.active_frame_label.text()
+        if '测点' not in module.converted:
+            module.convert_selected();wait(app,window)
+        np.testing.assert_allclose(module.converted['测点']['points'],[[expected,2,3]])
+        assert module.converted['测点']['frame']['name']==name
+    module.workflow.setCurrentIndex(1)
+    capture(app,window,'coordinate-frame-library.png')
+    path=tmp_path/'frames.json'
+    with patch.object(type(module.host),'save_path',return_value=str(path)):
+        module.export_result();wait(app,window)
+    payload=json.loads(path.read_text(encoding='utf-8'))
+    assert set(payload['saved_frames'])=={'坐标A','坐标B'}
+    assert payload['frame']['name']=='坐标A'
+    select(module,{'坐标B'});module.remove.click()
+    assert module.frame['name']=='坐标A' and set(module.frames)=={'坐标A'}
+    assert module.converted['测点']['frame']['name']=='坐标A'
+    select(module,{'坐标A'});module.remove.click()
+    assert module.frame is None and not module.converted and not module.frames
+    assert set(module.records)=={'测点'}
+
+
+def test_saved_frame_survives_removed_source_and_same_name_update(workspace,tmp_path):
+    app,window,module=workspace
+    module.add_coordinate_point('球心',[10.,20.,30.])
+    module.origin.setCurrentText('球心');module.frame_name.setText('球心建系');module.apply.click()
+    select(module,{'球心'});module.remove.click()
+    assert not module.records and set(module.frames)=={'球心建系'}
+    select(module,{'球心建系'});module.apply_saved.click()
+    np.testing.assert_allclose(module.frame['origin'],[10,20,30])
+    assert module.origin.currentData()=='球心'
+    module.apply.click()
+    assert '原点来源已移除' in module.note.text()
+    module.origin.setCurrentText('机器原点');module.apply.click()
+    assert len(module.frames)==1
+    np.testing.assert_allclose(module.frame['origin'],np.zeros(3))
+    assert module.export_actions()[0][2]
+    with pytest.raises(ValueError): module.add_coordinate_point('球心建系',[0,0,0])
+    module.table.selectAll();module.remove.click();module.remove.click()
+    assert module.table.rowCount()==0 and module._frame_display is None

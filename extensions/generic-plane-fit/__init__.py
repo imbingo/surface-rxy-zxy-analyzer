@@ -27,7 +27,7 @@ def self_check():
     points_ok = _check_coordinate_points()
     return {'ok': points_ok and quality_ok and removal_ok and fit.rx_deg is None and fit.ry_deg == -90.0 and sphere_ok and circle_ok,
             'normal': fit.normal.tolist(), 'sphere_center_ok': sphere_ok, 'circle_center_ok': circle_ok,
-            'feature_removal_ok': removal_ok, 'feature_coloring_ok': removal_ok,
+            'feature_removal_ok': removal_ok, 'feature_coloring_ok': removal_ok, 'frame_library_ok': removal_ok,
             'fit_quality_ok': quality_ok, 'coordinate_points_ok': points_ok}
 
 def _check_feature_removal():
@@ -66,6 +66,14 @@ def _check_feature_removal():
         module.sources[0].setCurrentText('A')
         module.origin.setCurrentText('A')
         module.build_frame()
+        first_frame=module.frame['name']
+        module.frame_name.setText('另一个坐标系')
+        module.build_frame()
+        module.table.selectRow(len(module.records))
+        module.apply_saved.click()
+        if module.frame['name']!=first_frame or len(module.frames)!=2:
+            raise ValueError('坐标系保存与切换失败。')
+        module.table.selectRow(0)
         for mode in (1, 2, 0, 2):
             module.color_mode.setCurrentIndex(mode)
             app.processEvents()
@@ -79,9 +87,10 @@ def _check_feature_removal():
             raise ValueError('删除建系引用特征后状态未正确刷新。')
         module.table.selectRow(0)
         module.remove.click()
+        module.table.selectAll()
         module.remove.click()
         app.processEvents()
-        return not module.records and module.table.rowCount() == 0 and module.colorbar is None
+        return not module.records and not module.frames and module.table.rowCount() == 0 and module.colorbar is None
     finally:
         module.figure.clear()
         panel.close()

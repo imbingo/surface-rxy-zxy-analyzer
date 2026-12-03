@@ -26,7 +26,7 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install -r requirements-dev.txt
-      - name: Verify visible alignment frames, sparse imports, point previews and quality
+      - name: Verify saved frame switching, visible axes, sparse imports and point previews
         timeout-minutes: 10
         run: python -m pytest -q --timeout=100 --timeout-method=thread tests/test_import_settings_layout.py tests/test_v455_import_hotfix.py tests/test_feature_quality.py tests/test_workspace_cache.py tests/test_file_workspace.py tests/test_export_origin.py tests/test_generic_plane_fit.py tests/test_generic_feature_workspace.py tests/test_module_host.py tests/test_module_extensions.py
       - name: Verify staged VIG automation including both regions
@@ -77,7 +77,7 @@ jobs:
           $exe = "$PWD/dist/SurfaceRxyZxyAnalyzer/SurfaceRxyZxyAnalyzer.exe"
           Invoke-Checked $exe @('--check-module-extension',"`"$extension`"",'--output-json',"`"$PWD/.qa/fitting-installed.json`"")
           $check = Get-Content .qa/fitting-installed.json -Raw | ConvertFrom-Json
-          if (!$check.self_check.coordinate_points_ok -or !$check.self_check.feature_removal_ok -or !$check.ok -or $check.version -ne '1.6.3' -or $check.app_version -ne 'V5.1.3') { throw 'Installed fitting extension check failed' }
+          if (!$check.self_check.frame_library_ok -or !$check.self_check.coordinate_points_ok -or !$check.self_check.feature_removal_ok -or !$check.ok -or $check.version -ne '1.6.3' -or $check.app_version -ne 'V5.1.3') { throw 'Installed fitting extension check failed' }
           $env:VIG_QA_FROZEN_WORKER = $exe
           python -m pytest -q --timeout=480 --timeout-method=thread tests/test_vig_automation.py::test_multiday_stage_checkpoints
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
