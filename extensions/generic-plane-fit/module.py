@@ -1,10 +1,11 @@
 """Qt workspace for the optional XYZ fitting module."""
 
-from dataclasses import fields
+from dataclasses import fields, replace
 from itertools import permutations
 import json
 from pathlib import Path
 import tempfile
+import shutil
 import weakref
 
 from matplotlib.figure import Figure
@@ -14,7 +15,7 @@ from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QGridLayout, QGroupBox, QHBoxLayout,
-    QLabel, QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
+    QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
 )
 
 from surface_analyzer.plotting import DEFAULT_3D_AZIMUTH, DEFAULT_3D_ELEVATION
@@ -32,6 +33,8 @@ except ImportError:  # pragma: no cover - standalone fallback
         def wheelEvent(self, event):
             event.ignore()
 
+from .alignment import Feature, alignment, measured, constructed
+from .matrix_leveling import run_leveling
 from .engine import (
     ANGLE_DEFINITION, NORMAL_DEFINITION, QUALITY_DEFINITION, angle_difference,
     center_direction_frame, fit_center, compare_in_base_frame, fit_plane, fit_plane_with_outlier_rejection, frame_rotation, normal_angles_in_frame, plane_angle_deg,
@@ -99,6 +102,23 @@ def _json_default(value):
     return str(value)
 
 
+def _matrix_spec(slot, cancelled):
+    from surface_analyzer.workers import sha256_file
+    info = slot['import_info']
+    path = Path(slot['source_path'])
+    if not info.get('height_matrix') or path.suffix.lower() not in ('.csv','.txt','.tsv','.dat','.asc','.xyz'):
+        raise ValueError('含抽样输入的全量转换当前需要文本高度矩阵。')
+    if slot['roi']['shapes'] or len(slot['manual_deletion']['deleted_point_indices']):
+        raise ValueError('全量矩阵转换需要未裁剪的槽位。')
+    if info.get('source_sha256') and sha256_file(path, cancel_event=cancelled) != info['source_sha256']:
+        raise ValueError(f'测面的源文件已改变，请重新导入。')
+    px, py = info['matrix_pitch_x_um'], info['matrix_pitch_y_um']
+    return dict(path=str(path), rows=info['matrix_rows'], cols=info['matrix_cols'],
+        start_row=info['matrix_data_start_row'], pitch_um=[px,py], z_unit=info['matrix_z_unit'],
+        origin_mm=[0., (info['matrix_rows']-1)*py/1000, 0.], roi_mm=None, y_sign=-1,
+        invalid_values=info.get('matrix_invalid_values') or [-1000., -999.999])
+
+
 class GenericPlaneFitModule:
     key = 'generic-plane-fit'
     label = '通用三维\n拟合'
@@ -107,10 +127,16 @@ class GenericPlaneFitModule:
 
     def __init__(self, host):
         self.host = host
+        self.features = {}
         self.slots = (None, None, None)
         self.point_orders = {}
         self.centers = {}
         self.result = None
+
+    def _selection_snapshot(self):
+        if 'height_matrix_selection_v1' in getattr(self.host, 'capabilities', ()):
+            return self.host.current_height_matrix_selection_snapshot()
+        return self.host.current_xyz_selection_snapshot()
 
     @staticmethod
     def icon(color):
@@ -205,7 +231,7 @@ class GenericPlaneFitModule:
         self.workflow = QTabBar()
         self.workflow.setAccessibleName('三坐标分析步骤')
         self.workflow.setExpanding(False)
-        for step in ('1  测量特征', '2  建立基准', '3  比较结果'):
+        for step in ('1  测量特征', '2  建立基准', '3  比较结果', '4  坐标转换'):
             self.workflow.addTab(step)
         layout.addWidget(self.workflow)
         summary = QWidget()
@@ -214,12 +240,13 @@ class GenericPlaneFitModule:
         metrics.setVerticalSpacing(6)
         metrics.setHorizontalSpacing(8)
         self.coordinate_frame = NoWheelComboBox()
-        self.coordinate_frame.addItem('原坐标系', 'source')
+        self.coordinate_frame.addItem('机器坐标系（原坐标系）', 'source')
         self.coordinate_frame.addItem('基准面 A 坐标系', 'base')
         self.coordinate_frame.addItem('三点建基准 · 测 B', 'points')
         self.coordinate_frame.addItem('两面定基准 · 测 C', 'two_planes')
         self.coordinate_frame.addItem('三个拟合球心建基准 · 测 B', 'sphere_centers')
         self.coordinate_frame.addItem('基准面 A ＋ 两孔圆心 · 测 B', 'hole_centers')
+        self.coordinate_frame.addItem('按特征建系', 'alignment')
         self.hole_axis = NoWheelComboBox()
         for axis in 'XY':
             self.hole_axis.addItem(f'孔起点 → 终点定 +{axis}′', axis)
@@ -227,7 +254,7 @@ class GenericPlaneFitModule:
         self.hole_axis_label.setBuddy(self.hole_axis)
         metrics.addWidget(self.hole_axis_label, 9, 0, 1, 2)
         metrics.addWidget(self.hole_axis, 10, 0, 1, 2)
-        frame_label = _label('比较坐标系', 'mutedNote')
+        frame_label = _label('坐标轴定义', 'mutedNote')
         frame_label.setBuddy(self.coordinate_frame)
         metrics.addWidget(frame_label, 0, 0, 1, 2)
         metrics.addWidget(self.coordinate_frame, 1, 0, 1, 2)
@@ -288,6 +315,11 @@ class GenericPlaneFitModule:
         layout.addWidget(self.result_strip)
         self.comparison_note = _label('写入测面后执行拟合。Δ 表示测量面 B 相对基准面 A。', 'mutedNote')
         layout.addWidget(self.comparison_note)
+        self.convert_button = QPushButton('转换测量面坐标系')
+        self.convert_button.setToolTip('按第二步选定的坐标系输出测量面 B 的测点。')
+        self.convert_button.clicked.connect(self.convert_slots)
+        self.convert_button.setEnabled(False)
+        layout.addWidget(self.convert_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         views = QHBoxLayout()
         self.view_choice = NoWheelComboBox()
@@ -362,6 +394,29 @@ class GenericPlaneFitModule:
         self.residual_button = QPushButton('查看法向残差')
         self.residual_button.clicked.connect(lambda: self.view_choice.setCurrentIndex(4))
         feature_layout.addWidget(self.residual_button)
+        feature_layout.addWidget(_label('建系特征', 'stepTitle'))
+        self.feature_name = QLineEdit()
+        self.feature_name.setPlaceholderText('特征名称（可自动命名）')
+        feature_layout.addWidget(self.feature_name)
+        self.feature_kind = NoWheelComboBox()
+        self.feature_kind.addItems(('平面', '直线', '圆', '球', '两点连线', '两面交线', '三点平面'))
+        feature_layout.addWidget(self.feature_kind)
+        self.operands = []
+        for label in ('第一特征', '第二特征', '第三特征'):
+            combo = NoWheelComboBox()
+            combo.setAccessibleName(label)
+            feature_layout.addWidget(combo)
+            self.operands.append(combo)
+        self.add_feature = QPushButton()
+        feature_layout.addWidget(self.add_feature)
+        self.feature_kind.currentIndexChanged.connect(self._feature_controls)
+        self.add_feature.clicked.connect(self._add_feature)
+        self._feature_controls()
+        self.feature_list = NoWheelComboBox()
+        feature_layout.addWidget(self.feature_list)
+        remove = QPushButton('移除所选特征')
+        feature_layout.addWidget(remove)
+        remove.clicked.connect(self._remove_feature)
         feature_layout.addWidget(_label('球心与孔圆心', 'stepTitle'))
         self.center_role = NoWheelComboBox()
         self.center_role.addItems(CENTER_ROLES)
@@ -399,6 +454,52 @@ class GenericPlaneFitModule:
         basis_layout = QVBoxLayout(basis_page)
         basis_layout.addWidget(_label('坐标系定义', 'stepTitle'))
         basis_layout.addWidget(summary)
+        self.align_box = QWidget()
+        align_layout = QVBoxLayout(self.align_box)
+        align_layout.setContentsMargins(0, 0, 0, 0)
+        self.direction_sources, self.axis_choices = [], []
+        for label, default in [('主轴方向', '+Z'), ('绕主轴定向', '+X')]:
+            align_layout.addWidget(_label(label))
+            row = QHBoxLayout()
+            source, axis = NoWheelComboBox(), NoWheelComboBox()
+            for i, name in enumerate('XYZ'):
+                source.addItem('机器 ' + name, i)
+            axis.addItems([sign + a for a in 'XYZ' for sign in '+-'])
+            axis.setCurrentText(default)
+            source.setCurrentIndex('XYZ'.index(default[-1]))
+            row.addWidget(source, 1)
+            row.addWidget(axis)
+            align_layout.addLayout(row)
+            self.direction_sources.append(source)
+            self.axis_choices.append(axis)
+            for combo in (source, axis):
+                combo.currentIndexChanged.connect(self._change_frame_options)
+        basis_layout.addWidget(self.align_box)
+        self.host.register_task_controls((self.feature_name, self.feature_kind, self.add_feature,
+            remove, *self.operands, *self.direction_sources, *self.axis_choices))
+        self.origin_choice = NoWheelComboBox()
+        for label, key in [('建系默认原点', 'default'), ('机器原点', 'machine'),
+                           ('A 拟合质心', 'centroid'), ('指定机器 XYZ (mm)', 'custom')]:
+            self.origin_choice.addItem(label, key)
+        for i, label in enumerate(CENTER_ROLES):
+            self.origin_choice.addItem(label, f'center_{i}')
+        basis_layout.addWidget(_label('坐标原点', 'mutedNote'))
+        basis_layout.addWidget(self.origin_choice)
+        self.origin_inputs = []
+        self.origin_row = QWidget()
+        origin_layout = QHBoxLayout(self.origin_row)
+        for axis_name in 'XYZ':
+            control = QDoubleSpinBox()
+            control.setRange(-1e9, 1e9)
+            control.setDecimals(8)
+            control.setPrefix(axis_name + ' ')
+            control.editingFinished.connect(self._change_frame_options)
+            origin_layout.addWidget(control)
+            self.origin_inputs.append(control)
+        basis_layout.addWidget(self.origin_row)
+        self.origin_row.hide()
+        self.origin_choice.currentIndexChanged.connect(self._change_frame_options)
+
         self.pick_points_button = QPushButton('在投影中指定三个点')
         self.pick_points_button.clicked.connect(self._start_point_pick)
         self._picked_points = []
@@ -407,7 +508,7 @@ class GenericPlaneFitModule:
         self.basis_preview = _label('', 'mutedNote')
         basis_layout.addWidget(self.basis_preview)
         basis_layout.addStretch()
-        self.inspector.addWidget(basis_page)
+        self.inspector.addWidget(_scroll(basis_page))
 
         result_page = QWidget()
         comparison_layout = QVBoxLayout(result_page)
@@ -416,6 +517,9 @@ class GenericPlaneFitModule:
         comparison_layout.addWidget(self.result_quality)
         comparison_layout.addStretch()
         self.inspector.addWidget(result_page)
+        self.conversion_definition = _label('')
+        self.conversion_definition.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.inspector.addWidget(self.conversion_definition)
 
         results = QWidget()
         results.setObjectName('metricSurface')
@@ -474,6 +578,92 @@ class GenericPlaneFitModule:
         self._select_step(0)
         return _scroll(content)
 
+    def _feature_controls(self):
+        index = self.feature_kind.currentIndex()
+        for i, combo in enumerate(self.operands):
+            previous = combo.currentData()
+            combo.clear()
+            for name, feature in self.features.items():
+                if index != 5 or feature.kind in ('平面', '三点平面'):
+                    combo.addItem(name, name)
+            if previous is not None and combo.findData(previous) >= 0:
+                combo.setCurrentIndex(combo.findData(previous))
+            combo.setVisible(index >= 4 and (i < 2 or index == 6))
+        self.add_feature.setText('构造特征' if index >= 4 else '拟合主控选区为特征')
+
+    def _add_feature(self):
+        kind = self.feature_kind.currentText()
+        n = 1
+        while f'{kind} {n}' in self.features:
+            n += 1
+        name = self.feature_name.text().strip() or f'{kind} {n}'
+        if name in self.features:
+            self._set_message('特征名称已使用。', error=True)
+            return
+
+        def accept(feature):
+            self.features[name] = feature
+            self.feature_list.addItem(name, name)
+            self.feature_list.setCurrentText(name)
+            self._feature_controls()
+            if feature.direction is not None:
+                for combo in self.direction_sources:
+                    combo.addItem(name, name)
+            self.origin_choice.addItem(name, 'feature:' + name)
+            self.feature_name.clear()
+            self._set_message('已添加特征 ' + name)
+            self.render()
+
+        try:
+            if self.feature_kind.currentIndex() >= 4:
+                count = 3 if kind == '三点平面' else 2
+                names = [c.currentData() for c in self.operands[:count]]
+                if None in names or len(set(names)) != count:
+                    raise ValueError('请依次选择不同的已拟合特征。')
+                accept(constructed(kind, [self.features[n] for n in names]))
+                return
+            snapshot = self._selection_snapshot()
+        except ValueError as exc:
+            self._set_message(str(exc), error=True)
+            return
+
+        def work(progress, cancelled):
+            progress(10, '拟合' + name)
+            if kind == '平面' and snapshot['import_info'].get('sampled'):
+                job = dict(coordinate_mode='feature_plane', axis=0, A=_matrix_spec(snapshot, cancelled))
+                with tempfile.TemporaryDirectory() as folder:
+                    fit = run_leveling(job, Path(folder), progress, cancelled)
+                xyz = snapshot['xyz']
+                preview = xyz[np.linspace(0, len(xyz)-1, min(len(xyz), 512), dtype=int)]
+                feature = Feature(kind, snapshot['frame_id'], np.array(fit['point']), np.array(fit['normal']), preview)
+            else:
+                feature = measured(kind, snapshot)
+            if cancelled.is_set():
+                raise TaskCancelled()
+            return feature
+
+        self.host.run_task('拟合建系特征', work, accept,
+                           on_error=lambda e: self._set_message(str(e), error=True))
+
+    def _remove_feature(self):
+        name = self.feature_list.currentData()
+        if name is None:
+            return
+        for combo in (self.feature_list, *self.operands, *self.direction_sources, self.origin_choice):
+            index = combo.findData('feature:' + name if combo is self.origin_choice else name)
+            if index >= 0:
+                combo.blockSignals(True)
+                combo.removeItem(index)
+                combo.blockSignals(False)
+        del self.features[name]
+        self._change_frame_options()
+
+    def convert_slots(self):
+        if self.slots[self._active_slot_count() - 1] is None:
+            self._set_message('请先写入测量面。', error=True)
+            return
+        self.compute(convert=True)
+
     def _active_slot_count(self):
         return 3 if self.coordinate_frame.currentData() == 'two_planes' else 2
 
@@ -510,6 +700,8 @@ class GenericPlaneFitModule:
             clear_one.setEnabled(slot is not None)
             clear_one.setToolTip(f'仅清空{self._slot_title(index)}')
         active_count = self._active_slot_count()
+        if hasattr(self, "convert_button"):
+            self.convert_button.setEnabled(self.slots[self._active_slot_count() - 1] is not None)
         self.fit_button.setEnabled(any(slot is not None for slot in self.slots[:active_count]))
         self.swap_ab_button.setEnabled(self.slots[0] is not None or self.slots[1] is not None)
         self.clear_button.setEnabled(any(slot is not None for slot in self.slots))
@@ -517,7 +709,7 @@ class GenericPlaneFitModule:
 
     def write_slot(self, index):
         try:
-            record = self.host.current_xyz_selection_snapshot()
+            record = self._selection_snapshot()
         except ValueError as exc:
             self._set_message(str(exc), error=True)
             return
@@ -580,7 +772,7 @@ class GenericPlaneFitModule:
     def _write_center(self):
         index = self.center_role.currentIndex()
         try:
-            snapshot = self.host.current_xyz_selection_snapshot()
+            snapshot = self._selection_snapshot()
         except ValueError as exc:
             self._set_message(str(exc), error=True)
             return
@@ -662,14 +854,52 @@ class GenericPlaneFitModule:
             self.render()
             self.host.refresh_module_chrome()
 
-    def compute(self):
+    def compute(self, checked=False, *, convert=False):
+        axis = self.reference_axis.currentData()
+        mode = self.coordinate_frame.currentData()
         snapshots = self.slots
         use_filter = self.reject_outliers.isChecked()
         active_count = self._active_slot_count()
+        target = active_count - 1
+        policy = self.frame_policy.currentData()
+        flips = dict(flip_first=self.flip_first.isChecked(), flip_second=self.flip_second.isChecked())
+        origin_rule, origin_point = self._origin_settings()
+        if convert and origin_rule.startswith('center_') and origin_point is None:
+            self._set_message('请先拟合所选中心。', error=True)
+            return
+        frame_name = self.coordinate_frame.currentText()
+        prepared = None
+        if convert and mode not in ('source', 'base', 'two_planes'):
+            prepared = self._comparison(self.result)
+            if prepared.get('error') or 'basis_rows_in_source' not in prepared:
+                self._set_message(prepared.get('error') or '请先完成第二步建基准及拟合。', error=True)
+                return
         slot_titles = tuple(self._slot_title(i) for i in range(len(SLOTS)))
 
         def work(progress, cancelled):
             fits, errors, filters = [], [], []
+            full = None
+            files = None
+            sampled = any(slot and slot['import_info'].get('sampled') for slot in (snapshots[1:2] if mode == 'alignment' else snapshots[:active_count]))
+            if sampled:
+                if mode not in ("source", "base", "alignment"):
+                    raise ValueError("此基准模式需要全量槽位。")
+                if not convert or use_filter:
+                    raise ValueError('抽样矩阵请关闭扩展异常点剔除，并使用「转换测量面坐标系」。')
+                job = dict(axis=0 if axis is None else axis, coordinate_mode=mode, origin_rule=origin_rule, origin_point=origin_point)
+                inputs = list(zip('AB', snapshots))
+                if mode == 'alignment':
+                    inputs = inputs[1:]
+                    job.update(basis=prepared['basis_rows_in_source'].tolist(),
+                               origin_point=prepared['origin_mm_in_source'].tolist(),
+                               alignment_features=dict(zip(prepared['assigned_axes'], prepared['axis_features'])))
+                for label, slot in inputs:
+                    if slot is None:
+                        raise ValueError(f'请写入测面 {label}。')
+                    job[label] = _matrix_spec(slot, cancelled)
+                files = tempfile.TemporaryDirectory(prefix='surface-leveling-')
+                full = run_leveling(job, Path(files.name), progress, cancelled)
+
 
             def check_cancel():
                 if cancelled.is_set():
@@ -695,13 +925,60 @@ class GenericPlaneFitModule:
                 raise TaskCancelled()
             common_frame = all(slot is not None for slot in snapshots[:2]) and (
                 snapshots[0]['frame_id'] == snapshots[1]['frame_id'])
+            converted = None
+            if convert and fits[target] and (prepared or all(fits[:2])):
+                common_frame = True
+                if mode == 'two_planes':
+                    frame = two_plane_frame(fits[0].normal, fits[1].normal, policy, **flips)
+                    frame['origin_mm_in_source'] = (fits[0].centroid_mm + fits[1].centroid_mm) / 2
+                    frame.update(normal_angles_in_frame(fits[target].normal, frame['basis_rows_in_source']))
+                elif prepared:
+                    frame = dict(prepared)
+                    frame.update(normal_angles_in_frame(fits[target].normal, frame['basis_rows_in_source']))
+                elif mode == 'source':
+                    frame = dict(basis_rows_in_source=np.eye(3), origin_mm_in_source=np.zeros(3),
+                                 measure_rx_ry_deg=(fits[1].rx_deg, fits[1].ry_deg))
+                else:
+                    frame = compare_in_base_frame(fits[0], fits[1], axis)
+                frame['coordinate_mode'] = mode
+                frame['origin_rule'] = origin_rule
+                if origin_rule == 'centroid':
+                    if fits[0] is None:
+                        raise ValueError('请先写入并拟合 A 面，或选择其他原点。')
+                    frame['origin_mm_in_source'] = fits[0].centroid_mm
+                elif origin_point is not None:
+                    frame['origin_mm_in_source'] = np.asarray(origin_point)
+                if full:
+                    frame.update(basis_rows_in_source=np.asarray(full['frame']['axes_in_machine']),
+                                 origin_mm_in_source=np.asarray(full['frame']['origin_mm']),
+                                 delta_rx_ry_deg=(full['rx_deg'], full['ry_deg']),
+                                 measure_rx_ry_deg=(full['rx_deg'], full['ry_deg']))
+                basis = frame['basis_rows_in_source']
+                origin = frame['origin_mm_in_source']
+                coords = [(slot['xyz'] - origin) @ basis.T if slot is not None else None for slot in snapshots[:active_count]]
+                transformed_fits = []
+                for fit, xyz in zip(fits, coords):
+                    if fit is None:
+                        transformed_fits.append(None)
+                        continue
+                    transformed_fits.append(replace(fit, normal=basis @ fit.normal,
+                        centroid_mm=basis @ (fit.centroid_mm - origin),
+                        tangent_basis=fit.tangent_basis @ basis.T,
+                        xyz_bounds_mm=np.array([xyz.min(axis=0), xyz.max(axis=0)])))
+                valid = filters[target]['retained_positions'] if filters[target] else slice(None)
+                points = coords[target][valid]
+                converted = dict(target=target, label='ABC'[target], frame_name=frame_name, coords=coords, fits=transformed_fits, frame=frame,
+                                 maximum=points[points[:, 2].argmax()], minimum=points[points[:, 2].argmin()])
+                if full:
+                    converted.update(maximum=np.array(full['maximum']['xyz_mm']), minimum=np.array(full['minimum']['xyz_mm']),
+                                     full=full, files=files)
             deltas = (None, None)
             if common_frame and all(fits[:2]):
                 a, b = fits[:2]
                 deltas = (angle_difference(b.rx_deg, a.rx_deg),
                           angle_difference(b.ry_deg, a.ry_deg))
             return dict(snapshots=snapshots, fits=tuple(fits), errors=tuple(errors),
-                        deltas=deltas, common_frame=common_frame, filters=tuple(filters))
+                        converted=converted, deltas=deltas, common_frame=common_frame, filters=tuple(filters))
 
         def accept(result):
             if self.slots is snapshots:
@@ -772,6 +1049,16 @@ class GenericPlaneFitModule:
 
     def _select_step(self, step):
         self.inspector.setCurrentIndex(step)
+        self.convert_button.setVisible(step == 3)
+        if step == 3:
+            mode = self.coordinate_frame.currentData()
+            definition = {'source': '轴方向沿用机器轴。',
+                          'base': 'Z′ 沿 A 法向，X′ 取参考轴在 A 面内的投影。高度取 Z′。'}
+            self.conversion_definition.setText(self.coordinate_frame.currentText() + '\n\n' +
+                '原点：' + self.origin_choice.currentText() + '。' + definition.get(mode, '沿用第二步定义的坐标轴。') + (' 测量面 C。' if mode == 'two_planes' else ' 测量面 B。'))
+            self.convert_button.setText('转换测量面坐标系 · ' + self.coordinate_frame.currentText())
+        if self.result:
+            self.render()
         self.result_strip.setVisible(step == 2)
         if step != 1:
             self._picking_points = False
@@ -930,6 +1217,7 @@ class GenericPlaneFitModule:
         self._change_frame(preserve_projection_limits=True)
 
     def _change_frame_options(self):
+        self.origin_row.setVisible(self.origin_choice.currentData() == "custom")
         self._change_frame(preserve_projection_limits=True)
 
     def _select_frame(self):
@@ -938,6 +1226,9 @@ class GenericPlaneFitModule:
 
     def _change_frame(self, *, preserve_projection_limits=False):
         mode = self.coordinate_frame.currentData()
+        if self.result:
+            self.result['converted'] = None
+        self.align_box.setVisible(mode == 'alignment')
         use_third = mode == 'two_planes'
         self.slot_groups[0].setVisible(mode != 'sphere_centers')
         self.table_headers[0].setVisible(mode != 'sphere_centers')
@@ -957,7 +1248,32 @@ class GenericPlaneFitModule:
         self._refresh_slots()
         self.render(preserve_projection_limits=preserve_projection_limits)
 
+    def _origin_settings(self):
+        key = self.origin_choice.currentData()
+        if key.startswith('feature:'):
+            return key, self.features[key[8:]].point.tolist()
+        if key == 'machine':
+            return key, [0., 0., 0.]
+        if key == 'custom':
+            return key, [c.value() for c in self.origin_inputs]
+        if key.startswith('center_'):
+            center = self.centers.get(int(key.split('_')[1]))
+            return key, np.asarray(center['fit']['center_mm']).tolist() if center else None
+        return key, None
+
     def _comparison(self, result):
+        frame = self._axis_comparison(result)
+        key, point = self._origin_settings()
+        if key == 'centroid' and result and result['fits'][0]:
+            point = result['fits'][0].centroid_mm
+        if key != 'default' and point is None:
+            frame.update(error='请先拟合所选原点特征。', ready=False)
+        elif point is not None:
+            frame['origin_mm_in_source'] = np.asarray(point)
+        frame['origin_rule'] = key
+        return frame
+
+    def _axis_comparison(self, result):
         mode = self.coordinate_frame.currentData()
         axis = self.reference_axis.currentData()
         comparison = {
@@ -974,6 +1290,20 @@ class GenericPlaneFitModule:
             angle = plane_angle_deg(a.normal, b.normal)
             comparison['ab_plane_angle_deg'] = angle
             comparison['ab_perpendicularity_error_deg'] = 90 - angle
+        if mode == 'alignment':
+            sources = [c.currentData() for c in self.direction_sources]
+            axes = [c.currentText() for c in self.axis_choices]
+            try:
+                vectors = [self.features[n].direction if isinstance(n, str) else np.eye(3)[n] for n in sources]
+                comparison.update(basis_rows_in_source=alignment(*vectors, *axes),
+                                  origin_mm_in_source=np.zeros(3),
+                                  axis_features=[c.currentText() for c in self.direction_sources],
+                                  assigned_axes=axes)
+                if b:
+                    self._apply_frame_angles(comparison, b)
+            except ValueError as exc:
+                comparison['error'] = str(exc)
+            return comparison
         if mode in ('sphere_centers', 'hole_centers'):
             indices = range(3) if mode == 'sphere_centers' else range(3, 5)
             records = [self.centers.get(i) for i in indices]
@@ -1032,7 +1362,7 @@ class GenericPlaneFitModule:
                     flip_second=self.flip_second.isChecked()))
                 comparison['origin_mm_in_source'] = (a.centroid_mm + b.centroid_mm) / 2.0
                 slot = self.slots[2]
-                if slot is not None and slot['frame_id'] != self.slots[0]['frame_id']:
+                if slot is not None and slot['frame_id'] != self.slots[0]['frame_id'] and not result.get('converted'):
                     comparison['error'] = '三个槽必须来自同一次列映射。'
                 elif c:
                     self._apply_frame_angles(comparison, c)
@@ -1054,7 +1384,7 @@ class GenericPlaneFitModule:
                             comparison['frame_rotation_deg'] = angle
                             comparison['warnings'].extend(target['warnings'])
             elif mode == 'base':
-                comparison.update(compare_in_base_frame(a, b, axis), ready=True)
+                comparison.update(result['converted']['frame'] if result.get('converted') else compare_in_base_frame(a, b, axis), ready=True)
             else:
                 comparison.update(
                     delta_rx_ry_deg=result['deltas'],
@@ -1109,7 +1439,7 @@ class GenericPlaneFitModule:
             for widget in widgets:
                 widget.setVisible(visible)
         for label, axis in zip(self.delta_titles, 'xy'):
-            label.setText(f'{"R" if mode in ("points", "two_planes", "sphere_centers", "hole_centers") else "ΔR"}{axis} (°)')
+            label.setText(f'{"R" if mode in ("points", "two_planes", "sphere_centers", "hole_centers", "alignment") else "ΔR"}{axis} (°)')
         angle = comparison.get('ab_plane_angle_deg')
         if angle is None:
             feature = ''
@@ -1136,8 +1466,10 @@ class GenericPlaneFitModule:
         self.basis_note.setVisible(bool(axes_text))
         if comparison['error']:
             note = comparison['error']
-        elif mode != 'sphere_centers' and result and all(result['snapshots'][:2]) and not result['common_frame']:
+        elif mode not in ('alignment', 'sphere_centers') and result and all(result['snapshots'][:2]) and not result['common_frame']:
             note = 'A、B 来自不同的列映射。请从同一次映射重写。'
+        elif mode == 'alignment':
+            note = '各特征采用同一机器坐标系。主轴与面内方向建立右手坐标系，测量面 B 的 Rx、Ry 在该坐标系中计算。'
         elif mode == 'sphere_centers':
             note = '三个拟合球心建立右手基准，读取 B 相对基准面的 Rx、Ry。'
         elif mode == 'hole_centers':
@@ -1166,7 +1498,7 @@ class GenericPlaneFitModule:
         elif slot_errors:
             status = '；'.join(slot_errors)
             status_is_error = True
-        elif (mode != 'sphere_centers' and result and all(result['snapshots'][:2])
+        elif (mode not in ('alignment', 'sphere_centers') and result and all(result['snapshots'][:2])
               and not result['common_frame']):
             status = 'A、B 来自不同的列映射。'
             status_is_error = True
@@ -1235,12 +1567,14 @@ class GenericPlaneFitModule:
         candidates = point_slot is not None and len(point_slot['xyz']) == 3
         active_count = self._active_slot_count()
         active_fits = self.result['fits'][:active_count] if self.result else ()
-        if (self.result is None or not any(active_fits)) and not candidates and points is None:
+        show_features = self.features and (self.workflow.currentIndex() == 0 or
+                                           (mode == 'alignment' and self.workflow.currentIndex() == 1))
+        if not any(active_fits) and not candidates and points is None and not show_features:
             self._stroked_quivers = []
             self.scene_note.setText('拟合后的点集、平面及法向量将在此显示')
             self.scene.setCurrentWidget(self.scene_note)
             return
-        if (mode != 'sphere_centers' and self.result and all(self.result['fits'][:2])
+        if (mode not in ('alignment', 'sphere_centers') and self.result and all(self.result['fits'][:2])
                 and not self.result['common_frame'] and not candidates):
             self._stroked_quivers = []
             self.scene_note.setText('共同坐标图需要同一次映射的两份快照')
@@ -1253,6 +1587,7 @@ class GenericPlaneFitModule:
         for projection in self.projections:
             projection.clear()
         self.scene.setCurrentWidget(self.canvas)
+        converted = self.result.get('converted') if self.result and self.workflow.currentIndex() == 3 else None
         ax.set_proj_type('ortho')
         ax.set_xlabel('X (mm)')
         ax.set_ylabel('Y (mm)')
@@ -1267,6 +1602,19 @@ class GenericPlaneFitModule:
                 zip(SLOTS[:active_count], COLORS, self.slots, result_fits) if fit is not None
                 and (mode != 'sphere_centers' or (title == SLOTS[1] and not comparison['error']))
                 and (title != SLOTS[2] or comparison['error'] is None)]
+        if converted:
+            rows = [(title, color, {**slot, 'xyz': converted['coords'][SLOTS.index(title)]},
+                     converted['fits'][SLOTS.index(title)]) for title, color, slot, _ in rows]
+            candidates = False
+            points = None
+            ax.set(xlabel='X′ (mm)', ylabel='Y′ (mm)', zlabel='Z′ (mm)')
+            for key, marker in [('maximum', '^'), ('minimum', 'v')]:
+                ax.scatter(*converted[key], marker=marker, color='black', s=55)
+            self.comparison_note.setText(self.coordinate_frame.currentText() + f" · {converted['label']} 最高点 / 最低点 (mm)：" +
+                ' / '.join(np.array2string(converted[k], precision=7) for k in ('maximum', 'minimum')))
+            rx, ry = converted['frame']['measure_rx_ry_deg']
+            self.comparison_note.setText(self.comparison_note.text() + f'   {converted["label"]} Rx { _angle(rx)}°   Ry {_angle(ry)}°')
+            self.comparison_note.show()
         extents = []
         samples = []
         point_annotations = []
@@ -1313,6 +1661,19 @@ class GenericPlaneFitModule:
                 ax.quiver(*origin, *arrow, color=color)
                 ax.text(*(origin + arrow), name + '′', color=color)
                 extents.append(origin + arrow)
+        if show_features:
+            for index, (name, feature) in enumerate(self.features.items()):
+                color = COLORS[index % len(COLORS)]
+                cloud = feature.preview if feature.preview is not None else feature.point[None, :]
+                ax.scatter(*cloud.T, s=5, color=color, depthshade=False)
+                ax.text(*feature.point, name, color=color)
+                samples.append((cloud, color, name))
+                extents.extend((cloud.min(axis=0), cloud.max(axis=0)))
+                if feature.direction is not None:
+                    size = max(np.ptp(cloud, axis=0).max() * .3, .1)
+                    tip = size * feature.direction
+                    ax.quiver(*feature.point, *tip, color=color)
+                    extents.append(feature.point + tip)
         if not rows and not extents:
             self.scene_note.setText('拟合后的点集、平面及法向量将在此显示')
             self.scene.setCurrentWidget(self.scene_note)
@@ -1342,7 +1703,7 @@ class GenericPlaneFitModule:
             vectors.set_path_effects([withStroke(linewidth=3.5, foreground=stroke_color)])
             self._stroked_quivers.append((vectors, 3.5))
             extents.extend((*fit.xyz_bounds_mm, *patch, fit.centroid_mm + arrow))
-        if (mode in ('two_planes', 'base') and 'basis_rows_in_source' in comparison
+        if (not converted and mode in ('two_planes', 'base', 'alignment') and 'basis_rows_in_source' in comparison
                 and 'origin_mm_in_source' in comparison and extents):
             span_lo, span_hi = np.min(extents, axis=0), np.max(extents, axis=0)
             axis_len = max(float(np.max(span_hi - span_lo)) * .22, 1e-4)
@@ -1505,7 +1866,55 @@ class GenericPlaneFitModule:
         can_export = (
             self.result is not None or bool(self.centers) or
             ('basis_rows_in_source' in self._comparison(None) and self.slots[1] is None))
-        return [('导出拟合结果与点集快照 (JSON)', self.export_result, can_export)]
+        actions = [('导出拟合结果与点集快照 (JSON)', self.export_result, can_export)]
+        result = (self.result or {}).get('converted')
+        if result:
+            actions.append(('在主控查看转换点', self.preview_converted, True))
+            actions.append(('导出转换点 CSV', self.export_converted_csv, True))
+            actions.append(('导出调平报告 HTML', self.export_converted_report, True))
+        return actions
+
+    def preview_converted(self):
+        result = self.result['converted']
+        if result.get('full'):
+            xyz = np.load(Path(result['files'].name) / 'preview.npy')
+        else:
+            points = result['coords'][result['target']]
+            xyz = np.vstack((points[::max(1, (len(points)+4092)//4093)], result['maximum'], result['minimum']))
+        self.host.load_result_copy(*xyz.T, name=result['label'] + ' · ' + self.coordinate_frame.currentText() + '预览', quality={'estimated': True, 'sampled': True},
+            metadata={'result_type': '基准面 A 调平预览', **{k:{'xyz_mm':result[k].tolist()} for k in ('maximum','minimum')}})
+
+    def export_converted_report(self):
+        self._export_converted_file('调平报告.html')
+
+    def export_converted_csv(self):
+        self._export_converted_file('转换测点.csv')
+
+    def _export_converted_file(self, name):
+        result = self.result['converted']
+        dest = self.host.save_path('保存转换结果', name, '*.' + name.split('.')[-1])
+        if dest:
+            def save(progress, cancelled):
+                if result.get('full'):
+                    shutil.copyfile(Path(result['files'].name) / name, dest)
+                elif name.endswith('.html'):
+                    from html import escape
+                    frame = result['frame']
+                    lines = ['测量面 ' + result['label'] + ' · ' + result['frame_name'], '单位：坐标 mm，角度 °',
+                             '最高点 XYZ′：' + str(result['maximum']), '最低点 XYZ′：' + str(result['minimum']),
+                             '峰谷差 (mm)：' + str(result['maximum'][2] - result['minimum'][2]),
+                             'Rx, Ry (°)：' + str(frame['measure_rx_ry_deg']),
+                             '原点 (mm)：' + str(frame['origin_mm_in_source']),
+                             '基准轴：' + str(frame['basis_rows_in_source'])]
+                    if frame.get('axis_features'):
+                        lines.extend(axis + ' ← ' + source for axis, source in
+                                     zip(frame['assigned_axes'], frame['axis_features']))
+                    Path(dest).write_text('<meta charset="utf-8"><title>调平报告</title><pre>' +
+                                          escape('\n'.join(lines)) + '</pre>', encoding='utf-8')
+                else:
+                    np.savetxt(dest, result['coords'][result['target']], delimiter=',', header='X_prime_mm,Y_prime_mm,Z_prime_mm', comments='')
+            self.host.run_task('导出转换结果', save, lambda _: self.host.status('转换结果已导出。'))
+
 
     def export_result(self):
         result = self.result
@@ -1545,6 +1954,9 @@ class GenericPlaneFitModule:
                 }
             payload = {
                 'schema_version': 3,
+                'converted_measurement': ({'slot': result['converted']['label'], 'xyz_mm': result['converted']['coords'][result['converted']['target']],
+                    'maximum_mm': result['converted']['maximum'], 'minimum_mm': result['converted']['minimum'],
+                    'frame': result['converted']['frame']} if result.get('converted') else None),
                 'comparison': comparison,
                 'center_features': centers,
                 'slot_fit_frame': 'source',

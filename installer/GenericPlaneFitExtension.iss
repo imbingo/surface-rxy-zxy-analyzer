@@ -1,5 +1,5 @@
 #ifndef ExtensionVersion
-  #define ExtensionVersion "1.4.0"
+  #define ExtensionVersion "1.5.0"
 #endif
 
 [Setup]
@@ -22,6 +22,9 @@ Source: "..\extensions\generic-plane-fit\extension.json"; DestDir: "{app}"; Flag
 Source: "..\extensions\generic-plane-fit\__init__.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\extensions\generic-plane-fit\engine.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\extensions\generic-plane-fit\module.py"; DestDir: "{app}"; Flags: ignoreversion
+
+Source: "..\extensions\generic-plane-fit\alignment.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\extensions\generic-plane-fit\matrix_leveling.py"; DestDir: "{app}"; Flags: ignoreversion
 
 [Messages]
 WelcomeLabel2=Installs the optional generic 3D plane fitting module. Install Surface Analyzer V5.0.9 or later and restart it after installation.

@@ -803,3 +803,45 @@ def test_center_features_from_roi_build_both_frames(workspace, tmp_path):
     module.center_remove.click()
     assert not module._comparison(module.result)['ready']
     assert not notices
+
+
+def test_feature_trial_retains_three_planes_and_constructs_intersection(workspace, monkeypatch):
+    qt, window, module, _ = workspace
+    window.module_buttons[3].click()
+    points = np.array([[0., 0., 0.], [0., 2., 0.], [0., 0., 3.], [0., 2., 3.]])
+    for i, name in enumerate(('镜面 A', '镜面 B', '待测面 C')):
+        snapshot = dict(xyz=np.roll(points, i, axis=1), import_info={}, frame_id='machine')
+        monkeypatch.setattr(module, '_selection_snapshot', lambda snapshot=snapshot: snapshot)
+        module.feature_name.setText(name)
+        assert module.add_feature.text() == '拟合主控选区为特征'
+        module.add_feature.click()
+        _wait_for_work(qt, window)
+    assert list(module.features) == ['镜面 A', '镜面 B', '待测面 C']
+    module.feature_kind.setCurrentText('两面交线')
+    module.operands[0].setCurrentText('镜面 A')
+    module.operands[1].setCurrentText('镜面 B')
+    module.feature_name.setText('镜面交线')
+    module.add_feature.click()
+    assert list(module.features) == ['镜面 A', '镜面 B', '待测面 C', '镜面交线']
+    np.testing.assert_allclose(abs(module.features['镜面交线'].direction), [0, 0, 1])
+
+
+def test_matrix_leveling_runs_as_extension_and_exports_complete_xyz(tmp_path):
+    from threading import Event
+
+    run_leveling = importlib.import_module('extensions.generic-plane-fit.matrix_leveling').run_leveling
+    matrix = np.arange(300, dtype=float).reshape(12, 25) * 0.01
+    path = tmp_path / 'heights.csv'
+    np.savetxt(path, matrix, delimiter=',')
+    out = tmp_path / 'result'
+    out.mkdir()
+    spec = dict(path=str(path), rows=12, cols=25, start_row=1, pitch_um=[20., 30.],
+                z_unit='mm', origin_mm=[0., .33, 0.], roi_mm=None, y_sign=-1)
+    job = dict(coordinate_mode='alignment', axis=0, basis=np.eye(3).tolist(),
+               origin_point=[0., 0., 0.], B=spec)
+    result = run_leveling(job, out, lambda *_: None, Event())
+    csv = np.loadtxt(out / '转换测点.csv', delimiter=',', skiprows=1, encoding='utf-8-sig')
+    assert csv.shape == (matrix.size, 5)
+    np.testing.assert_allclose(csv[:, 2], matrix.ravel())
+    assert result['maximum']['xyz_mm'][2] == pytest.approx(matrix.max())
+    assert result['minimum']['xyz_mm'][2] == pytest.approx(matrix.min())

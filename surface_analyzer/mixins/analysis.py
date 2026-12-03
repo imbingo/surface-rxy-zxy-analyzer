@@ -12,16 +12,17 @@ from ..workers import TaskCancelled
 
 
 class AnalysisMixin:
-    def _current_xyz_selection_record(self):
+    def _current_xyz_selection_record(self, *, allow_height_matrix=False):
         if self._task_thread is not None or self._pending_sigma_reanalysis:
             raise ValueError('请等待主控后台处理结束后再写入。')
         info = self.import_info
         frame = self.df_raw
         if frame is None or not info.get('mapped_point_frame'):
             raise ValueError('请先在主控导入 XYZ 点表并应用列映射。')
-        if info.get('input_semantics') != 'xyz_physical' or info.get('mapped_xyz_derived'):
+        is_height_matrix = allow_height_matrix and bool(info.get('height_matrix'))
+        if (info.get('input_semantics') != 'xyz_physical' and not is_height_matrix) or info.get('mapped_xyz_derived'):
             raise ValueError('请使用各轴为实际长度的原始 XYZ 点表及原始坐标列。')
-        if info.get('sampled'):
+        if info.get('sampled') and not is_height_matrix:
             raise ValueError('当前导入已抽样，可能遗漏侧壁点。请使用完整 XYZ 点表。')
         if self.transform_pipeline:
             raise ValueError('请在主控撤销姿态变换后重新检查 ROI，使用共同的原始坐标系。')
@@ -39,6 +40,9 @@ class AnalysisMixin:
             raise ValueError('当前有效点少于 3 个，请调整 ROI 或恢复删点。')
         if not getattr(self, '_point_selection_ready', False):
             raise ValueError('当前点集选择尚未完成，请检查主控分析状态。')
+
+        if is_height_matrix and info.get('sampled') and (shapes or not self.manual_mask.all()):
+            raise ValueError('抽样矩阵的删点或选区不能直接用于全量转换，请恢复全范围后写入。')
 
         selected = frame.iloc[indices]
         xyz = selected[['X', 'Y', 'Z']].to_numpy(dtype=float, copy=True)

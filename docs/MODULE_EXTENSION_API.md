@@ -53,6 +53,10 @@ access private main-window attributes. API v1 provides:
   projection ROIs and manual deletions. A height-plane fit is optional.
   Unsupported processing, an in-flight task, or too few points raises
   `ValueError`. Check the capability even when `app_version` is V5.0.8.
+- `current_height_matrix_selection_snapshot()` — optional capability
+  `height_matrix_selection_v1`. Like the XYZ snapshot, also allows original
+  height-matrix coordinates; sampled matrices require all rows/columns in scope
+  and no ROI or point deletion. The snapshot alone is still not full resolution.
 - `current_layer_snapshot()` — active single-layer X/Y/Z values in mm, source
   name/path, point count, import metadata, sample status, and metric quality.
   It raises `ValueError` when analysis is unavailable.

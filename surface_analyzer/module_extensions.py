@@ -14,7 +14,7 @@ from .format_extensions import _version
 from .version import APP_VERSION
 
 API_VERSION = 1
-CAPABILITIES = frozenset({'xyz_selection_v1', 'thickness_input_snapshots_v1'})
+CAPABILITIES = frozenset({'xyz_selection_v1', 'thickness_input_snapshots_v1', 'height_matrix_selection_v1'})
 
 
 def validate_module_object(module, entry):
@@ -184,6 +184,10 @@ class ModuleHost:
     def current_xyz_selection_snapshot(self):
         """Detach the current XYZ selection in its mapped coordinate frame."""
         return self.__window._current_xyz_selection_record()
+
+    def current_height_matrix_selection_snapshot(self):
+        """Detach an XYZ selection, optionally allowing uncropped sampled height matrices."""
+        return self.__window._current_xyz_selection_record(allow_height_matrix=True)
 
     def current_layer_snapshot(self):
         record = self.__window._current_gap_record()
