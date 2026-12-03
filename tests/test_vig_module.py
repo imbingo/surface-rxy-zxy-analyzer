@@ -247,8 +247,8 @@ class VigExtensionModuleTests(unittest.TestCase):
         map_axis = next(axis for axis in report.axes
                         if axis.get_title() == 'VIG 像面 image 分布')
         report_xy = np.asarray(map_axis.collections[0].get_offsets())
-        self.assertAlmostEqual(report_xy[:, 0].min(), 0.0, delta=1e-12)
-        self.assertAlmostEqual(report_xy[:, 1].min(), 0.0, delta=1e-12)
+        self.assertAlmostEqual(report_xy[:, 0].min(), -(self.x.max()-self.x.min())/2, delta=1e-12)
+        self.assertAlmostEqual(report_xy[:, 1].min(), -(self.y.max()-self.y.min())/2, delta=1e-12)
         colorbar_axis = next(axis for axis in report.axes if hasattr(axis, '_colorbar'))
         self.assertEqual(colorbar_axis.get_ylabel(), 'image (µm)')
         self.assertEqual(len([a for a in report.axes if (a.get_gid() or '').startswith('result-')]), 4)
