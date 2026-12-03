@@ -5,11 +5,12 @@ import json
 from pathlib import Path
 from time import monotonic
 
-from PyQt6.QtCore import QLockFile, QTimer, QUrl
+from PyQt6.QtCore import QLockFile, QTimer, QUrl, Qt
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
-    QHeaderView, QMessageBox, QPlainTextEdit, QProgressBar, QTabWidget, QWidget)
+    QHeaderView, QMessageBox, QPlainTextEdit, QProgressBar, QTabWidget, QWidget,
+    QSplitter, QScrollArea, QSizePolicy, QAbstractItemView, QFrame)
 
 from .file_workspace import fingerprint, read_group
 from .composite_recipe import supported_suffixes, validate_single_snapshot
@@ -17,6 +18,30 @@ from .recipe_library import read_recipe
 from .vig_automation import (KEYWORDS, LABELS, STAGES, ANGLE_ROLES, candidates, checkpoint, group_path,
                              material_folder, read_state, thickness_recipe, DEFAULT_GAP_TOLERANCE_UM,
                              VIG_STAGES, ANGLE_STAGES, stage_dependencies, changed_stages, matches_role)
+
+
+
+class StatusText(QPlainTextEdit):
+    """Bound status content to its own viewport, without resizing the dialog."""
+    def __init__(self, text='', parent=None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setTabChangesFocus(True)
+        self.setMaximumBlockCount(128)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(0,0)
+        self.setText(text)
+
+    def setText(self, text):
+        if text==self.toPlainText():
+            return
+        scrollbar=self.verticalScrollBar()
+        position=scrollbar.value()
+        self.setPlainText(text)
+        scrollbar.setValue(position)
+
+    def text(self):
+        return self.toPlainText()
 
 
 class StageProgress(QDialog):
@@ -84,7 +109,10 @@ class VigAutomationDialog(QDialog):
         self.owner = owner
         self.settings = owner.settings
         self.setWindowTitle('VIG自动化')
-        self.resize(900, 780)
+        self.setMinimumSize(760,560)
+        available=self.screen().availableGeometry()
+        self.resize(min(1100,max(760,available.width()-60)),
+                    min(720,max(560,available.height()-70)))
         self.timer = QTimer(self)
         self.timer.setInterval(2000)
         self.timer.timeout.connect(self.scan)
@@ -105,13 +133,26 @@ class VigAutomationDialog(QDialog):
         form.addRow('监控目录',root_row)
         self.code = QLineEdit(self.settings.value('vig_auto/code',''))
         form.addRow('物料编码',self.code)
+        self.sections=QTabWidget()
+        layout.addWidget(self.sections,1)
+        run_page=QWidget()
+        run_layout=QVBoxLayout(run_page)
+        run_layout.setContentsMargins(0,8,0,0)
+        self.sections.addTab(run_page,'文件匹配与进度')
+        settings_scroll=QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        settings_page=QWidget()
+        settings_form=QFormLayout(settings_page)
+        settings_scroll.setWidget(settings_page)
+        self.sections.addTab(settings_scroll,'扫描设置')
         self.recipes = {}
         self.recipe_browse_buttons = []
         library = owner._recipe_library()
         recipes,_ = library.entries()
         self.angle_selectors = {}
         recipe_tabs = QTabWidget()
-        form.addRow(recipe_tabs)
+        settings_form.addRow(recipe_tabs)
         for title, selectors, roles, is_angle in (
                 ('两层 / 三层膜厚', self.recipes, STAGES, False),
                 ('四层膜厚 Rx/Ry', self.angle_selectors, ANGLE_ROLES, True)):
@@ -125,6 +166,8 @@ class VigAutomationDialog(QDialog):
                 for entry in recipes:
                     if entry['kind'] == kind:
                         combo.addItem(entry['name'], str(entry['path']))
+                combo.setMinimumContentsLength(16)
+                combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
                 selectors[role] = combo
                 browse_recipe = QPushButton('打开 Recipe…')
                 browse_recipe.clicked.connect(
@@ -137,7 +180,7 @@ class VigAutomationDialog(QDialog):
         self.zero_xy = QCheckBox('各层有效扫描点集 XY 中心归零')
         self.zero_xy.setChecked(self.settings.value('vig_auto/zero_xy', False, type=bool))
         self.zero_xy.setToolTip('列映射后按完整有效扫描点集的 XY 包围盒中心归零，再应用 Recipe ROI、删点和滤波。')
-        form.addRow(self.zero_xy)
+        settings_form.addRow(self.zero_xy)
         self.gap_tolerance = QDoubleSpinBox()
         self.gap_tolerance.setDecimals(3)
         self.gap_tolerance.setRange(.001, 10000)
@@ -145,32 +188,62 @@ class VigAutomationDialog(QDialog):
         self.gap_tolerance.setSuffix(' µm')
         self.gap_tolerance.setValue(self.settings.value(
             'vig_auto/gap_tolerance_um', DEFAULT_GAP_TOLERANCE_UM, type=float))
-        form.addRow('膜厚 XY 匹配容差（直接相减）', self.gap_tolerance)
-        row = QHBoxLayout()
+        settings_form.addRow('膜厚 XY 匹配容差（直接相减）', self.gap_tolerance)
         self.rules = QPushButton('配置关键词…')
         self.rules.clicked.connect(self.edit_keywords)
         self.start = QPushButton('执行数据扫描')
         self.start.clicked.connect(self.toggle)
-        row.addWidget(self.rules)
-        row.addStretch()
-        row.addWidget(self.start)
-        layout.addLayout(row)
+        settings_form.addRow('文件角色识别',self.rules)
+        self.splitter=QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        run_layout.addWidget(self.splitter,1)
+        files=QWidget()
+        files.setMinimumWidth(350)
+        files_layout=QVBoxLayout(files)
+        files_layout.setContentsMargins(0,0,8,0)
+        files_layout.addWidget(QLabel('文件匹配 · 束区内 / 束区外'))
+        self.splitter.addWidget(files)
+        stages=QWidget()
+        stages.setMinimumWidth(220)
+        stages_layout=QVBoxLayout(stages)
+        stages_layout.setContentsMargins(8,0,0,0)
+        stages_layout.addWidget(QLabel('阶段进度'))
+        self.splitter.addWidget(stages)
+        self.splitter.setStretchFactor(0,3)
+        self.splitter.setStretchFactor(1,2)
+        self.splitter.setSizes([660,360])
         self.table = QTableWidget(len(KEYWORDS),3)
+        self.table.setAccessibleName('VIG文件匹配列表')
         self.table.setHorizontalHeaderLabels(['文件角色','匹配文件','状态'])
+        self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setMinimumHeight(230)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.verticalHeader().setDefaultSectionSize(29)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
         for i,k in enumerate(KEYWORDS):
             self.table.setItem(i,0,QTableWidgetItem(LABELS[k]))
-        layout.addWidget(self.table)
+            self.table.setItem(i,1,QTableWidgetItem('尚未扫描'))
+            self.table.setItem(i,2,QTableWidgetItem('等待扫描'))
+        files_layout.addWidget(self.table,1)
         self.vig_label = QLabel()
         self.vig_label.setWordWrap(True)
-        layout.addWidget(self.vig_label)
-        self.progress = QLabel()
-        self.progress.setWordWrap(True)
-        self.notice = QLabel('扫描本物料目录及各级子目录，自动跳过「分析结果」。')
-        self.notice.setWordWrap(True)
-        layout.addWidget(self.progress)
+        self.vig_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        self.vig_label.setMaximumHeight(72)
+        stages_layout.addWidget(self.vig_label)
+        self.progress = StatusText('开始扫描后，显示各阶段的缺失文件、计算状态和结果。\n\n同一区域所需文件齐全即可先计算，不必等待全部文件。')
+        self.progress.setAccessibleName('VIG阶段进度')
+        stages_layout.addWidget(self.progress,1)
+        self.notice = StatusText('扫描本物料目录及各级子目录，自动跳过「分析结果」。')
+        self.notice.setAccessibleName('VIG扫描状态')
+        self.notice.setFixedHeight(54)
+        self.notice.setFrameShape(QFrame.Shape.NoFrame)
         layout.addWidget(self.notice)
         actions = QHBoxLayout()
         self.view = QPushButton('查看两层膜厚')
@@ -181,6 +254,9 @@ class VigAutomationDialog(QDialog):
         self.open_output.setEnabled(False)
         actions.addWidget(self.view)
         actions.addWidget(self.open_output)
+        actions.addStretch()
+        self.start.setObjectName('accentBtn')
+        actions.addWidget(self.start)
         layout.addLayout(actions)
 
     def open_recipe_file(self, selector, angle=False):
@@ -274,9 +350,13 @@ class VigAutomationDialog(QDialog):
             self.view.setEnabled(False)
             self.open_output.setEnabled(False)
             self.progress.clear()
-            for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,self.zero_xy,*self.recipes.values(),*self.angle_selectors.values(),*self.recipe_browse_buttons):
+            self.root.setToolTip(root)
+            self.root.setReadOnly(True)
+            self.code.setReadOnly(True)
+            for control in (self.browse,self.rules,self.gap_tolerance,self.zero_xy,*self.recipes.values(),*self.angle_selectors.values(),*self.recipe_browse_buttons):
                 control.setEnabled(False)
             self.start.setText('结束本次扫描')
+            self.sections.setCurrentIndex(0)
             self.timer.start()
             self.scan()
         except (ValueError,OSError) as exc:
@@ -293,6 +373,8 @@ class VigAutomationDialog(QDialog):
             self.lock = None
         for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,self.zero_xy,*self.recipes.values(),*self.angle_selectors.values(),*self.recipe_browse_buttons):
             control.setEnabled(True)
+        self.root.setReadOnly(False)
+        self.code.setReadOnly(False)
         self.start.setEnabled(True)
         self.start.setText('执行数据扫描')
 
@@ -369,6 +451,7 @@ class VigAutomationDialog(QDialog):
                 text,status = '、'.join(options),'等文件写入稳定'
             elif chosen is None and options:
                 button = QPushButton(f'{len(options)} 个候选 · 选择…')
+                button.setToolTip('\n'.join(options))
                 button.clicked.connect(lambda _,k=key,o=options,c=choice_id,a=old:self.choose(k,o,c,a))
                 self.table.setCellWidget(row,1,button)
                 text,status = '', '待确认'
@@ -385,8 +468,12 @@ class VigAutomationDialog(QDialog):
                 if path in used:
                     raise ValueError(f'{path.name} 同时匹配 {LABELS[used[path]]} 和 {LABELS[role]}，请修改关键词。')
                 used[path] = role
-            self.table.setItem(row,1,QTableWidgetItem(text))
-            self.table.setItem(row,2,QTableWidgetItem(status))
+            item=QTableWidgetItem(text)
+            item.setToolTip(text)
+            self.table.setItem(row,1,item)
+            item=QTableWidgetItem(status)
+            item.setToolTip(status)
+            self.table.setItem(row,2,item)
             if role not in selected:
                 waiting[role] = LABELS[role]+'（'+status+'）'
         self.stamps = new_stamps
