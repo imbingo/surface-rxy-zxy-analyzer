@@ -25,6 +25,7 @@ class V455UnifiedImportHotfixTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.window = SurfaceAnalyzerPro(settings=QSettings(str(Path(self.directory.name)/'settings.ini'), QSettings.Format.IniFormat))
+        self.window.pitch_source = "manual"
         self.window.import_encoding = "auto"
         self.window.import_delimiter = "auto"
         self.window.import_search_start_row = 0
@@ -188,11 +189,13 @@ class V455UnifiedImportHotfixTests(unittest.TestCase):
             window = SurfaceAnalyzerPro(settings=QSettings(str(Path(self.directory.name)/f'{mode}.ini'), QSettings.Format.IniFormat))
             self.addCleanup(window.close)
             window.input_layout_mode = mode
+            window.pitch_source = "manual"
             window.height_matrix_pitch_x_um = 1000.0
             window.height_matrix_pitch_y_um = 1000.0
             window.height_matrix_z_unit = "mm"
             window.import_z_unit = "auto"
-            with patch.object(QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok):
+            with patch.object(QMessageBox, "information", return_value=QMessageBox.StandardButton.Ok), \
+                    patch.object(QMessageBox, "critical", return_value=QMessageBox.StandardButton.Ok):
                 self.assertTrue(window.load_path(path))
             ordered = window.df_raw.sort_values(["Y", "X"])
             canonical = ordered[["X", "Y", "Z"]].to_numpy()

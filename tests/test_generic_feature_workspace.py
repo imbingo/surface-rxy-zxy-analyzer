@@ -458,6 +458,11 @@ def test_two_point_line_and_empty_roi_snapshot_guards(workspace,tmp_path):
     path=tmp_path/'single-no-header.txt'
     path.write_text('6 7 8\n',encoding='utf-8')
     window.module_buttons[0].click();assert window.load_path(path);wait(app,window)
+    assert window.import_info['mapping_required']
+    for combo,index in zip((window.cb_x_col,window.cb_y_col,window.cb_z_col),(0,1,2)):
+        combo.setCurrentIndex(index)
+    for combo in (window.cb_x_unit,window.cb_y_unit,window.cb_z_unit): combo.setCurrentText('mm')
+    window.apply_mapping();wait(app,window)
     window.module_buttons[-1].click()
     module.name.setText('无表头点');module.add.click();wait(app,window)
     np.testing.assert_allclose(module.records['无表头点']['geometry'].point,[6,7,8])

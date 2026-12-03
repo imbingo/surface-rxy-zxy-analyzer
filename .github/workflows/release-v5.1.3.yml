@@ -26,7 +26,7 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install -r requirements-dev.txt
-      - name: Verify workspace caching, export origin and module compatibility
+      - name: Verify sparse imports, fitting quality, cache and module compatibility
         timeout-minutes: 10
         run: python -m pytest -q --timeout=100 --timeout-method=thread tests/test_import_settings_layout.py tests/test_v455_import_hotfix.py tests/test_feature_quality.py tests/test_workspace_cache.py tests/test_file_workspace.py tests/test_export_origin.py tests/test_generic_plane_fit.py tests/test_generic_feature_workspace.py tests/test_module_host.py tests/test_module_extensions.py
       - name: Verify staged VIG automation including both regions
