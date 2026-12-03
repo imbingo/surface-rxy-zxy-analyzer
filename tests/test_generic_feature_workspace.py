@@ -417,6 +417,12 @@ def test_single_point_file_and_main_roi_point_feature(workspace,tmp_path):
     module.kind.setCurrentText('点（已有坐标）');module.name.setText('选中单点');module.add.click();wait(app,window)
     np.testing.assert_allclose(module.records['选中单点']['geometry'].point,[0,1,0])
     capture(app,window,'single-point.png')
+    module.apply.click();assert module.frame is not None
+    select(module,{'选中单点'});module.convert_selected();wait(app,window)
+    module.preview.click();wait(app,window)
+    assert len(window.df_raw)==1
+    np.testing.assert_allclose(window.df_raw[['X','Y','Z']].to_numpy(),[[0,1,0]])
+    assert window.last_metrics is None
 
 
 def test_manual_point_dialog_and_excel_single_point(workspace,tmp_path):

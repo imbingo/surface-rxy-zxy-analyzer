@@ -4686,7 +4686,7 @@ class DataIOMixin:
         if any(v.ndim != 1 for v in arrays) or len({len(v) for v in arrays}) != 1:
             raise ValueError('内存结果坐标长度不一致')
         valid = np.logical_and.reduce([np.isfinite(v) for v in arrays])
-        if valid.sum() < 3:
+        if valid.sum() < 1:
             raise ValueError('内存结果有效点不足')
         self._capture_workspace_file()
         self.df_raw = pd.DataFrame(dict(zip(('X','Y','Z'), (v[valid] for v in arrays))))

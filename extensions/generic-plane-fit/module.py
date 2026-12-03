@@ -884,7 +884,8 @@ class GenericPlaneFitModule:
         if name:
             result = self.converted[name]
             points = result['points']
-            points = np.vstack((points[::max(1,(len(points)+4091)//4092)],result['minimum'],result['maximum']))
+            if len(points) >= 3:
+                points = np.vstack((points[::max(1,(len(points)+4091)//4092)],result['minimum'],result['maximum']))
             self.host.load_result_copy(*points.T, name=name+' · '+result['frame']['name'],
                 quality={'estimated':True,'sampled':True},
                 metadata={'result_type':'特征坐标转换预览','statistics_scope':result['scope']})
