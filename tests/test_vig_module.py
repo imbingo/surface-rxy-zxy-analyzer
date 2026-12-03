@@ -264,7 +264,7 @@ class VigExtensionModuleTests(unittest.TestCase):
         for expected in (
                 'VIG 像面报告', f'主程序 {self.window.APP_VERSION}', 'vig-image', '1.4.0',
                 'two.csv', 'three.csv', 'XY 匹配容差', '匹配摘要',
-                '导出坐标原点 有效点左下角归零', '结果判定',
+                '导出坐标原点 有效扫描点集 XY 中心归零', '结果判定',
                 '参与计算 12 点', 'Rx', 'P97/2', '合格'):
             self.assertIn(expected, report_text)
         self.window.set_judgment_spec({})
@@ -275,14 +275,14 @@ class VigExtensionModuleTests(unittest.TestCase):
         ][-1].splitlines()
         self.assertIn('结果判定  尚未设置判定规格', header_lines)
         text = csv_path.read_text(encoding='utf-8-sig')
-        self.assertIn('# 导出坐标原点: 有效点左下角归零', text)
+        self.assertIn('# 导出坐标原点: 有效扫描点集 XY 中心归零', text)
         data = pd.read_csv(csv_path, comment='#', encoding='utf-8-sig')
         self.assertEqual(list(data.columns), [
             'X_mm', 'Y_mm', 'VIG_up_um', 'VIG_low_um',
             'thickness_up_um', 'thickness_mid_um', 'thickness_low_um',
             'f_img_um', 'img_principle_z_um', 'image_um', 'Resid_um'])
-        self.assertAlmostEqual(data['X_mm'].min(), 0.0, delta=1e-12)
-        self.assertAlmostEqual(data['Y_mm'].min(), 0.0, delta=1e-12)
+        self.assertAlmostEqual(data['X_mm'].min(), -(self.x.max()-self.x.min())/2, delta=1e-12)
+        self.assertAlmostEqual(data['Y_mm'].min(), -(self.y.max()-self.y.min())/2, delta=1e-12)
         self.assertEqual(VERDICT_TEXT['fail'], '不合格')
 
     def test_theme_switch_and_per_point_thickness(self):

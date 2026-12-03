@@ -300,7 +300,7 @@ def test_curing_reference_and_effective_origin():
     raw = {'x': np.array([5., 3.]), 'y': np.array([-1., 2.]), 'z': np.array([7., 8.])}
     shifted = dict(raw)
     zero_effective_xy(shifted)
-    np.testing.assert_equal(shifted['x'], [2., 0.])
-    np.testing.assert_equal(shifted['y'], [0., 3.])
+    np.testing.assert_equal(shifted['x'], [1., -1.])
+    np.testing.assert_equal(shifted['y'], [-1.5, 1.5])
     np.testing.assert_equal(shifted['z'], raw['z'])
-    assert shifted['xy_zero_offset_mm'] == [3., -1.]
+    assert shifted['xy_zero_offset_mm'] == [4., .5]

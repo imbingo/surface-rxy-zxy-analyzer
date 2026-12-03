@@ -187,7 +187,7 @@ class ModuleHost:
 
     def current_height_matrix_selection_snapshot(self):
         """Detach an XYZ selection, optionally allowing uncropped sampled height matrices."""
-        return self.__window._current_xyz_selection_record(allow_height_matrix=True)
+        return self.__window._current_xyz_selection_record(allow_height_matrix=True, allow_processed=True)
 
     def current_layer_snapshot(self):
         record = self.__window._current_gap_record()
@@ -289,9 +289,9 @@ class ModuleHost:
         window = self.__window
         if not window._export_origin_zero_active_points_enabled():
             return 0.0, 0.0, "与界面坐标一致"
-        dx, dy = window._export_origin_offset(x, y)
+        dx, dy = window._export_origin_offset(x, y, use_current_scan=False)
         line = (
-            f"有效点左下角归零（导出 X = 界面 X − {dx:.6f} mm，"
+            f"有效扫描点集 XY 中心归零（导出 X = 界面 X − {dx:.6f} mm，"
             f"导出 Y = 界面 Y − {dy:.6f} mm；拟合平面系数和 ROI 形状仍为界面坐标）")
         return dx, dy, line
 
@@ -313,3 +313,4 @@ class ModuleHost:
         window = self.__window
         window._sync_status_widgets()
         window._refresh_module_export_menu()
+

@@ -1,5 +1,5 @@
 #ifndef ExtensionVersion
-  #define ExtensionVersion "1.5.0"
+  #define ExtensionVersion "1.6.0"
 #endif
 
 [Setup]
@@ -28,3 +28,4 @@ Source: "..\extensions\generic-plane-fit\matrix_leveling.py"; DestDir: "{app}"; 
 
 [Messages]
 WelcomeLabel2=Installs the optional generic 3D plane fitting module. Install Surface Analyzer V5.0.9 or later and restart it after installation.
+

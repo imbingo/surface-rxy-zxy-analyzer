@@ -48,10 +48,17 @@ class ReportingMixin:
     def _set_export_origin_zero_active_points(self, enabled):
         self.settings.setValue(self.EXPORT_ORIGIN_SETTINGS_KEY, bool(enabled))
 
-    def _export_origin_offset(self, fx, fy):
+    def _export_origin_offset(self, fx, fy, *, use_current_scan=True):
         if not self._export_origin_zero_active_points_enabled() or len(fx) == 0:
             return 0.0, 0.0
-        return float(np.min(fx)), float(np.min(fy))
+        # Use the complete scan before ROI, manual deletion and filtering.
+        if use_current_scan and self.df_raw is not None:
+            fx, fy, fz = self.get_final_transformed_data(self.df_raw)
+            valid = np.isfinite(fx) & np.isfinite(fy) & np.isfinite(fz)
+            fx, fy = fx[valid], fy[valid]
+        if len(fx) == 0:
+            return 0.0, 0.0
+        return float(np.min(fx) / 2 + np.max(fx) / 2), float(np.min(fy) / 2 + np.max(fy) / 2)
 
     @staticmethod
     def _translated_roi_shapes_for_xy(roi_shapes, dx, dy):
@@ -308,7 +315,7 @@ class ReportingMixin:
                 f"# 导出时间: {datetime.now():%Y-%m-%d %H:%M:%S}",
                 f"# 数据来源: {self.current_source_name}",
                 f"# 变换路径: {pipeline_text}",
-                (f"# 导出坐标原点: 有效点左下角归零（导出 X = 界面 X − {dx:.6f} mm，"
+                (f"# 导出坐标原点: 有效扫描点集 XY 中心归零（导出 X = 界面 X − {dx:.6f} mm，"
                  f"导出 Y = 界面 Y − {dy:.6f} mm；拟合平面系数和 ROI 形状仍为界面坐标）"
                  if zero_origin_enabled else "# 导出坐标原点: 与界面坐标一致"),
                 f"# 滤波模式: {filter_text}",
@@ -981,7 +988,7 @@ class ReportingMixin:
         if report_offset is not None:
             dx, dy = report_offset
             meta_lines.append(
-                f"导出坐标原点: 有效点左下角（X−{dx:.4f}, Y−{dy:.4f} mm）")
+                f"导出坐标原点: 有效扫描点集 XY 中心（X−{dx:.4f}, Y−{dy:.4f} mm）")
         import_trace = self._import_trace_text(import_info)
         if import_trace:
             meta_lines.extend([line for line in import_trace if ' 追溯: ' not in line][:8])

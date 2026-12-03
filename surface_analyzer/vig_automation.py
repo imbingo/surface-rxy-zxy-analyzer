@@ -1,4 +1,5 @@
 """Stage checkpoints for one material. The portable workspace is the commit boundary."""
+from copy import deepcopy
 import csv
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
@@ -56,7 +57,8 @@ def changed_stages(state, changed, plans, tolerance, config, zero_xy, angle_reci
         if changed.intersection(deps) or tuple(info.get('dependencies', stage_dependencies(stage))) != deps:
             dirty.add(stage)
         if stage in STAGES and (gap_plan_changed(state, stage, plans.get(stage), tolerance)
-                                or info.get('zero_xy', False) != zero_xy):
+                                or info.get('zero_xy', False) != zero_xy
+                                or (zero_xy and info.get('xy_origin_method') != 'scan_bbox_center')):
             dirty.add(stage)
         if stage in ANGLE_STAGES and info.get('angle_recipes', {}) != {r: angle_recipes[r] for r in deps if r in angle_recipes}:
             dirty.add(stage)
@@ -67,10 +69,21 @@ def changed_stages(state, changed, plans, tolerance, config, zero_xy, angle_reci
 
 
 def zero_effective_xy(record):
-    x_min, y_min = float(np.min(record['x'])), float(np.min(record['y']))
-    record['x'] = record['x'] - x_min
-    record['y'] = record['y'] - y_min
-    record['xy_zero_offset_mm'] = [x_min, y_min]
+    x = record['x']
+    y = record['y']
+    center_x = float(x.min()/2 + x.max()/2)
+    center_y = float(y.min()/2 + y.max()/2)
+    record['x'] = x-center_x
+    record['y'] = y-center_y
+    record['xy_zero_offset_mm'] = [center_x, center_y]
+
+
+def centered_recipe(recipe):
+    recipe = deepcopy(recipe)
+    pipeline = recipe.setdefault('transform_pipeline', [])
+    if 'ORIGIN(0,0)' not in pipeline:
+        pipeline.append('ORIGIN(0,0)')
+    return recipe
 
 
 def cache_member(stage, name):
@@ -242,9 +255,12 @@ def execute_stage(job, files, output, progress):
         roles = job['dependencies']
         mapped = dict(zip(('stack','base1','base2'), (files[r] for r in roles)))
         if recipe:
+            prepared_recipe = deepcopy(thickness_recipe(recipe))
+            if job['zero_xy']:
+                prepared_recipe['roles'] = {
+                    role: centered_recipe(single) for role, single in prepared_recipe['roles'].items()}
             result, records, registration, warnings = execute_group(
-                thickness_recipe(recipe), mapped, output, progress, thickness_payload_only=True,
-                prepare_record=zero_effective_xy if job['zero_xy'] else None)
+                prepared_recipe, mapped, output, progress, thickness_payload_only=True)
             meta = {'recipe':recipe, 'registration':registration, 'warnings':warnings}
         else:
             records = {}
@@ -256,14 +272,17 @@ def execute_stage(job, files, output, progress):
                     w.pending_recipe = None
                     if not w.load_path(source) or w.import_info.get('mapping_required'):
                         raise ValueError(f'{role}：文件需要明确的列映射。')
+                    if job['zero_xy']:
+                        # Import's reset_all clears pose operations in direct mode.
+                        # Apply the scan-wide origin before taking the layer snapshot.
+                        w.transform_pipeline = centered_recipe(
+                            {'transform_pipeline': w.transform_pipeline})['transform_pipeline']
+                        w.update_analysis()
                     records[role] = w._current_gap_record()
                     if records[role]['metric_quality'].get('estimated'):
                         raise ValueError('直接相减需要全量测点。')
                 finally:
                     w.close()
-            if job['zero_xy']:
-                for record in records.values():
-                    zero_effective_xy(record)
             tolerance = job['gap_tolerance_mm']
             result = Workspace._compute_gap_payload(records['stack'],records['base1'],records['base2'],
                                                     tolerance, progress, threading.Event())
@@ -277,6 +296,7 @@ def execute_stage(job, files, output, progress):
         meta.update(metrics=result['plane_metrics'], formula=' − '.join(LABELS[r] for r in roles),
                     inputs=result['input_traces'], matched_points=len(result['z']),
                     stack_points=records['stack']['n'],
+                    xy_origin_method='scan_bbox_center' if job['zero_xy'] else 'unchanged',
                     xy_zero_offsets_mm={r: rec['xy_zero_offset_mm'] for r,rec in zip(roles, records.values())
                                         if 'xy_zero_offset_mm' in rec})
         quality = {'estimated':any(r['metric_quality'].get('estimated') for r in records.values())}
@@ -439,7 +459,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
         state['done'][stage] = dict(estimated=bool(quality.get('estimated')),
                                     partial=bool(quality.get('partial')),
                                     warning=quality.get('warning',''),
-                                    dependencies=list(deps), zero_xy=zero_xy)
+                                    dependencies=list(deps), zero_xy=zero_xy, xy_origin_method='scan_bbox_center')
         if stage in STAGES:
             state.setdefault('gap_tolerances_mm', {})[stage] = gap_tolerance_mm
             metadata = result['details']['metadata']

@@ -309,7 +309,7 @@ class RecipeMixin:
             lf.get('matrix_rows'), getattr(self, 'height_matrix_rows', 0), 0, 100000)
         self.large_file_mode = self._matching_bigfile_mode()
 
-    def apply_recipe(self, recipe, path_hint='', remap_current_data=True, show_message=True, *, file_workspace=False):
+    def apply_recipe(self, recipe, path_hint='', remap_current_data=True, show_message=True, *, file_workspace=False, restore_cached=False):
         """将Recipe写入UI；若尚未载入数据，列映射名称会暂存，下一次载入文件后自动匹配。"""
         if recipe.get('recipe_type') == 'SurfaceAnalyzerCompositeRecipe':
             raise ValueError('组合 Recipe 必须通过按角色选文件的运行入口执行，不能作为单层参数应用')
@@ -324,7 +324,7 @@ class RecipeMixin:
         from ..adjustment_panel import validate_fixture, default_fixture
         # Validate formula/source compatibility before changing workspace settings.
         prepared_frame = None
-        if self.absolute_raw_df is not None:
+        if self.absolute_raw_df is not None and not restore_cached:
             base = self.absolute_raw_df.drop(columns=[d['name'] for d in getattr(self, 'derived_columns', [])], errors='ignore')
             prepared_frame = self._prepare_derived_frame(base, recipe.get('derived_columns', []), recipe.get('worksheet'))
         from ..rendering.settings import validate_display
@@ -341,7 +341,8 @@ class RecipeMixin:
         self._safe_set_combo_text(self.cb_y_unit, units.get('y_unit'))
         self._safe_set_combo_text(self.cb_z_unit, units.get('z_unit'))
         mapping = recipe.get('column_mapping', {}) or {}
-        self._materialize_derived_columns(recipe.get('derived_columns', []), recipe.get('worksheet'), prepared_frame)
+        if not restore_cached:
+            self._materialize_derived_columns(recipe.get('derived_columns', []), recipe.get('worksheet'), prepared_frame)
         applied_cols = []
         if self.cb_x_col.count() > 0 and self._safe_set_combo_text(self.cb_x_col, mapping.get('x_col')):
             applied_cols.append('X')
@@ -417,13 +418,16 @@ class RecipeMixin:
             self.chk_roi_enable.blockSignals(False)
             self._refresh_roi_ui(update=False)
         deletion_result = {'status': 'pending' if self.df_raw is None else 'empty'}
-        if self.df_raw is not None:
+        if restore_cached:
+            deletion_result = self._last_deletion_replay or {'status': 'empty'}
+        elif self.df_raw is not None:
             deletion_result = self._restore_manual_deletions(
                 recipe.get('manual_deletion', {}) or {}, show_message=show_message)
         self._last_deletion_replay = deletion_result
         self._update_import_status_label()
         if self.df_raw is not None:
-            self.update_analysis()
+            if not restore_cached:
+                self.update_analysis()
             self.pending_recipe = None
         msg = f"Recipe已导入{f'：{path_hint}' if path_hint else ''}。"
         if self.absolute_raw_df is None:

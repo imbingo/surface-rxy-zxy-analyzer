@@ -19,7 +19,7 @@ from surface_analyzer.mixins import reporting
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_PATH = ROOT / "demo_data" / "V3.9_StepDemo_XYZ_points.csv"
 SETTING_KEY = "export/zero_origin_active_points"
-ACTION_TEXT = "导出坐标按有效点左下角归零"
+ACTION_TEXT = "导出坐标按有效扫描点集 XY 中心归零"
 
 
 class ExportOriginTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class ExportOriginTests(unittest.TestCase):
         self.assertEqual(len(exported), len(active_idx))
         self.assertIn("# 导出坐标原点: 与界面坐标一致", text)
 
-    def test_active_point_origin_uses_post_deletion_points_only(self):
+    def test_scan_center_is_independent_of_deletion_and_roi(self):
         tx, ty, _ = self.window.get_final_transformed_data(self.window.df_raw)
         manual_mask = np.asarray(self.window.manual_mask, dtype=bool).copy()
         min_x = float(np.min(tx[manual_mask]))
@@ -78,7 +78,7 @@ class ExportOriginTests(unittest.TestCase):
         active_idx = self.window.active_idx.copy()
         active_x = tx[active_idx].copy()
         active_y = ty[active_idx].copy()
-        dx, dy = float(active_x.min()), float(active_y.min())
+        dx, dy = float((tx.min()+tx.max())/2), float((ty.min()+ty.max())/2)
 
         self.window._set_export_origin_zero_active_points(False)
         off_text, exported_off = self._export_csv(Path(self.temp.name) / "off.csv")
@@ -86,13 +86,13 @@ class ExportOriginTests(unittest.TestCase):
         on_text, exported_on = self._export_csv(Path(self.temp.name) / "on.csv")
 
         self.assertEqual(len(exported_on), len(exported_off))
-        self.assertAlmostEqual(float(exported_on["X_mm"].min()), 0.0, delta=1e-12)
-        self.assertAlmostEqual(float(exported_on["Y_mm"].min()), 0.0, delta=1e-12)
+        np.testing.assert_allclose(exported_on["X_mm"], active_x-dx, atol=1e-12)
+        np.testing.assert_allclose(exported_on["Y_mm"], active_y-dy, atol=1e-12)
         np.testing.assert_array_equal(exported_on["Z_um"], exported_off["Z_um"])
         np.testing.assert_array_equal(exported_on["Resid_um"], exported_off["Resid_um"])
         self.assertIn("# 导出坐标原点: 与界面坐标一致", off_text)
         self.assertIn(
-            f"# 导出坐标原点: 有效点左下角归零（导出 X = 界面 X − {dx:.6f} mm，"
+            f"# 导出坐标原点: 有效扫描点集 XY 中心归零（导出 X = 界面 X − {dx:.6f} mm，"
             f"导出 Y = 界面 Y − {dy:.6f} mm；拟合平面系数和 ROI 形状仍为界面坐标）",
             on_text)
         current_tx, current_ty, _ = self.window.get_final_transformed_data(
@@ -104,7 +104,7 @@ class ExportOriginTests(unittest.TestCase):
         self.window._set_export_origin_zero_active_points(True)
         tx, ty, _ = self.window.get_final_transformed_data(self.window.df_raw)
         active_idx = self.window.active_idx.copy()
-        dx, dy = float(tx[active_idx].min()), float(ty[active_idx].min())
+        dx, dy = float((tx.min()+tx.max())/2), float((ty.min()+ty.max())/2)
         roi_shapes = [
             {"type": "circle", "view": "XY", "cx": dx + 0.2, "cy": dy + 0.3,
              "radius": 0.1, "enabled": True},
@@ -148,8 +148,8 @@ class ExportOriginTests(unittest.TestCase):
         self.assertGreater(path.stat().st_size, 0)
         args = captured["args"]
         shifted_x, shifted_y = args[1], args[2]
-        np.testing.assert_allclose(shifted_x[active_idx].min(), 0.0, atol=1e-12)
-        np.testing.assert_allclose(shifted_y[active_idx].min(), 0.0, atol=1e-12)
+        np.testing.assert_allclose(shifted_x[active_idx], tx[active_idx]-dx, atol=1e-12)
+        np.testing.assert_allclose(shifted_y[active_idx], ty[active_idx]-dy, atol=1e-12)
         self.assertEqual(captured["kwargs"]["xy_offset"], (dx, dy))
         for key in ("rx", "ry", "pv"):
             self.assertAlmostEqual(
@@ -166,7 +166,7 @@ class ExportOriginTests(unittest.TestCase):
             translated[2]["seed_y"], roi_shapes[2]["seed_y"] - dy)
         self.assertAlmostEqual(roi_shapes[0]["cx"], dx + 0.2)
         self.assertTrue(any(
-            "导出坐标原点: 有效点左下角" in text.get_text()
+            "导出坐标原点: 有效扫描点集 XY 中心" in text.get_text()
             for axis in captured["figure"].axes for text in axis.texts))
         captured["figure"].clear()
 
@@ -179,7 +179,7 @@ class ExportOriginTests(unittest.TestCase):
         self.assertFalse(action.isChecked())
         self.assertEqual(
             action.toolTip(),
-            "导出时把参与计算的点（删点、ROI、滤波之后）的最小 X、Y 平移到 0；"
+            "导出时按完整有效扫描点集的 XY 包围盒中心归零；"
             "界面坐标、Rx/Ry/PV 不变")
         action.setChecked(True)
         self.assertIs(self.settings.value(SETTING_KEY, False, type=bool), True)

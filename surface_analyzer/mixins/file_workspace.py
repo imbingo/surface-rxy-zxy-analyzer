@@ -1,12 +1,13 @@
 """Single-layer file list and portable workspace actions."""
 
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pandas as pd
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtGui import QPalette
 from PyQt6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QListWidget,
@@ -18,6 +19,7 @@ from ..dialog_paths import dialog_initial_path, remember_dialog_path
 from ..file_workspace import WorkspaceFile, fingerprint, read_group, write_group
 from ..format_extensions import FormatRegistry
 from ..workers import TaskCancelled
+from ..workspace_cache import WorkspaceCache
 
 
 class WorkspaceItemDelegate(QStyledItemDelegate):
@@ -48,6 +50,8 @@ class WorkspaceItemDelegate(QStyledItemDelegate):
 
 class FileWorkspaceMixin:
     def _make_file_workspace(self):
+        self._workspace_cache = WorkspaceCache()
+        self._workspace_live_snapshot = None
         self._workspace_files = []
         self._workspace_active = None
         card = self._workspace_card = QWidget()
@@ -66,6 +70,7 @@ class FileWorkspaceMixin:
         return card
 
     def _refresh_file_workspace(self):
+        self._workspace_cache.prune({entry.path for entry in self._workspace_files})
         listing = self._workspace_list
         listing.clear()
         for index, entry in enumerate(self._workspace_files):
@@ -161,6 +166,93 @@ class FileWorkspaceMixin:
                 for section in ('input', 'large_file'):
                     recipe[section].update(entry.reader.get(section, {}))
             self._workspace_files[active] = replace(entry, recipe=recipe)
+            if self._point_selection_ready and not self._workspace_busy():
+                self._workspace_live_snapshot = (entry.path, self._snapshot_workspace_file(recipe, entry))
+
+    # Snapshot data is detached from the active UI on restore. Large arrays and
+    # frames are transferred by reference, with no duplicate point-cloud copy.
+    _WORKSPACE_DATA_FIELDS = (
+        'absolute_raw_df', 'df_raw', 'manual_mask', 'temp_selected_mask', 'active_idx',
+        'current_coeffs', 'n_filtered', 'last_metrics', '_point_selection_ready',
+        '_analysis_z_full', 'last_sigma_summary', 'last_spatial_filter_summary',
+        '_high_order_inputs', 'last_roi_keep_count', 'display_surface_mode', 'display_detrended',
+        '_trans_cache_data', '_effective_roi_mask_cache')
+    _WORKSPACE_COPY_FIELDS = (
+        'import_info', 'last_import_note', 'current_source_name', 'derived_columns',
+        'worksheet_data', 'manual_delete_operations', '_manual_delete_mask_history',
+        'pending_delete_operation', 'transform_pipeline', 'roi_enabled', 'roi_shapes',
+        '_last_deletion_replay', 'smart_roi_performance')
+    _WORKSPACE_LABELS = (
+        'lbl_source', 'lbl_eqn', 'lbl_z', 'lbl_pv', 'lbl_ttv', 'lbl_rx', 'lbl_ry',
+        'lbl_std3', 'lbl_filter_info')
+
+    def _snapshot_workspace_file(self, recipe, entry):
+        state = {name: getattr(self, name, None) for name in self._WORKSPACE_DATA_FIELDS}
+        state.update({name: deepcopy(getattr(self, name, None))
+                      for name in self._WORKSPACE_COPY_FIELDS})
+        state['high_order_models'] = dict(self.high_order_models)
+        return dict(state=state, recipe=deepcopy(recipe), fingerprint=entry.fingerprint,
+                    labels={name: (getattr(self, name).text(), getattr(self, name).toolTip())
+                            for name in self._WORKSPACE_LABELS if hasattr(self, name)},
+                    view={
+                        'XY': (self.canvas.ax_xy.get_xlim(), self.canvas.ax_xy.get_ylim()),
+                        'XZ': (self.canvas.ax_xz.get_xlim(), self.canvas.ax_xz.get_ylim()),
+                        'YZ': (self.canvas.ax_yz.get_xlim(), self.canvas.ax_yz.get_ylim()),
+                        '3D': (self.canvas.ax3d.get_xlim3d(), self.canvas.ax3d.get_ylim3d(),
+                               self.canvas.ax3d.get_zlim3d(), self.canvas.ax3d.elev, self.canvas.ax3d.azim)})
+
+    @staticmethod
+    def _workspace_recipe_identity(recipe):
+        # Timestamps and adjustment fixtures are not single-file analysis inputs.
+        return {key: value for key, value in (recipe or {}).items()
+                if key not in ('created_at', 'adjustment_config', 'judgment', 'gap')}
+
+    def _restore_workspace_snapshot(self, snapshot):
+        from PyQt6.QtWidgets import QAbstractButton, QComboBox, QDoubleSpinBox, QSpinBox
+
+        self._show_status('正在恢复已加载数据与分析结果，更新视图…', 5000)
+        blockers = [QSignalBlocker(control) for cls in
+                    (QAbstractButton, QComboBox, QDoubleSpinBox, QSpinBox)
+                    for control in self.findChildren(cls)]
+        try:
+            for name, value in snapshot['state'].items():
+                setattr(self, name, value)
+            self._df_version += 1
+            self._analysis_revision += 1
+            self._sigma_async_result = self._spatial_async_result = None
+            self._trans_cache_key = (self._df_version, tuple(self.transform_pipeline))
+            self.xy_raster.reset()
+            columns = [str(col) for col in self.absolute_raw_df.columns]
+            for axis in 'xyz':
+                combo = getattr(self, f'cb_{axis}_col')
+                combo.clear()
+                combo.addItems(columns)
+            self.apply_recipe(snapshot['recipe'], remap_current_data=False,
+                              show_message=False, file_workspace=True, restore_cached=True)
+            self._effective_roi_mask_cache = snapshot['state']['_effective_roi_mask_cache']
+            for name, (text, tooltip) in snapshot['labels'].items():
+                getattr(self, name).setText(text)
+                getattr(self, name).setToolTip(tooltip)
+            if self._effective_roi_mask_cache is not None and self._roi_is_active():
+                tx, ty, tz = self.get_final_transformed_data(self.df_raw)
+                display_z = self._analysis_z_full if self._analysis_z_full is not None else tz
+                self._effective_roi_mask_cache_key = self._effective_roi_cache_signature(
+                    tx, ty, display_z, self.roi_shapes, self.roi_enabled,
+                    self._matrix_rc_for_current_data(), self.manual_mask)
+            self._parallel_revision += 1
+            self.parallel_result = None
+            self.adjustment_panel.invalidate('主控已切换文件，请重新设置对应面并计算平行度。')
+            self._update_parallel_result_ui()
+            self._refresh_judgment('single')
+            self._refresh_roi_ui(update=False)
+            self._update_import_status_label()
+            self.update_plots_only(preserve_view=False)
+            self._restore_plot_view_state(snapshot['view'])
+            self.setup_selectors()
+            self.canvas.draw()
+        finally:
+            del blockers
+        self._show_status('已从内存恢复文件与分析结果，无需重新读取。', 5000)
 
     def _workspace_file_recipe(self):
         recipe = self._current_recipe_dict()
@@ -219,6 +311,20 @@ class FileWorkspaceMixin:
             if previous_reader is not None:
                 self._apply_recipe_import_settings(previous_reader, persist=False)
             self._refresh_file_workspace()
+
+        # Take the destination first so storing the departing large dataset
+        # cannot evict the very snapshot this switch is about to use.
+        cached = self._workspace_cache.take(entry.path)
+        departing = self._workspace_live_snapshot
+        self._workspace_live_snapshot = None
+        if departing and departing[0] != entry.path and any(e.path == departing[0] for e in entries):
+            self._workspace_cache.put(*departing)
+        if (cached and cached['fingerprint'] == observed
+                and self._workspace_recipe_identity(cached['recipe']) ==
+                    self._workspace_recipe_identity(entry.recipe)):
+            self._restore_workspace_snapshot(cached)
+            done(True)
+            return True
 
         self._workspace_skip_recent = entry.storage is not None
         try:
@@ -390,11 +496,14 @@ class FileWorkspaceMixin:
             self._clear_workspace_entries()
 
     def _clear_workspace_entries(self):
+        self._workspace_cache.clear()
+        self._workspace_live_snapshot = None
         self._clear_workspace_display()
         self._workspace_files = []
         self._refresh_file_workspace()
 
     def _clear_workspace_display(self):
+        self._workspace_live_snapshot = None
         self._workspace_active = None
         self.df_raw = self.absolute_raw_df = self.active_idx = self.manual_mask = None
         self.last_metrics = self.current_coeffs = self.pending_recipe = None

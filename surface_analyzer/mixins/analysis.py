@@ -12,7 +12,7 @@ from ..workers import TaskCancelled
 
 
 class AnalysisMixin:
-    def _current_xyz_selection_record(self, *, allow_height_matrix=False):
+    def _current_xyz_selection_record(self, *, allow_height_matrix=False, allow_processed=False):
         if self._task_thread is not None or self._pending_sigma_reanalysis:
             raise ValueError('请等待主控后台处理结束后再写入。')
         info = self.import_info
@@ -20,16 +20,16 @@ class AnalysisMixin:
         if frame is None or not info.get('mapped_point_frame'):
             raise ValueError('请先在主控导入 XYZ 点表并应用列映射。')
         is_height_matrix = allow_height_matrix and bool(info.get('height_matrix'))
-        if (info.get('input_semantics') != 'xyz_physical' and not is_height_matrix) or info.get('mapped_xyz_derived'):
+        if (info.get('input_semantics') != 'xyz_physical' and not is_height_matrix) or (info.get('mapped_xyz_derived') and not allow_processed):
             raise ValueError('请使用各轴为实际长度的原始 XYZ 点表及原始坐标列。')
-        if info.get('sampled') and not is_height_matrix:
+        if info.get('sampled') and not is_height_matrix and not allow_processed:
             raise ValueError('当前导入已抽样，可能遗漏侧壁点。请使用完整 XYZ 点表。')
-        if self.transform_pipeline:
+        if self.transform_pipeline and not allow_processed:
             raise ValueError('请在主控撤销姿态变换后重新检查 ROI，使用共同的原始坐标系。')
-        if self.display_surface_mode != 'raw' or self.cb_filter.currentIndex() != 0:
+        if not allow_processed and (self.display_surface_mode != 'raw' or self.cb_filter.currentIndex() != 0):
             raise ValueError('请在主控选择原始 Z 并关闭高度滤波，再检查选区后写入。')
         shapes = [roi for roi in self.roi_shapes if roi.get('enabled', True)] if self.roi_enabled else []
-        if any(roi.get('type') == 'smart_face' or (
+        if not allow_processed and any(roi.get('type') == 'smart_face' or (
                 roi.get('view', 'XY') != 'XY' and (
                     roi.get('display_polynomial_model') is not None or
                     roi.get('display_mode') == 'detrended_um'))
@@ -41,11 +41,20 @@ class AnalysisMixin:
         if not getattr(self, '_point_selection_ready', False):
             raise ValueError('当前点集选择尚未完成，请检查主控分析状态。')
 
-        if is_height_matrix and info.get('sampled') and (shapes or not self.manual_mask.all()):
+        if not allow_processed and is_height_matrix and info.get('sampled') and (shapes or not self.manual_mask.all()):
             raise ValueError('抽样矩阵的删点或选区不能直接用于全量转换，请恢复全范围后写入。')
 
         selected = frame.iloc[indices]
         xyz = selected[['X', 'Y', 'Z']].to_numpy(dtype=float, copy=True)
+        processed = bool(allow_processed and (self.transform_pipeline or self.cb_filter.currentIndex() != 0))
+        if allow_processed:
+            tx, ty, tz = self.get_final_transformed_data(frame)
+            analysis_z = getattr(self, '_analysis_z_full', None)
+            if analysis_z is not None and len(analysis_z) == len(tz):
+                tz = np.asarray(analysis_z, dtype=float)
+            xyz = np.column_stack((tx[indices], ty[indices], tz[indices]))
+        snapshot_info = deepcopy(info)
+        snapshot_info['selection_processed'] = processed or bool(shapes) or not self.manual_mask.all()
         if not np.isfinite(xyz).all():
             raise ValueError('有效点集中包含非有限坐标，请检查导入数据。')
         deleted = np.flatnonzero(~self.manual_mask)
@@ -55,12 +64,12 @@ class AnalysisMixin:
             'source_name': self.current_source_name,
             'source_path': info.get('source_path', ''),
             'frame_id': info['mapped_point_frame'],
-            'import_info': deepcopy(info),
+            'import_info': snapshot_info,
             'column_mapping': {axis: info.get(f'mapping_{axis}_col', '') for axis in 'xyz'},
             'input_units': dict(info['mapped_xyz_units']),
-            'transform_pipeline': (),
+            'transform_pipeline': deepcopy(self.transform_pipeline) if allow_processed else (),
             'surface_mode': 'raw',
-            'filter': {'mode_index': 0, 'removed_count': 0},
+            'filter': {'mode_index': self.cb_filter.currentIndex() if allow_processed else 0, 'removed_count': getattr(self, 'n_filtered', 0)},
             'roi': {'enabled': bool(self.roi_enabled), 'shapes': deepcopy(shapes)},
             'manual_deletion': {
                 'operations': deepcopy(self.manual_delete_operations),
@@ -436,6 +445,7 @@ class AnalysisMixin:
             elif action == "FLIPY":     # 左右翻转 = X 镜像
                 x = xmin + xmax - x
             elif action == "ORIGIN(0,0)":
-                x = x - xmin
-                y = y - ymin
+                x = x - (xmin / 2 + xmax / 2)
+                y = y - (ymin / 2 + ymax / 2)
         return x, y, z
+

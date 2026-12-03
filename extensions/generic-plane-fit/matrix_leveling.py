@@ -258,7 +258,7 @@ def execute_leveling(job, output, report):
         if mode == 'feature_plane':
             if base.stat() != base.stamp:
                 raise ValueError('拟合期间源文件发生变化。')
-            result = dict(status='success', point=a_fit.center.tolist(), normal=normal.tolist())
+            result = dict(status='success', point=a_fit.center.tolist(), normal=normal.tolist(), count=a_fit.count, rms_mm=a_rms)
             (output / 'run.json').write_text(json.dumps(result, allow_nan=False), encoding='utf-8')
             report(100, '全量基准面拟合完成')
             return
@@ -340,3 +340,4 @@ def run_leveling(job, output, progress, cancelled):
 
     execute_leveling(job, output, report)
     return json.loads((output / 'run.json').read_text(encoding='utf-8'))
+

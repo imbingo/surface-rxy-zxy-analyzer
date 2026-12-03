@@ -1587,7 +1587,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
             ("X/Y", "X-Y对调", self.add_swap, False, "X、Y 轴对调"),
             ("Y", "前后翻转", self.add_flipx, False, "X轴翻转(前后) = Y 镜像"),
             ("X", "左右翻转", self.add_flipy, False, "Y轴翻转(左右) = X 镜像"),
-            ("⊕", "平移归零", self.add_origin, False, "平移归零(0,0)：X,Y 包围盒原点对齐"),
+            ("⊕", "平移归零", self.add_origin, False, "中心归零(0,0)：X,Y 包围盒中心对齐"),
             ("↶", "撤销", self.undo_transform, False, "撤销上一步姿态变换"),
         ]
         for i, (icon, name, func, active, tip) in enumerate(tiles):
@@ -2088,9 +2088,9 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
             action.setEnabled(ready and self._task_thread is None)
         if descriptor.get('show_export_origin_action', False):
             menu.addSeparator()
-            origin_action = menu.addAction("导出坐标按有效点左下角归零")
+            origin_action = menu.addAction("导出坐标按有效扫描点集 XY 中心归零")
             origin_action.setToolTip(
-                "导出时把参与计算的点（删点、ROI、滤波之后）的最小 X、Y 平移到 0；"
+                "导出时按完整有效扫描点集的 XY 包围盒中心归零；"
                 "界面坐标、Rx/Ry/PV 不变")
             origin_action.setCheckable(True)
             origin_action.setChecked(self._export_origin_zero_active_points_enabled())
@@ -2664,7 +2664,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
             "SWAP": "X-Y轴对调",
             "FLIPX": "X轴翻转(前后)",
             "FLIPY": "Y轴翻转(左右)",
-            "ORIGIN(0,0)": "平移归零(0,0)",
+            "ORIGIN(0,0)": "中心归零(0,0)",
         }
         t = "原始状态"
         if self.transform_pipeline:
@@ -3705,3 +3705,4 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
                 tx, ty, tz, matrix_rc=self._matrix_rc_for_current_data())
         self.draw_plots(
             tx, ty, tz, roi_mask_all=roi_mask_all, preserve_view=preserve_view)
+

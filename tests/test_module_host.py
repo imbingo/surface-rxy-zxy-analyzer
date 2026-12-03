@@ -77,12 +77,12 @@ class ModuleHostTests(unittest.TestCase):
             self.assertEqual(window.module_caption.text(), '单层分析')
             window._refresh_module_export_menu()
             single_actions = [action.text() for action in window.btn_export_report.menu().actions()]
-            self.assertEqual(single_actions[-1], '导出坐标按有效点左下角归零')
+            self.assertEqual(single_actions[-1], '导出坐标按有效扫描点集 XY 中心归零')
             window.tabs.setCurrentIndex(1)
             self.assertEqual(window.module_caption.text(), '膜厚分析')
             window._refresh_module_export_menu()
             self.assertNotIn(
-                '导出坐标按有效点左下角归零',
+                '导出坐标按有效扫描点集 XY 中心归零',
                 [action.text() for action in window.btn_export_report.menu().actions()])
             window.tabs.setCurrentIndex(2)
             self.assertEqual(window.module_caption.text(), '平行度分析')
