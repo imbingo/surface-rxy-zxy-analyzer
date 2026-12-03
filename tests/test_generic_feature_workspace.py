@@ -35,6 +35,8 @@ def workspace(tmp_path, monkeypatch):
     window.resize(1530, 960)
     window.show()
     app.processEvents()
+    from matplotlib import rcParams
+    rcParams['font.sans-serif'] = ['Microsoft YaHei', 'Noto Sans CJK JP', 'DejaVu Sans']
     module = next(m for m in window._extension_modules if m.key=='generic-plane-fit')
     yield app, window, module
     wait(app, window)
@@ -226,3 +228,137 @@ def test_remove_selected_refreshes_references_before_render(workspace, tmp_path,
     assert not module.preview.isEnabled() and not module.report.isEnabled()
     add_points(app,window,module,tmp_path,'A',xyz)
     assert set(module.records)=={'A'}
+
+
+def test_residual_colorbar_per_feature_quality_line_and_report(workspace,tmp_path):
+    import json
+    app,window,module=workspace
+    u,v=np.meshgrid(np.linspace(-2,2,45),np.linspace(-2,2,40))
+    for index, (name,scale) in enumerate([('镜面 A',.0005),('镜面 B',.002)]):
+        xyz=np.column_stack((scale*np.sin(u.ravel()*3)*np.cos(v.ravel()*2),u.ravel(),v.ravel()))+[index*.8,0,0]
+        add_points(app,window,module,tmp_path,name,xyz)
+        record=module.records[name]
+        fit=record['quality']
+        reference=(record['snapshot']['xyz']-record['geometry'].point)@record['geometry'].direction
+        assert fit['pv_mm']==pytest.approx(np.ptp(reference))
+        assert fit['rms_mm']==pytest.approx(np.sqrt(np.mean(reference**2)))
+    select(module,{'镜面 A','镜面 B'})
+    module.workflow.setCurrentIndex(2)
+    module.color_mode.setCurrentIndex(2)
+    assert module.colorbar is not None
+    expected=max(max(abs(module.records[n]['quality'][k]) for k in ('minimum_mm','maximum_mm'))
+                 for n in module.records)*1000
+    assert module.color_norm.vmin==pytest.approx(-expected)
+    assert module.color_norm.vmax==pytest.approx(expected)
+    for payload in module._display_payloads:
+        feature=payload['record']['geometry']
+        reference=(payload['points']-feature.point)@feature.direction
+        np.testing.assert_allclose(payload['values'],reference*1000)
+    assert module.results.columnCount()==9
+    assert float(module.results.item(0,4).text())==pytest.approx(module.records['镜面 A']['quality']['pv_mm']*1000,rel=1e-5)
+    capture(app,window,'residual-multiple.png')
+    select(module,{'镜面 A'})
+    capture(app,window,'residual-vertical.png')
+    for view in range(5):
+        module.view.setCurrentIndex(view)
+        app.processEvents()
+    for color in (0,1,2,0,2,1,0,2):
+        module.color_mode.setCurrentIndex(color)
+        assert len(module.figure.axes)==3
+    module.view.setCurrentIndex(0)
+    t=np.linspace(-5,5,200)
+    line=np.column_stack((t,.002*np.sin(t),.001*np.cos(t)))
+    add_points(app,window,module,tmp_path,'直线',line,'直线')
+    assert module.records['直线']['quality']['rms_mm']>0
+    assert module.records['直线']['quality']['minimum_mm']>=0
+    assert module.records['直线']['quality']['input_count']==200
+    assert module.colorbar.ax.get_ylabel()=='正交距离 (µm)'
+    capture(app,window,'line-quality.png')
+    # Outlier rejection changes the saved points and its quality denominator together.
+    x,y=np.meshgrid(np.arange(12.),np.arange(12.))
+    xyz=np.column_stack((x.ravel(),y.ravel(),(.001*x+.002*y).ravel()))
+    xyz[0,2]+=.5
+    module.reject.setChecked(True)
+    add_points(app,window,module,tmp_path,'剔除面',xyz)
+    filtered=module.records['剔除面']
+    assert filtered['quality']['input_count']==144
+    assert filtered['quality']['retained_count']==len(filtered['snapshot']['xyz'])==143
+    assert filtered['quality']['rejected_count']==1
+    assert len(filtered['snapshot']['reader_index_labels'])==143
+    assert len(filtered['snapshot']['fit_rejection']['rejected_point_indices'])==1
+    capture(app,window,'rejected-quality.png')
+    module.reject.setChecked(False)
+    add_points(app,window,module,tmp_path,'三点面',np.array([[0.,0,0],[1.,0,0],[0.,1,0]]))
+    assert module.records['三点面']['quality']['warnings']
+    assert '恰好三个点' in module.results.item(0,7).text()
+    capture(app,window,'quality-warning.png')
+    module.origin.setCurrentIndex(module.origin.findData('custom'))
+    for control,value in zip(module.origin_inputs,(2.,3.,4.)):
+        control.setValue(value)
+    module.apply.click()
+    select(module,{'剔除面'})
+    module.workflow.setCurrentIndex(3)
+    module.convert.click()
+    wait(app,window)
+    select(module,{'剔除面','直线'})
+    module.color_mode.setCurrentIndex(1)
+    line_payload=next(p for p in module._display_payloads if p['name']=='直线')
+    expected=(module.records['直线']['geometry'].preview-module.frame['origin'])@module.frame['basis'].T
+    np.testing.assert_allclose(line_payload['points'],expected)
+    assert 'Z′' in module.colorbar.ax.get_ylabel()
+    select(module,{'剔除面'})
+    report=tmp_path/'quality-report.html'
+    with patch.object(type(module.host),'save_path',return_value=str(report)):
+        module.export_report()
+        wait(app,window)
+    text=report.read_text(encoding='utf-8')
+    assert '残差 PV' in text and '质量警告' in text and '拟合前点数：144' in text and '拟合后点数：143' in text
+    saved=tmp_path/'quality.json'
+    with patch.object(type(module.host),'save_path',return_value=str(saved)):
+        module.export_result()
+        wait(app,window)
+    data=json.loads(saved.read_text(encoding='utf-8'))
+    assert data['features']['直线']['quality']['definition']=='到拟合直线的非负三维正交距离'
+    # Empty selections and deletion must also remove the colorbar safely.
+    select(module,set(module.records))
+    module.remove.click()
+    assert not module.records and module.colorbar is None
+
+
+def test_sampled_matrix_uses_full_file_for_pv_counts_and_color_range(workspace,tmp_path):
+    from copy import deepcopy
+    app,window,module=workspace
+    x,y=np.meshgrid(np.arange(3.),np.arange(3.))
+    seed=np.column_stack((x.ravel(),y.ravel(),np.zeros(x.size)))
+    add_points(app,window,module,tmp_path,'Seed',seed)
+    snapshot=deepcopy(module.records['Seed']['snapshot'])
+    matrix=np.zeros((80,90))
+    matrix[73,81]=.003
+    matrix[11,31]=-.002
+    path=tmp_path/'full-matrix.csv'
+    np.savetxt(path,matrix,delimiter=',')
+    snapshot['source_path']=str(path)
+    snapshot['import_info'].update(sampled=True,height_matrix=True,selection_processed=False,
+        matrix_rows=80,matrix_cols=90,matrix_data_start_row=1,
+        matrix_pitch_x_um=100.,matrix_pitch_y_um=100.,matrix_z_unit='mm')
+    snapshot['import_info'].pop('source_sha256',None)
+    snapshot['transform_pipeline']=()
+    module.name.setText('Full matrix')
+    with patch.object(type(module.host),'current_height_matrix_selection_snapshot',return_value=snapshot):
+        module.add.click()
+        wait(app,window)
+    record=module.records['Full matrix']
+    quality=record['quality']
+    assert quality['input_count']==quality['retained_count']==matrix.size
+    assert record['scope']=='全量原文件'
+    row,col=np.indices(matrix.shape)
+    points=np.column_stack((col.ravel()*.1,7.9-row.ravel()*.1,matrix.ravel()))
+    residual=(points-record['geometry'].point)@record['geometry'].direction
+    assert quality['pv_mm']==pytest.approx(np.ptp(residual))
+    assert quality['rms_mm']==pytest.approx(np.sqrt(np.mean(residual**2)),rel=1e-6)
+    assert record['full_quality']['source']['included_points']==matrix.size
+    module.workflow.setCurrentIndex(2)
+    module.color_mode.setCurrentIndex(2)
+    expected=max(abs(quality['minimum_mm']),abs(quality['maximum_mm']))*1000
+    assert module.color_norm.vmax==pytest.approx(expected)
+    assert int(module.results.item(0,5).text().replace(',',''))==matrix.size

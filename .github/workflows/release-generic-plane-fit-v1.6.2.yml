@@ -1,0 +1,105 @@
+name: Release fitting extension 1.6.2 with residual colors and quality
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-generic-plane-fit-v1.6.2.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: generic-plane-fit-1.6.2
+  cancel-in-progress: true
+jobs:
+  windows-extension:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONIOENCODING: utf-8
+      FEATURE_QA_SCREENSHOTS: .qa/features162
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Verify removal, named-feature workflows and numerical fitting
+        timeout-minutes: 8
+        run: python -m pytest -q --timeout=100 --timeout-method=thread tests/test_feature_quality.py tests/test_generic_feature_workspace.py tests/test_generic_plane_fit.py
+      - name: Build extension installer
+        shell: pwsh
+        run: |
+          if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and !(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          ./scripts/build_module_extension.ps1 -Id generic-plane-fit
+      - name: Verify upgrade and real removal button with published V5.1.2 host
+        timeout-minutes: 8
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          function Invoke-Checked([string]$File, [string[]]$Arguments) {
+            $process = Start-Process $File -ArgumentList $Arguments -WindowStyle Hidden -PassThru
+            if (!$process.WaitForExit(180000)) { & taskkill /PID $process.Id /T /F; throw "Timeout: $File" }
+            $process.Refresh()
+            if ($process.ExitCode -ne 0) { throw "Exit $($process.ExitCode): $File" }
+          }
+          New-Item -ItemType Directory -Force .qa/previous | Out-Null
+          gh release download v5.1.2 --pattern 'SurfaceRxyZxyAnalyzer_Setup_V5.1.2.exe*' --dir .qa/previous
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release download generic-plane-fit-v1.6.1 --pattern 'SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.6.1.exe*' --dir .qa/previous
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in (Get-ChildItem .qa/previous/*.exe)) {
+            $expected = ((Get-Content "$($file.FullName).sha256" -Raw).Trim() -split '\s+')[0]
+            if ((Get-FileHash $file.FullName -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch: $file" }
+          }
+          $options = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS')
+          $hostPath = "$PWD/.qa/host"
+          $extensionPath = "$PWD/.qa/generic-plane-fit"
+          Invoke-Checked "$PWD/.qa/previous/SurfaceRxyZxyAnalyzer_Setup_V5.1.2.exe" ($options + @('/CURRENTUSER',"/DIR=`"$hostPath`""))
+          Invoke-Checked "$PWD/.qa/previous/SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.6.1.exe" ($options + @("/DIR=`"$extensionPath`""))
+          if ((Get-Content "$extensionPath/extension.json" -Raw | ConvertFrom-Json).version -ne '1.6.1') { throw 'Baseline extension missing' }
+          $setup = "$PWD/release/SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.6.2.exe"
+          $expected = ((Get-Content "$setup.sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $expected) { throw 'New installer checksum mismatch' }
+          Invoke-Checked $setup ($options + @("/DIR=`"$extensionPath`""))
+          Invoke-Checked "$hostPath/SurfaceRxyZxyAnalyzer.exe" @('--check-module-extension',"`"$extensionPath`"",'--output-json',"`"$PWD/.qa/removal-installed.json`"")
+          $report = Get-Content .qa/removal-installed.json -Raw | ConvertFrom-Json
+          if (!$report.ok -or $report.app_version -ne 'V5.1.2' -or $report.version -ne '1.6.2' -or !$report.self_check.feature_removal_ok -or !$report.self_check.feature_coloring_ok -or !$report.self_check.fit_quality_ok) { throw 'Installed removal regression check failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generic-plane-fit-1.6.2-verified
+          path: |
+            release/SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.6.2.exe*
+            .qa/removal-installed.json
+            .qa/features162/*.png
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Publish corrected extension installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = 'release/SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.6.2.exe'
+          $assets = @($setup, "$setup.sha256")
+          $assets += @(Get-ChildItem .qa/features162/*.png | ForEach-Object FullName)
+          gh release create generic-plane-fit-v1.6.2 @assets --target $env:GITHUB_SHA --draft --title '通用三维拟合 1.6.2 — 残差色谱与拟合质量' --notes-file docs/RELEASE_NOTES_GENERIC_PLANE_FIT_V1.6.2.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release upload v5.1.2 $setup "$setup.sha256"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit generic-plane-fit-v1.6.2 --draft=false --latest=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $body = gh release view v5.1.2 --json body --jq .body
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $notice = "三维拟合扩展已更新至 1.6.2，增加残差色谱、PV、剔除前后点数与直线拟合质量，并包含移除特征闪退修复。"
+          $link = "[下载三维拟合 1.6.2](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/tag/generic-plane-fit-v1.6.2)"
+          $bodyText = $body -join [Environment]::NewLine
+          $marker = $bodyText.IndexOf('# V5.1.2')
+          if ($marker -ge 0) { $bodyText = $bodyText.Substring($marker) }
+          $notes = "$notice`n`n$link`n`n$bodyText"
+          $notes | Set-Content "$env:RUNNER_TEMP/v512-notes.md" -Encoding utf8
+          gh release edit v5.1.2 --notes-file "$env:RUNNER_TEMP/v512-notes.md"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

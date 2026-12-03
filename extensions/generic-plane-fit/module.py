@@ -8,13 +8,16 @@ from html import escape
 
 import numpy as np
 from matplotlib.figure import Figure
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import Normalize
 from PyQt6.QtCore import QPointF, QSignalBlocker, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
+    QAbstractItemView, QCheckBox, QComboBox, QHeaderView, QPlainTextEdit, QDoubleSpinBox, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QTabBar,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
+from .quality import evaluate as evaluate_quality, residuals as geometric_residuals
 from .alignment import Feature, alignment, constructed, measured
 from .engine import fit_center, fit_plane, fit_plane_with_outlier_rejection, normal_angles_in_frame, plane_angle_deg
 from .matrix_leveling import run_leveling
@@ -197,10 +200,14 @@ class GenericPlaneFitModule:
         page = QWidget()
         form = QVBoxLayout(page)
         form.addWidget(label('选择左侧特征查看质量与相对当前坐标系的倾角。平面和截面圆显示法向倾角。'))
-        self.results = QTableWidget(0, 5)
+        self.results = QTableWidget(0, 9)
         self.results.setHorizontalHeaderLabels(('特征', 'Rx', 'Ry', 'RMS (µm)', '统计范围'))
         self.results.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.results.horizontalHeader().setStretchLastSection(True)
+        self.results.horizontalHeader().setStretchLastSection(False)
+        for column, width in enumerate((105, 90, 90, 85, 90, 90, 90, 170, 100)):
+            self.results.setColumnWidth(column, width)
+        self.results.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        self.results.setToolTip('拟合前为主控当前有效点数，拟合后为扩展剔除后保留点数。PV 为该几何残差最大值减最小值。')
         form.addWidget(self.results)
         self.comparison = label('选中两个有方向的特征可查看无向夹角。')
         form.addWidget(self.comparison)
@@ -234,6 +241,14 @@ class GenericPlaneFitModule:
         reset = QPushButton('复位视图')
         reset.clicked.connect(self.reset_view)
         views.addWidget(reset)
+        views.addWidget(label('着色方式'))
+        self.color_mode = QTabBar()
+        for title in ('特征颜色', '坐标高度', '拟合残差'):
+            self.color_mode.addTab(title)
+        self.color_mode.setExpanding(False)
+        self.color_mode.setAccessibleName('测点着色方式')
+        self.color_mode.currentChanged.connect(self.render)
+        views.addWidget(self.color_mode)
         views.addStretch()
         layout.addLayout(views)
         self.figure = Figure(figsize=(7, 4))
@@ -241,10 +256,18 @@ class GenericPlaneFitModule:
         self.canvas = self.host.make_canvas(self.figure)
         self.projection = self.figure.add_subplot(111, label='projection')
         self.projection.set_visible(False)
+        self.colorbar_ax = self.figure.add_axes([.90, .18, .018, .62])
+        self.colorbar_ax.set_visible(False)
+        self.colorbar = None
         self.canvas.mpl_connect('scroll_event', self.scroll_plot)
         self.canvas.setMinimumHeight(280)
         layout.addWidget(self.canvas, 1)
-        self.detail = label('尚无特征。请从主控添加当前点集。')
+        self.detail = QPlainTextEdit()
+        self.detail.setReadOnly(True)
+        self.detail.setMinimumHeight(58)
+        self.detail.setMaximumHeight(95)
+        self.detail.setStyleSheet('QPlainTextEdit { border: none; background: transparent; }')
+        self.detail.setPlainText('尚无特征。请从主控添加当前点集。')
         layout.addWidget(self.detail)
         self.workflow.currentChanged.connect(self.change_step)
         self.unit.currentIndexChanged.connect(self.render)
@@ -300,7 +323,9 @@ class GenericPlaneFitModule:
             check()
             progress(10, '读取当前有效点，拟合 '+name)
             xyz = snapshot['xyz']
+            input_count = len(xyz)
             fit = None
+            notes = []
             scope = '抽样有效点' if snapshot['import_info'].get('sampled') else '当前有效点'
             geometry = None
             center_fit = None
@@ -323,16 +348,37 @@ class GenericPlaneFitModule:
                 if kind == '平面' and reject:
                     fit, trace = fit_plane_with_outlier_rejection(xyz, check)
                     xyz = xyz[trace['retained_positions']]
+                    snapshot['fit_rejection'] = dict(method=trace['method'],
+                        rejected_point_indices=snapshot['point_indices'][trace['rejected_positions']].copy())
                     snapshot['xyz'] = xyz
                     snapshot['point_indices'] = snapshot['point_indices'][trace['retained_positions']]
+                    if 'reader_index_labels' in snapshot:
+                        snapshot['reader_index_labels'] = snapshot['reader_index_labels'][trace['retained_positions']]
                     snapshot['import_info']['selection_processed'] = True
-                geometry = measured(kind, {**snapshot, 'import_info': {**snapshot['import_info'], 'sampled': False}})
+                    if trace['note']:
+                        notes.append(trace['note'])
                 if kind == '平面':
                     fit = fit or fit_plane(xyz)
+                    geometry = Feature(kind, snapshot['frame_id'], fit.centroid_mm, fit.normal)
+                else:
+                    geometry = measured(kind, {**snapshot, 'import_info': {**snapshot['import_info'], 'sampled': False}})
             check()
+            if full_quality:
+                quality = full_quality['quality']
+            else:
+                if fit:
+                    notes.extend(warning for warning in fit.warnings
+                                 if '不可定义' not in warning and '接近投影退化' not in warning)
+                if center_fit:
+                    notes.extend(center_fit['warnings'])
+                if snapshot['import_info'].get('sampled'):
+                    notes.append('质量统计仅覆盖写入的抽样有效点。')
+                progress(90, '统计 '+name+' 的几何残差与拟合点数')
+                quality = evaluate_quality(geometry, xyz, input_count, notes,
+                    center_fit['radius_mm'] if center_fit else None, check)
             geometry.preview = xyz[np.linspace(0, len(xyz)-1, min(len(xyz), 2500), dtype=int)]
             return dict(geometry=geometry, snapshot=snapshot, fit=fit, scope=scope,
-                        center_fit=center_fit, full_quality=full_quality)
+                        center_fit=center_fit, full_quality=full_quality, quality=quality)
 
         def accept(record):
             self.records[name] = record
@@ -460,7 +506,7 @@ class GenericPlaneFitModule:
 
     def change_step(self, index):
         self.pages.setCurrentIndex(index)
-        self.pages.setFixedHeight((120, 265, 210, 140)[index])
+        self.pages.setFixedHeight((120, 265, 245, 140)[index])
         self.render()
 
     def convert_selected(self):
@@ -493,13 +539,14 @@ class GenericPlaneFitModule:
                     provenance = dict(source=snapshot['source_path'], import_info=snapshot['import_info'],
                         filter=snapshot['filter'], roi=snapshot['roi'], transform_pipeline=snapshot['transform_pipeline'],
                         deleted_point_indices=snapshot['manual_deletion']['deleted_point_indices'],
-                        included_points=len(snapshot['xyz']))
+                        fit_rejection=snapshot.get('fit_rejection'), included_points=len(snapshot['xyz']))
                     points = (snapshot['xyz']-frame['origin']) @ frame['basis'].T
                     low, high = points[points[:, 2].argmin()], points[points[:, 2].argmax()]
                     angles = self.record_angles(record, frame)
                     scope = record['scope']
                 results[name] = dict(points=points, minimum=low, maximum=high, angles=angles,
-                                     scope=scope, files=files, frame=frame, provenance=provenance)
+                                     scope=scope, files=files, frame=frame, provenance=provenance,
+                                     quality=record.get('quality'))
             return results
 
         def accept(results):
@@ -516,14 +563,105 @@ class GenericPlaneFitModule:
             return (None, None)
         return normal_angles_in_frame(feature.direction, frame['basis'] if frame else np.eye(3))['measure_rx_ry_deg']
 
+    def display_payload(self, name, converted_view):
+        record = self.records[name]
+        feature = record['geometry']
+        result = self.converted.get(name) if converted_view else None
+        points = result['points'] if result else feature.preview
+        has_cloud = points is not None and record['snapshot'] is not None
+        if points is None:
+            points = feature.point[None, :]
+        points = points[::max(1, (len(points)+2499)//2500)]
+        center, direction = feature.point, feature.direction
+        frame = result['frame'] if result else (self.frame if converted_view else None)
+        if frame:
+            if result is None:
+                points = (points-frame['origin']) @ frame['basis'].T
+            center = frame['basis'] @ (center-frame['origin'])
+            if direction is not None:
+                direction = frame['basis'] @ direction
+        radius = record['center_fit']['radius_mm'] if record.get('center_fit') else None
+        values = geometric_residuals(feature.kind, points, center, direction, radius) if has_cloud else None
+        return dict(name=name, record=record, result=result, points=points, center=center,
+                    direction=direction, residuals=values, has_cloud=has_cloud,
+                    frame=frame, color=COLORS[list(self.records).index(name)%len(COLORS)])
+
+    def prepare_colors(self, payloads):
+        mode = self.color_mode.currentIndex()
+        lower, upper = [], []
+        for payload in payloads:
+            values = None
+            if mode == 1 and payload['has_cloud']:
+                values = payload['points'][:, 2]
+                full = payload['record'].get('full_quality')
+                if payload['result']:
+                    lower.append(float(payload['result']['minimum'][2]))
+                    upper.append(float(payload['result']['maximum'][2]))
+                elif full and payload['frame'] is None:
+                    lower.append(full['z_min_mm'])
+                    upper.append(full['z_max_mm'])
+            elif mode == 2 and payload['residuals'] is not None:
+                values = payload['residuals']*1000
+                quality = payload['record'].get('quality')
+                if quality:
+                    lower.append(quality['minimum_mm']*1000)
+                    upper.append(quality['maximum_mm']*1000)
+            payload['values'] = values
+            if values is not None:
+                lower.append(float(values.min()))
+                upper.append(float(values.max()))
+        self.color_norm = None
+        if lower:
+            low, high = min(lower), max(upper)
+            if mode == 2:
+                limit = max(abs(low), abs(high), 1e-9)
+                low, high = -limit, limit
+            elif low == high:
+                padding = max(abs(low)*1e-9, 1e-9)
+                low, high = low-padding, high+padding
+            self.color_norm = Normalize(low, high)
+            self.color_cmap = 'bwr' if mode == 2 else 'turbo'
+        if self.color_norm is None:
+            if self.colorbar is not None:
+                self.colorbar.remove()
+                self.colorbar_ax = self.figure.add_axes([.90, .18, .018, .62])
+                self.colorbar = None
+            self.colorbar_ax.set_visible(False)
+            return
+        if self.colorbar is None:
+            scalar = ScalarMappable(norm=self.color_norm, cmap=self.color_cmap)
+            self.colorbar = self.figure.colorbar(scalar, cax=self.colorbar_ax)
+        else:
+            self.colorbar.mappable.set_norm(self.color_norm)
+            self.colorbar.mappable.set_cmap(self.color_cmap)
+        self.colorbar_ax.set_visible(True)
+        colored = [p for p in payloads if p['values'] is not None]
+        kinds = {p['record']['geometry'].kind for p in colored}
+        title = ('坐标高度 Z′ (mm)' if any(p['frame'] for p in colored) else '坐标高度 Z (mm)')
+        if mode == 2:
+            title = ('法向残差 (µm)' if kinds == {'平面'} else
+                     '正交距离 (µm)' if kinds == {'直线'} else
+                     '径向残差 (µm)' if kinds <= {'圆', '球'} else '拟合残差 (µm)')
+        self.colorbar.set_label(title)
+        self.colorbar.ax.tick_params(labelsize=9)
+        self.figure.subplots_adjust(right=.84)
+
+    def scatter_colors(self, payload):
+        if payload['values'] is not None and self.color_norm is not None:
+            return dict(c=payload['values'], cmap=self.color_cmap, norm=self.color_norm)
+        return dict(color=payload['color'])
+
     def render(self):
         if not hasattr(self, 'ax'):
             return
         selected = self.selected()
         shown = selected or list(self.records)
         unit = self.unit.currentText()
-        self.results.setHorizontalHeaderLabels(('特征', 'Rx ('+unit+')', 'Ry ('+unit+')', 'RMS (µm)', '统计范围'))
+        self.results.setHorizontalHeaderLabels(('特征', 'Rx ('+unit+')', 'Ry ('+unit+')',
+            'RMS (µm)', '残差 PV (µm)', '拟合前点数', '拟合后点数', '质量警告', '统计范围'))
         self.results.setRowCount(len(shown))
+        if self.workflow.currentIndex() == 2:
+            self.pages.setFixedHeight(110+min(max(len(shown), 1), 4)*31)
         directions = [self.records[n]['geometry'].direction for n in selected]
         if len(directions) == 2 and all(v is not None for v in directions):
             self.comparison.setText('与'.join(selected)+' · 无向夹角 '+
@@ -533,102 +671,117 @@ class GenericPlaneFitModule:
         camera = (self.ax.elev, self.ax.azim)
         self.ax.clear()
         converted_view = self.workflow.currentIndex() == 3
+        payloads = [self.display_payload(name, converted_view) for name in shown]
+        self._display_payloads = payloads
+        self.figure.subplots_adjust(left=.08, right=.97, bottom=.12, top=.97)
+        self.prepare_colors(payloads)
         details = []
-        for row, name in enumerate(shown):
-            record = self.records[name]
-            feature, fit = record['geometry'], record['fit']
-            result = self.converted.get(name) if converted_view else None
+        extents = []
+        for row, payload in enumerate(payloads):
+            name, record, result = payload['name'], payload['record'], payload['result']
+            feature = record['geometry']
             angles = result['angles'] if result else self.record_angles(record, self.frame)
-            values = (name, *(self.angle(a) for a in angles),
-                      f'{fit.rms_mm*1000:.5g}' if fit else
-                      (f"{record['center_fit']['rms_mm']*1000:.5g}" if record.get('center_fit') else
-                       (f"{record['full_quality']['rms_mm']*1000:.5g}" if record.get('full_quality') else '—')), result['scope'] if result else record['scope'])
-            for col, text in enumerate(values):
-                self.results.setItem(row, col, QTableWidgetItem(text))
-            points = result['points'] if result else feature.preview
-            color = COLORS[row % len(COLORS)]
-            if points is not None:
-                points = points[::max(1, (len(points)+2499)//2500)]
-                self.ax.scatter(*points.T, s=5, color=color, label=name)
-                if feature.kind == '平面' and not result and len(points) >= 3:
-                    normal = feature.direction
+            quality = record.get('quality')
+            values = (name, *(self.angle(angle) for angle in angles),
+                      f"{quality['rms_mm']*1000:.6g}" if quality else '—',
+                      f"{quality['pv_mm']*1000:.6g}" if quality else '—',
+                      f"{quality['input_count']:,}" if quality else '—',
+                      f"{quality['retained_count']:,}" if quality else '—',
+                      ' · '.join(quality['warnings']) or '无' if quality else '—',
+                      result['scope'] if result else record['scope'])
+            for column, text in enumerate(values):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text if column == 7 else (quality['definition'] if quality else text))
+                self.results.setItem(row, column, item)
+            points, color = payload['points'], payload['color']
+            extents.extend((points.min(axis=0), points.max(axis=0), payload['center']))
+            if payload['has_cloud']:
+                self.ax.scatter(*points.T, s=5, depthshade=False, label=name, **self.scatter_colors(payload))
+                if feature.kind == '平面' and len(points) >= 3:
+                    normal = payload['direction']
                     tangent = np.eye(3)[np.argmin(abs(normal))]
                     tangent -= (tangent @ normal)*normal
                     tangent /= np.linalg.norm(tangent)
                     axes = np.stack((tangent, np.cross(normal, tangent)))
-                    projected = (points-feature.point)@axes.T
-                    lo, hi = projected.min(axis=0), projected.max(axis=0)
-                    uv = np.array([[lo[0],lo[1]],[lo[0],hi[1]],[hi[0],lo[1]],[hi[0],hi[1]]])
-                    patch = feature.point+uv@axes
-                    self.ax.plot_surface(*patch.T.reshape(3,2,2),color=color,alpha=.2)
-            if not result:
-                self.ax.scatter(*feature.point, color=color, s=30)
-                self.ax.text(*feature.point, name)
-                if feature.direction is not None:
-                    span = max(np.ptp(points,axis=0).max()*.25, .1) if points is not None else 1
-                    self.ax.quiver(*feature.point, *(feature.direction*span), color=color)
-            else:
+                    projected = (points-payload['center'])@axes.T
+                    low, high = projected.min(axis=0), projected.max(axis=0)
+                    uv = np.array([[low[0],low[1]],[low[0],high[1]],[high[0],low[1]],[high[0],high[1]]])
+                    patch = payload['center']+uv@axes
+                    self.ax.plot_surface(*patch.T.reshape(3,2,2),
+                        color='#9ca3af' if self.color_mode.currentIndex() else color, alpha=.12)
+            self.ax.scatter(*payload['center'], color=color, s=25)
+            self.ax.text(*payload['center'], name)
+            if payload['direction'] is not None:
+                span = max(np.ptp(points,axis=0).max()*.25, .1)
+                self.ax.quiver(*payload['center'], *(payload['direction']*span), color=color)
+                extents.append(payload['center']+payload['direction']*span)
+            if result:
                 for key, marker in (('maximum','^'),('minimum','v')):
                     self.ax.scatter(*result[key], marker=marker,color='black',s=50)
                 details.append(name+' · '+result['scope']+'\n最高 XYZ′ '+str(result['maximum'])+
-                               ' mm；最低 XYZ′ '+str(result['minimum'])+
-                               f" mm；Rx {self.angle(angles[0])} {unit}，Ry {self.angle(angles[1])} {unit}")
+                               ' mm，最低 XYZ′ '+str(result['minimum'])+
+                               f" mm，Rx {self.angle(angles[0])} {unit}，Ry {self.angle(angles[1])} {unit}")
+            elif name in selected:
+                details.append(name+' · '+record['scope']+
+                    (' · 坐标预览 XYZ′ ' if payload['frame'] else ' · 代表点 XYZ ')+
+                    np.array2string(payload['center'],precision=6)+' mm'+
+                    (f" · 半径 {record['center_fit']['radius_mm']:.6g} mm" if record.get('center_fit') else ''))
+            if payload['has_cloud'] and name in selected:
+                total = quality['retained_count'] if quality else len(record['snapshot']['xyz'])
+                details.append(name+f" · 有效点 {total:,} · "+
+                    ('显示抽样 ' if len(points) < total else '显示 ')+f"{len(points):,} 点")
+            if quality and name in selected:
+                details.append(name+' · '+quality['definition']+' · 剔除 '+
+                    f"{quality['rejected_count']:,} 点"+
+                    (' · '+' · '.join(quality['warnings']) if quality['warnings'] else ''))
         if self.frame:
             basis = np.eye(3) if converted_view else self.frame['basis']
             origin = np.zeros(3) if converted_view else self.frame['origin']
             for axis, color, vector in zip('XYZ',('red','green','blue'),basis):
                 self.ax.quiver(*origin,*vector,color=color)
                 self.ax.text(*(origin+vector),axis+'′',color=color)
-        suffix = '′' if converted_view else ''
+        if extents:
+            low, high = np.min(extents, axis=0), np.max(extents, axis=0)
+            center = (low+high)/2
+            radius = max(float(np.max(high-low))*.58, 1e-4)
+            self.ax.set(xlim=(center[0]-radius, center[0]+radius),
+                        ylim=(center[1]-radius, center[1]+radius),
+                        zlim=(center[2]-radius, center[2]+radius))
+            self.ax.set_box_aspect((1, 1, 1))
+        suffix = '′' if converted_view and self.frame else ''
         self.ax.set(xlabel='X'+suffix+' (mm)',ylabel='Y'+suffix+' (mm)',zlabel='Z'+suffix+' (mm)')
         self.ax.view_init(elev=camera[0],azim=camera[1])
         self.ax.set_visible(self.view.currentIndex() == 0)
         self.projection.set_visible(self.view.currentIndex() != 0)
         if self.view.currentIndex():
-            self.draw_projection(shown, converted_view)
-        self.figure.subplots_adjust(left=.08, right=.97, bottom=.12, top=.97)
+            self.draw_projection(payloads)
         self.canvas.draw_idle()
-        if not converted_view:
-            for name in selected:
-                record = self.records[name]
-                feature = record['geometry']
-                details.append(name+' · '+record['scope']+' · 代表点 XYZ '+np.array2string(feature.point,precision=6)+' mm'+
-                    (f" · 半径 {record['center_fit']['radius_mm']:.6g} mm" if record.get('center_fit') else ''))
-        self.detail.setText('\n'.join(details) or
-            ('已选 '+ '、'.join(shown)+'。拟合成功，方向和代表点见三维视图。' if shown else '尚无特征。请从主控添加当前点集。'))
+        if self.color_mode.currentIndex() == 2 and shown:
+            details.append('多选共用统一色标，每个特征按自己的拟合几何计算残差。直线为非负正交距离。')
+        self.detail.setPlainText('\n'.join(details) or
+            ('已选 '+ '、'.join(shown)+'，测点与拟合方向见三维视图。' if shown else '尚无特征。请从主控添加当前点集。'))
         self.conversion_note.setText((self.frame['name'] if self.frame else '尚未建立坐标系')+
             ' · 已转换 '+str(len(self.converted))+' 个特征。抽样有效点的最高最低值仅覆盖已写入测点。')
-        has_result = any(n in self.converted for n in selected)
+        has_result = any(name in self.converted for name in selected)
         for button in (self.preview,self.csv,self.report):
             button.setEnabled(has_result)
 
-    def draw_projection(self, names, converted_view):
+    def draw_projection(self, payloads):
         ax = self.projection
         ax.clear()
         mode = self.view.currentIndex()
-        for index, name in enumerate(names):
-            record = self.records[name]
-            feature = record['geometry']
-            result = self.converted.get(name) if converted_view else None
-            points = result['points'] if result else feature.preview
-            if points is None:
-                points = feature.point[None, :]
-            points = points[::max(1, (len(points)+2499)//2500)]
+        for payload in payloads:
+            points = payload['points']
             if mode == 4:
-                if feature.kind != '平面':
+                if payload['residuals'] is None:
                     continue
-                if result:
-                    center = result['frame']['basis'] @ (feature.point-result['frame']['origin'])
-                    normal = result['frame']['basis'] @ feature.direction
-                else:
-                    center, normal = feature.point, feature.direction
-                ax.scatter(np.arange(len(points)), (points-center)@normal*1000,
-                           s=7, color=COLORS[index%len(COLORS)], label=name)
+                ax.scatter(np.arange(len(points)), payload['residuals']*1000,
+                           s=7, label=payload['name'], **self.scatter_colors(payload))
             else:
                 i, j = ((0,1),(0,2),(1,2))[mode-1]
-                ax.scatter(points[:,i], points[:,j], s=7, color=COLORS[index%len(COLORS)],label=name)
+                ax.scatter(points[:,i], points[:,j], s=7, label=payload['name'], **self.scatter_colors(payload))
         if mode == 4:
-            ax.set(xlabel='显示测点序号', ylabel='法向残差 (µm)')
+            ax.set(xlabel='显示测点序号', ylabel='拟合残差 (µm)')
             ax.axhline(0, color='#64748b', linewidth=.8)
         else:
             i, j = ((0,1),(0,2),(1,2))[mode-1]
@@ -718,6 +871,15 @@ class GenericPlaneFitModule:
                     'Ry：'+('不可定义' if result['angles'][1] is None else f"{result['angles'][1]*UNITS[unit]:.9g} {unit}"))
                 if result['scope']=='抽样有效点':
                     text+='\n极值仅覆盖已写入测点，未导入点可能包含更高或更低点。'
+                quality = result.get('quality')
+                if quality:
+                    text += (f"\n残差定义：{quality['definition']}\n"
+                             f"拟合 RMS：{quality['rms_mm']*1000:.9g} µm\n"
+                             f"残差 PV：{quality['pv_mm']*1000:.9g} µm\n"
+                             f"拟合前点数：{quality['input_count']:,}\n"
+                             f"拟合后点数：{quality['retained_count']:,}\n"
+                             f"剔除点数：{quality['rejected_count']:,}\n"
+                             "质量警告："+(' · '.join(quality['warnings']) or '无'))
                 text += '\n输入和处理记录：\n'+json.dumps(result['provenance'],ensure_ascii=False,indent=2,
                     default=lambda v: v.tolist() if isinstance(v,(np.ndarray,np.generic)) else str(v))
                 sections.append('<pre>'+escape(text)+'</pre>')
@@ -747,7 +909,8 @@ class GenericPlaneFitModule:
                 payload['features'][name] = dict(kind=feature.kind, point_mm=feature.point,
                     direction=feature.direction, scope=record['scope'], snapshot=record['snapshot'],
                     operands=record.get('operands'), angles_deg=self.record_angles(record, frame),
-                    rms_mm=fit.rms_mm if fit else None, center_fit=record.get('center_fit'),
+                    rms_mm=record['quality']['rms_mm'] if record.get('quality') else None,
+                    center_fit=record.get('center_fit'), quality=record.get('quality'),
                     full_quality=record.get('full_quality'))
             with tempfile.TemporaryDirectory(dir=Path(path).parent) as folder:
                 target=Path(folder)/'features.json'

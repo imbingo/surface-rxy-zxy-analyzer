@@ -1,5 +1,5 @@
 #ifndef ExtensionVersion
-  #define ExtensionVersion "1.6.1"
+  #define ExtensionVersion "1.6.2"
 #endif
 
 [Setup]
@@ -20,6 +20,7 @@ WizardStyle=modern
 [Files]
 Source: "..\extensions\generic-plane-fit\extension.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\extensions\generic-plane-fit\__init__.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\extensions\generic-plane-fit\quality.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\extensions\generic-plane-fit\engine.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\extensions\generic-plane-fit\module.py"; DestDir: "{app}"; Flags: ignoreversion
 

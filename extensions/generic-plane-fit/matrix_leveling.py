@@ -129,6 +129,7 @@ class MatrixSource(DataIOMixin):
         return (info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino)
 
     def blocks(self, progress):
+        self.rows = self.valid = self.selected = 0
         columns = np.arange(self.layout['ncols'])
         x_values = self.origin[0] + columns * self.pitch_mm[0]
         x_allowed = np.ones(len(columns), dtype=bool)
@@ -258,7 +259,24 @@ def execute_leveling(job, output, report):
         if mode == 'feature_plane':
             if base.stat() != base.stamp:
                 raise ValueError('拟合期间源文件发生变化。')
-            result = dict(status='success', point=a_fit.center.tolist(), normal=normal.tolist(), count=a_fit.count, rms_mm=a_rms)
+            low, high = np.inf, -np.inf
+            z_low, z_high = np.inf, -np.inf
+            for points in base.blocks(_stage_progress(report, 'A · 全量法向残差极值', 40, 95)):
+                distances = (points[:, :3]-a_fit.center) @ normal
+                low, high = min(low, float(distances.min())), max(high, float(distances.max()))
+                z_low, z_high = min(z_low, float(points[:, 2].min())), max(z_high, float(points[:, 2].max()))
+            eigenvalues = np.maximum(np.linalg.eigvalsh(a_fit.scatter), 0)
+            warnings = []
+            if eigenvalues[1] < eigenvalues[2]*1e-6:
+                warnings.append('测点在第二方向分布较窄，法向对噪声敏感。')
+            if eigenvalues[0] > eigenvalues[1]*.04:
+                warnings.append('法向散布较大，请检查选区是否包含多个面。')
+            quality = dict(rms_mm=a_rms, pv_mm=high-low, minimum_mm=low, maximum_mm=high,
+                           input_count=a_fit.count, retained_count=a_fit.count, rejected_count=0,
+                           definition='到拟合平面的有符号法向距离', warnings=warnings)
+            result = dict(status='success', point=a_fit.center.tolist(), normal=normal.tolist(),
+                          count=a_fit.count, rms_mm=a_rms, quality=quality,
+                          z_min_mm=z_low, z_max_mm=z_high, source=base.provenance())
             (output / 'run.json').write_text(json.dumps(result, allow_nan=False), encoding='utf-8')
             report(100, '全量基准面拟合完成')
             return

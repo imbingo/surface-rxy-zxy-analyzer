@@ -23,9 +23,11 @@ def self_check():
     sphere_ok = bool(np.allclose(sphere['center_mm'], center) and np.isclose(sphere['radius_mm'], 1))
     circle_ok = bool(np.allclose(circle['center_mm'], center) and np.isclose(circle['radius_mm'], 1))
     removal_ok = _check_feature_removal()
-    return {'ok': removal_ok and fit.rx_deg is None and fit.ry_deg == -90.0 and sphere_ok and circle_ok,
+    quality_ok = _check_quality()
+    return {'ok': quality_ok and removal_ok and fit.rx_deg is None and fit.ry_deg == -90.0 and sphere_ok and circle_ok,
             'normal': fit.normal.tolist(), 'sphere_center_ok': sphere_ok, 'circle_center_ok': circle_ok,
-            'feature_removal_ok': removal_ok}
+            'feature_removal_ok': removal_ok, 'feature_coloring_ok': removal_ok,
+            'fit_quality_ok': quality_ok}
 
 def _check_feature_removal():
     """Exercise the real delete button in the installed host's Qt runtime."""
@@ -63,6 +65,13 @@ def _check_feature_removal():
         module.sources[0].setCurrentText('A')
         module.origin.setCurrentText('A')
         module.build_frame()
+        for mode in (1, 2, 0, 2):
+            module.color_mode.setCurrentIndex(mode)
+            app.processEvents()
+            if len(module.figure.axes) != 3:
+                raise ValueError('着色切换后绘图区域数量异常。')
+        if module.colorbar is None:
+            raise ValueError('拟合残差色标未显示。')
         module.remove.click()
         app.processEvents()
         if set(module.records) != {'B'} or module.frame is not None:
@@ -71,7 +80,7 @@ def _check_feature_removal():
         module.remove.click()
         module.remove.click()
         app.processEvents()
-        return not module.records and module.table.rowCount() == 0
+        return not module.records and module.table.rowCount() == 0 and module.colorbar is None
     finally:
         module.figure.clear()
         panel.close()
@@ -79,3 +88,16 @@ def _check_feature_removal():
         panel.deleteLater()
         sidebar.deleteLater()
         app.processEvents()
+
+
+def _check_quality():
+    from .alignment import measured
+    from .quality import evaluate
+    t = np.linspace(-5., 5., 30)
+    points = np.column_stack((t, .002*np.sin(t), .001*np.cos(t)))
+    feature = measured('直线', dict(xyz=points, frame_id='check', import_info={}))
+    reference = np.linalg.norm(np.cross(points-feature.point, feature.direction), axis=1)
+    quality = evaluate(feature, points, len(points)+1)
+    return bool(np.isclose(quality['rms_mm'], np.sqrt(np.mean(reference**2))) and
+                np.isclose(quality['pv_mm'], np.ptp(reference)) and
+                quality['rejected_count'] == 1)
