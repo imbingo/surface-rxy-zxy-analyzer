@@ -472,3 +472,35 @@ def test_two_point_line_and_empty_roi_snapshot_guards(workspace,tmp_path):
     window.module_buttons[-1].click()
     module.name.setText('无表头点');module.add.click();wait(app,window)
     np.testing.assert_allclose(module.records['无表头点']['geometry'].point,[6,7,8])
+
+
+def test_frame_origin_and_axes_visible_at_large_offsets_and_after_conversion(workspace,tmp_path):
+    app,window,module=workspace
+    window.module_buttons[-1].click()
+    module.add_coordinate_point('远处测点',[10000.,20000.,30000.])
+    module.origin.setCurrentText('指定 XYZ')
+    for field,value in zip(module.origin_inputs,[9000.,18000.,27000.]): field.setValue(value)
+    module.axes[0].setCurrentText('+X');module.axes[1].setCurrentText('+Y')
+    module.apply.click();assert module.frame is not None
+    for step in [1,3]:
+        module.workflow.setCurrentIndex(step)
+        display=module._frame_display
+        assert display is not None
+        expected_origin=np.zeros(3) if step==3 else module.frame['origin']
+        expected_basis=np.eye(3) if step==3 else module.frame['basis']
+        np.testing.assert_allclose(display['origin'],expected_origin)
+        np.testing.assert_allclose(display['basis'],expected_basis)
+        assert display['length']>1
+        labels={t.get_text() for t in module.ax.texts}
+        assert {'O′','X′','Y′','Z′'} <= labels
+        for axis,get_limits in enumerate((module.ax.get_xlim,module.ax.get_ylim,module.ax.get_zlim)):
+            low,high=get_limits()
+            coords=np.vstack((display['origin'],display['label_ends']))[:,axis]
+            assert low < coords.min() <= coords.max() < high
+        for mode in (1,2,3):
+            module.view.setCurrentIndex(mode)
+            assert 'O′' in {t.get_text() for t in module.projection.texts}
+        module.view.setCurrentIndex(0)
+        capture(app,window,'coordinate-frame-'+str(step)+'.png')
+    module.axes[0].setCurrentText('-X')
+    assert module.frame is None and module._frame_display is None

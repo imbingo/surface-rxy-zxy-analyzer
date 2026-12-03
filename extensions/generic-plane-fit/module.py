@@ -804,16 +804,32 @@ class GenericPlaneFitModule:
                 details.append(name+' · '+quality['definition']+' · 剔除 '+
                     f"{quality['rejected_count']:,} 点"+
                     (' · '+' · '.join(quality['warnings']) if quality['warnings'] else ''))
+        self._frame_display = None
         if self.frame:
             basis = np.eye(3) if converted_view else self.frame['basis']
             origin = np.zeros(3) if converted_view else self.frame['origin']
-            for axis, color, vector in zip('XYZ',('red','green','blue'),basis):
-                self.ax.quiver(*origin,*vector,color=color)
-                self.ax.text(*(origin+vector),axis+'′',color=color)
+            bounds = np.vstack([*extents, origin])
+            span = float(np.ptp(bounds, axis=0).max())
+            length = span*.18 if span > 1e-8 else 1.
+            ends = origin + basis*length
+            label_ends = origin + basis*length*1.15
+            self._frame_display = dict(origin=origin.copy(), basis=basis.copy(),
+                                       length=length, ends=ends, label_ends=label_ends)
+            self.ax.scatter(*origin, marker='D', color='#111827', s=42, depthshade=False)
+            self.ax.text(*(origin-length*.28), 'O′', color='#111827', fontweight='bold',
+                         fontsize=11,bbox=dict(facecolor='white',edgecolor='none',alpha=.8,pad=1))
+            for axis, color, vector, end in zip('XYZ',('#dc2626','#16803c','#2563eb'),basis,label_ends):
+                self.ax.quiver(*origin,*(vector*length),color=color,linewidth=2.2,
+                               arrow_length_ratio=.18)
+                self.ax.text(*end,axis+'′',color=color,fontweight='bold')
+            extents.extend([origin-length*.35, *label_ends])
+            self.ax.text2D(.02,.97,self.frame['name']+' · O′ / X′ Y′ Z′',
+                           transform=self.ax.transAxes,fontsize=9,va='top')
         if extents:
             low, high = np.min(extents, axis=0), np.max(extents, axis=0)
             center = (low+high)/2
-            radius = max(float(np.max(high-low))*.58, 1e-4)
+            radius = float(np.max(high-low))*.58
+            radius = radius if radius > 1e-8 else 1.
             self.ax.set(xlim=(center[0]-radius, center[0]+radius),
                         ylim=(center[1]-radius, center[1]+radius),
                         zlim=(center[2]-radius, center[2]+radius))
@@ -856,6 +872,21 @@ class GenericPlaneFitModule:
         else:
             i, j = ((0,1),(0,2),(1,2))[mode-1]
             ax.set(xlabel='XYZ'[i]+' (mm)',ylabel='XYZ'[j]+' (mm)',aspect='equal')
+        frame = self._frame_display
+        if mode != 4 and frame is not None:
+            i,j = ((0,1),(0,2),(1,2))[mode-1]
+            origin = frame['origin'][[i,j]]
+            ax.scatter(*origin,marker='D',color='#111827',s=35,zorder=6)
+            ax.annotate('O′',origin,xytext=(-12,-12),textcoords='offset points',fontweight='bold')
+            for axis,color,end in zip('XYZ',('#dc2626','#16803c','#2563eb'),frame['ends']):
+                target=end[[i,j]]
+                if np.linalg.norm(target-origin) <= frame['length']*1e-8:
+                    ax.annotate(axis+'′ ⊙',origin,xytext=(8,10),textcoords='offset points',color=color)
+                    continue
+                ax.annotate('',target,xytext=origin,arrowprops=dict(arrowstyle='->',color=color,lw=2))
+                ax.annotate(axis+'′',target,xytext=(4,4),textcoords='offset points',color=color,fontweight='bold')
+            ax.set_xlim(getattr(self.ax,'get_'+'XYZ'[i].lower()+'lim')())
+            ax.set_ylim(getattr(self.ax,'get_'+'XYZ'[j].lower()+'lim')())
         ax.grid(alpha=.2)
         handles, labels = ax.get_legend_handles_labels()
         if handles:
