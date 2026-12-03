@@ -185,9 +185,9 @@ class ModuleHost:
         """Detach the current XYZ selection in its mapped coordinate frame."""
         return self.__window._current_xyz_selection_record()
 
-    def current_height_matrix_selection_snapshot(self):
+    def current_height_matrix_selection_snapshot(self, *, min_points=3):
         """Detach an XYZ selection, optionally allowing uncropped sampled height matrices."""
-        return self.__window._current_xyz_selection_record(allow_height_matrix=True, allow_processed=True)
+        return self.__window._current_xyz_selection_record(allow_height_matrix=True, allow_processed=True, min_points=min_points)
 
     def current_layer_snapshot(self):
         record = self.__window._current_gap_record()

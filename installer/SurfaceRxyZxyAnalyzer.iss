@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "5.1.2"
+  #define AppVersion "5.1.3"
 #endif
 
 #define AppName "面型及Rxy分析工具"

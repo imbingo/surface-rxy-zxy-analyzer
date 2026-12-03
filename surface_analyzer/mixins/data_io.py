@@ -1382,7 +1382,7 @@ class DataIOMixin:
         不再命中第一组数值行就立即返回，而是比较多个候选区，避免把设备参数表误认成数据。"""
         candidates = []
         run = None
-        min_data_rows = 3
+        min_data_rows = 1 if layout_mode == 'point_table' else 3
         header_candidate = None
         matrix_metadata = matrix_metadata or {}
         expected_cols = matrix_metadata.get('expected_cols')
@@ -3948,7 +3948,7 @@ class DataIOMixin:
 
         def finish_run():
             nonlocal best, run
-            if run is not None and len(run['rows']) >= 3:
+            if run is not None and len(run['rows']) >= 1:
                 score = len(run['rows']) * run['ncols']
                 if best is None or score > best['score']:
                     best = dict(run, score=score)
@@ -3999,7 +3999,7 @@ class DataIOMixin:
         finish_run()
 
         if best is None:
-            raise ValueError("Excel中未找到至少连续3行、每行至少含3个数值字段的XYZ点表数据区。")
+            raise ValueError("Excel中未找到有效的XYZ点表数据行（每行至少三个数值字段）。")
         header_info = best.get('header')
         columns = (list(header_info['tokens']) if header_info else
                    [f'Col{i+1}' for i in range(best['ncols'])])
@@ -5162,8 +5162,8 @@ class DataIOMixin:
             temp_df = temp_df.dropna(subset=['X', 'Y', 'Z'])
             self._import_ui_stage(91, '正在校验有效坐标并转换物理单位')
 
-            if len(temp_df) < 3:
-                raise ValueError("有效数据点少于 3 个，请检查列映射与单位选择。")
+            if len(temp_df) < 1:
+                raise ValueError("没有有效数据点，请检查列映射与单位选择。")
             self.import_info['valid_rows'] = int(len(temp_df))
             self.import_info['original_valid_points'] = int(
                 self.import_info.get('original_valid_points') or len(temp_df))

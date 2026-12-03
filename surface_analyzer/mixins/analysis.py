@@ -12,7 +12,7 @@ from ..workers import TaskCancelled
 
 
 class AnalysisMixin:
-    def _current_xyz_selection_record(self, *, allow_height_matrix=False, allow_processed=False):
+    def _current_xyz_selection_record(self, *, allow_height_matrix=False, allow_processed=False, min_points=3):
         if self._task_thread is not None or self._pending_sigma_reanalysis:
             raise ValueError('请等待主控后台处理结束后再写入。')
         info = self.import_info
@@ -36,8 +36,10 @@ class AnalysisMixin:
                for roi in shapes):
             raise ValueError('请使用原始投影中的矩形 ROI，关闭智能抓面或残差选区。')
         indices = self.active_idx
-        if indices is None or len(indices) < 3:
-            raise ValueError('当前有效点少于 3 个，请调整 ROI 或恢复删点。')
+        if min_points not in (1, 2, 3):
+            raise ValueError('不支持的最少测点数。')
+        if indices is None or len(indices) < min_points:
+            raise ValueError(f'当前有效点少于 {min_points} 个，请调整 ROI 或恢复删点。')
         if not getattr(self, '_point_selection_ready', False):
             raise ValueError('当前点集选择尚未完成，请检查主控分析状态。')
 

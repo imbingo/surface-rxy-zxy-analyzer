@@ -14,7 +14,7 @@ from PyQt6.QtCore import QPointF, QSignalBlocker, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QHeaderView, QPlainTextEdit, QDoubleSpinBox, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QTabBar,
+    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QTabBar,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from .quality import evaluate as evaluate_quality, residuals as geometric_residuals
@@ -95,7 +95,7 @@ class GenericPlaneFitModule:
         self.name.setPlaceholderText('特征名称（可自动命名）')
         layout.addWidget(self.name)
         self.kind = QComboBox()
-        self.kind.addItems(('平面', '直线', '圆', '球', '测点集'))
+        self.kind.addItems(('平面', '直线', '圆', '球', '点（已有坐标）', '测点集'))
         layout.addWidget(self.kind)
         self.reject = QCheckBox('拟合平面时剔除异常点')
         layout.addWidget(self.reject)
@@ -103,6 +103,9 @@ class GenericPlaneFitModule:
         self.add.setObjectName('accentBtn')
         self.add.clicked.connect(self.add_current)
         layout.addWidget(self.add)
+        self.input_point = QPushButton('输入坐标点')
+        self.input_point.clicked.connect(self.open_point_dialog)
+        layout.addWidget(self.input_point)
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(('特征', '类型', '测点数', '状态'))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -120,7 +123,7 @@ class GenericPlaneFitModule:
         layout.addWidget(self.remove)
         self.note = label('')
         layout.addWidget(self.note)
-        self.host.register_task_controls((self.add, self.remove, self.name, self.kind, self.reject, self.table))
+        self.host.register_task_controls((self.add, self.input_point, self.remove, self.name, self.kind, self.reject, self.table))
         return parent
 
     def build_panel(self):
@@ -304,12 +307,73 @@ class GenericPlaneFitModule:
             index += 1
         return f'{kind} {index}'
 
+    def add_coordinate_point(self, name, coordinates, frame=None):
+        name = self.unique_name('点', name)
+        coordinates = np.asarray(coordinates, dtype=float)
+        if coordinates.shape != (3,) or not np.isfinite(coordinates).all():
+            raise ValueError('请输入三个有限的 XYZ 坐标。')
+        point = coordinates.copy()
+        source = '机器坐标系'
+        if frame is not None:
+            point = coordinates @ frame['basis'] + frame['origin']
+            source = frame['name']
+        snapshot = dict(xyz=point[None, :], frame_id='manual-machine', source_path='',
+            import_info={'selection_processed': True}, filter={}, roi={}, transform_pipeline=(),
+            manual_deletion={'deleted_point_indices': np.array([], dtype=int)},
+            point_indices=np.array([0]), coordinate_input=dict(source='手动输入',
+                frame=source, xyz_mm=coordinates.copy(),
+                basis=frame['basis'].copy() if frame else np.eye(3),
+                origin=frame['origin'].copy() if frame else np.zeros(3)))
+        self.records[name] = dict(geometry=Feature('点', snapshot['frame_id'], point,
+            preview=point[None, :]), snapshot=snapshot, fit=None, quality=None,
+            scope='手动输入 · '+source+' · 直接定义，无拟合质量')
+        self.refresh(select=name)
+        self.message('已添加坐标点 '+name+'。')
+
+    def open_point_dialog(self):
+        dialog = QDialog(self.table)
+        dialog.setWindowTitle('输入坐标点')
+        form = QFormLayout(dialog)
+        name = QLineEdit()
+        form.addRow('特征名称', name)
+        source = QComboBox()
+        source.addItem('机器坐标系')
+        frame = None if self.frame is None else dict(self.frame)
+        if frame:
+            source.addItem(frame['name']+'（当前已建坐标系）')
+        form.addRow('输入坐标所属坐标系', source)
+        fields = []
+        for axis in 'XYZ':
+            field = QDoubleSpinBox()
+            field.setRange(-1e9, 1e9)
+            field.setDecimals(9)
+            field.setSuffix(' mm')
+            fields.append(field)
+            form.addRow(axis, field)
+        form.addRow(label('直接定义点，不进行拟合。所填坐标会按选定坐标系保存并换算到机器坐标。'))
+        error = label('')
+        form.addRow(error)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        def accept():
+            try:
+                self.add_coordinate_point(name.text(), [f.value() for f in fields],
+                                          frame if source.currentIndex() else None)
+            except ValueError as exc:
+                error.setText(str(exc))
+                return
+            dialog.accept()
+        buttons.accepted.connect(accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        dialog.exec()
+
     def add_current(self):
         try:
             getter = getattr(self.host, 'current_height_matrix_selection_snapshot',
                              self.host.current_xyz_selection_snapshot)
-            snapshot = getter()
             kind = self.kind.currentText()
+            snapshot = (getter(min_points=1) if kind == '点（已有坐标）' else
+                        getter(min_points=2) if kind == '直线' else getter())
             name = self.unique_name(kind, self.name.text())
         except ValueError as exc:
             self.message(str(exc))
@@ -337,6 +401,11 @@ class GenericPlaneFitModule:
                 geometry = Feature(kind, snapshot['frame_id'], np.array(result['point']), np.array(result['normal']))
                 scope = '全量原文件'
                 full_quality = result
+            elif kind == '点（已有坐标）':
+                if len(xyz) != 1:
+                    raise ValueError('点特征需要恰好一个有效点，请在主控选取一个点；多个点请分别添加。')
+                geometry = Feature('点', snapshot['frame_id'], xyz[0].copy())
+                scope = '主控写入单点 · 直接定义，无拟合质量'
             elif kind == '测点集':
                 geometry = Feature(kind, snapshot['frame_id'], xyz.mean(axis=0))
             elif kind in ('圆', '球'):
@@ -444,7 +513,7 @@ class GenericPlaneFitModule:
             count = len(record['snapshot']['xyz']) if record['snapshot'] else 0
             if record.get('full_quality'):
                 count = record['full_quality']['count']
-            status = '已构造' if record['snapshot'] is None else ('已写入' if record['geometry'].kind == '测点集' else '已拟合')
+            status = '已定义' if record['geometry'].kind == '点' else ('已构造' if record['snapshot'] is None else ('已写入' if record['geometry'].kind == '测点集' else '已拟合'))
             for col, text in enumerate((name, record['geometry'].kind, f'{count:,}' if count else '—', status)):
                 item = QTableWidgetItem(text)
                 item.setToolTip(record['scope'])
@@ -539,7 +608,8 @@ class GenericPlaneFitModule:
                     provenance = dict(source=snapshot['source_path'], import_info=snapshot['import_info'],
                         filter=snapshot['filter'], roi=snapshot['roi'], transform_pipeline=snapshot['transform_pipeline'],
                         deleted_point_indices=snapshot['manual_deletion']['deleted_point_indices'],
-                        fit_rejection=snapshot.get('fit_rejection'), included_points=len(snapshot['xyz']))
+                        fit_rejection=snapshot.get('fit_rejection'), coordinate_input=snapshot.get('coordinate_input'),
+                        included_points=len(snapshot['xyz']))
                     points = (snapshot['xyz']-frame['origin']) @ frame['basis'].T
                     low, high = points[points[:, 2].argmin()], points[points[:, 2].argmax()]
                     angles = self.record_angles(record, frame)
@@ -872,6 +942,8 @@ class GenericPlaneFitModule:
                 if result['scope']=='抽样有效点':
                     text+='\n极值仅覆盖已写入测点，未导入点可能包含更高或更低点。'
                 quality = result.get('quality')
+                if not quality:
+                    text += '\n拟合质量：不适用（直接定义或未拟合特征）'
                 if quality:
                     text += (f"\n残差定义：{quality['definition']}\n"
                              f"拟合 RMS：{quality['rms_mm']*1000:.9g} µm\n"

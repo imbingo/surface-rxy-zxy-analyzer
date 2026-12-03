@@ -362,3 +362,99 @@ def test_sampled_matrix_uses_full_file_for_pv_counts_and_color_range(workspace,t
     expected=max(abs(quality['minimum_mm']),abs(quality['maximum_mm']))*1000
     assert module.color_norm.vmax==pytest.approx(expected)
     assert int(module.results.item(0,5).text().replace(',',''))==matrix.size
+
+
+@pytest.mark.parametrize('primary,secondary', [('X','Y'),('Y','Z'),('Z','X')])
+def test_coordinate_points_build_all_axes_and_convert(workspace,tmp_path,primary,secondary):
+    import json
+    app,window,module=workspace
+    for name,point in [('P1',[10.,20.,30.]),('P2',[20.,20.,30.]),('P3',[10.,40.,30.])]:
+        module.add_coordinate_point(name,point)
+    module.construct_kind.setCurrentText('三点平面')
+    for c,n in zip(module.operands,['P1','P2','P3']): c.setCurrentText(n)
+    module.construct_name.setText('三点基准面');module.construct_button.click()
+    module.construct_kind.setCurrentText('两点连线')
+    for c,n in zip(module.operands,['P1','P2']): c.setCurrentText(n)
+    module.construct_name.setText('两点定向');module.construct_button.click()
+    module.sources[0].setCurrentText('三点基准面')
+    module.sources[1].setCurrentText('两点定向')
+    module.axes[0].setCurrentText('+'+primary)
+    module.axes[1].setCurrentText('+'+secondary)
+    module.origin.setCurrentText('P1');module.apply.click()
+    assert module.frame is not None
+    frame=dict(module.frame)
+    np.testing.assert_allclose(frame['basis']['XYZ'.index(primary)],[0,0,1])
+    np.testing.assert_allclose(frame['basis']@frame['basis'].T,np.eye(3))
+    assert np.linalg.det(frame['basis'])==pytest.approx(1)
+    module.add_coordinate_point('Local',[1.,2.,3.],frame)
+    np.testing.assert_allclose(module.records['Local']['geometry'].point,[1.,2.,3.]@frame['basis']+frame['origin'])
+    assert module.records['Local']['quality'] is None
+    select(module,{'Local'});module.convert_selected();wait(app,window)
+    np.testing.assert_allclose(module.converted['Local']['points'],[[1,2,3]])
+    path=tmp_path/'point-report.html'
+    with patch.object(type(module.host),'save_path',return_value=str(path)):
+        module.export_report();wait(app,window)
+    assert '手动输入' in path.read_text(encoding='utf-8')
+    capture(app,window,'coordinate-points-'+primary+'.png')
+    with pytest.raises(ValueError): module.add_coordinate_point('Local',[0,0,0])
+    with pytest.raises(ValueError): module.add_coordinate_point('Invalid',[float('nan'),0,0])
+
+
+def test_single_point_file_and_main_roi_point_feature(workspace,tmp_path):
+    app,window,module=workspace
+    add_points(app,window,module,tmp_path,'球心坐标',np.array([[12.,23.,34.]]),'点（已有坐标）')
+    record=module.records['球心坐标']
+    assert record['geometry'].kind=='点' and record['quality'] is None
+    np.testing.assert_allclose(record['geometry'].point,[12,23,34])
+    module.kind.setCurrentText('平面');module.name.setText('不能拟合平面');module.add.click();wait(app,window)
+    assert '不能拟合平面' not in module.records
+    xyz=np.array([[0.,0,0],[1,0,0],[0,1,0],[1,1,0]])
+    add_points(app,window,module,tmp_path,'面',xyz)
+    window.manual_mask[:]=False;window.manual_mask[2]=True
+    window.update_analysis();wait(app,window)
+    module.kind.setCurrentText('点（已有坐标）');module.name.setText('选中单点');module.add.click();wait(app,window)
+    np.testing.assert_allclose(module.records['选中单点']['geometry'].point,[0,1,0])
+    capture(app,window,'single-point.png')
+
+
+def test_manual_point_dialog_and_excel_single_point(workspace,tmp_path):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLineEdit, QDoubleSpinBox
+    import pandas as pd
+    app,window,module=workspace
+    module.workflow.setCurrentIndex(0)
+    def fill():
+        dialog=app.activeModalWidget()
+        assert isinstance(dialog,QDialog)
+        dialog.findChild(QLineEdit).setText('手输球心')
+        for field,value in zip(dialog.findChildren(QDoubleSpinBox),[1.25,-2.5,3.75]):
+            field.setValue(value)
+        destination=os.environ.get('FEATURE_QA_SCREENSHOTS')
+        if destination:
+            app.processEvents()
+            assert dialog.grab().save(str(Path(destination)/'coordinate-point-dialog.png'))
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+    QTimer.singleShot(100,fill)
+    module.input_point.click()
+    np.testing.assert_allclose(module.records['手输球心']['geometry'].point,[1.25,-2.5,3.75])
+    path=tmp_path/'single.xlsx'
+    pd.DataFrame({'X (mm)':[3.],'Y (mm)':[4.],'Z (mm)':[5.]}).to_excel(path,index=False)
+    window.module_buttons[0].click();assert window.load_path(path);wait(app,window)
+    window.module_buttons[-1].click()
+    module.kind.setCurrentText('点（已有坐标）');module.name.setText('Excel点');module.add.click();wait(app,window)
+    np.testing.assert_allclose(module.records['Excel点']['geometry'].point,[3,4,5])
+
+
+def test_two_point_line_and_empty_roi_snapshot_guards(workspace,tmp_path):
+    app,window,module=workspace
+    add_points(app,window,module,tmp_path,'两点直线',np.array([[0.,0,0],[1.,2,3]]),'直线')
+    assert module.records['两点直线']['quality']['retained_count']==2
+    window.manual_mask[:]=False;window.update_analysis();wait(app,window)
+    module.kind.setCurrentText('点（已有坐标）');module.name.setText('空选区');module.add.click();wait(app,window)
+    assert '空选区' not in module.records
+    path=tmp_path/'single-no-header.txt'
+    path.write_text('6 7 8\n',encoding='utf-8')
+    window.module_buttons[0].click();assert window.load_path(path);wait(app,window)
+    window.module_buttons[-1].click()
+    module.name.setText('无表头点');module.add.click();wait(app,window)
+    np.testing.assert_allclose(module.records['无表头点']['geometry'].point,[6,7,8])

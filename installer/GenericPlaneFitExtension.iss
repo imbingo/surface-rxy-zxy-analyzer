@@ -1,5 +1,5 @@
 #ifndef ExtensionVersion
-  #define ExtensionVersion "1.6.2"
+  #define ExtensionVersion "1.6.3"
 #endif
 
 [Setup]

@@ -2865,14 +2865,16 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
             manual_deleted = int((~self.manual_mask).sum())
             idx = np.where(self.manual_mask)[0]
             self.last_roi_keep_count = None
-            if len(idx) < 3:
+            if len(idx) < 3 and not self._roi_is_active():
                 self.active_idx = idx
+                self._point_selection_ready = bool(len(idx))
+                self._analysis_z_full = np.asarray(tz, dtype=float).copy()
                 self.n_filtered = 0
                 self.last_metrics = None
                 self.current_coeffs = None
                 self.high_order_models = {}
                 self._clear_result_labels()
-                self._show_status("有效点少于 3 个，无法拟合平面。请点击[重置]恢复数据。", 10000)
+                self._show_status("有效点少于 3 个，未拟合平面；可写入拓展模块作为点特征。", 10000)
                 self.draw_plots(tx, ty, tz, roi_mask_all=roi_mask_all)
                 self.setup_selectors()
                 return
@@ -2886,6 +2888,8 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
                 self.last_roi_keep_count = int(len(idx))
                 if len(idx) < 3:
                     self.active_idx = idx
+                    self._point_selection_ready = bool(len(idx))
+                    self._analysis_z_full = np.asarray(tz, dtype=float).copy()
                     self.n_filtered = 0
                     self.last_metrics = None
                     self.current_coeffs = None
@@ -2894,7 +2898,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
                     self.lbl_filter_info.setText(
                         f"滤波剔除: 0 点 | 手动删除: {manual_deleted} 点 | ROI保留: {len(idx)} 点 | 参与拟合: {len(idx)} 点")
                     self._refresh_roi_ui(update=False, effective_roi_mask=roi_mask_all)
-                    self._show_status("ROI 内有效点少于 3 个，无法拟合平面。请调整或关闭 ROI。", 10000)
+                    self._show_status("ROI 内有效点少于 3 个，未拟合平面；可写入拓展模块作为点特征。", 10000)
                     self.draw_plots(tx, ty, tz, roi_mask_all=roi_mask_all)
                     self.setup_selectors()
                     return

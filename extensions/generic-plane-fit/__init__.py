@@ -24,10 +24,11 @@ def self_check():
     circle_ok = bool(np.allclose(circle['center_mm'], center) and np.isclose(circle['radius_mm'], 1))
     removal_ok = _check_feature_removal()
     quality_ok = _check_quality()
-    return {'ok': quality_ok and removal_ok and fit.rx_deg is None and fit.ry_deg == -90.0 and sphere_ok and circle_ok,
+    points_ok = _check_coordinate_points()
+    return {'ok': points_ok and quality_ok and removal_ok and fit.rx_deg is None and fit.ry_deg == -90.0 and sphere_ok and circle_ok,
             'normal': fit.normal.tolist(), 'sphere_center_ok': sphere_ok, 'circle_center_ok': circle_ok,
             'feature_removal_ok': removal_ok, 'feature_coloring_ok': removal_ok,
-            'fit_quality_ok': quality_ok}
+            'fit_quality_ok': quality_ok, 'coordinate_points_ok': points_ok}
 
 def _check_feature_removal():
     """Exercise the real delete button in the installed host's Qt runtime."""
@@ -101,3 +102,13 @@ def _check_quality():
     return bool(np.isclose(quality['rms_mm'], np.sqrt(np.mean(reference**2))) and
                 np.isclose(quality['pv_mm'], np.ptp(reference)) and
                 quality['rejected_count'] == 1)
+
+
+def _check_coordinate_points():
+    from .alignment import Feature, constructed, alignment
+    points = [Feature('点', 'check', np.array(p,dtype=float))
+              for p in ([0,0,0],[1,0,0],[0,1,0])]
+    plane = constructed('三点平面', points)
+    line = constructed('两点连线', points[:2])
+    return all(np.isclose(np.linalg.det(alignment(plane.direction,line.direction,'+'+a,'+'+b)),1)
+               for a,b in [('X','Y'),('Y','Z'),('Z','X')])
