@@ -174,3 +174,55 @@ def test_processed_selection_sphere_circle_and_failed_feature_preservation(works
     module.name.setText('Circle')
     module.add.click()
     assert len(module.records)==count and '名称已使用' in module.note.text()
+
+
+@pytest.mark.parametrize('step,removed', [
+    (0, {'A'}),
+    (1, {'A'}),
+    (2, {'A', 'B'}),
+    (3, {'A', 'B', 'AB'}),
+])
+def test_remove_selected_refreshes_references_before_render(workspace, tmp_path, step, removed):
+    app, window, module = workspace
+    x,y=np.meshgrid(np.arange(3.),np.arange(3.))
+    xyz=np.column_stack((x.ravel(),y.ravel(),np.zeros(x.size)))
+    for name, offset in [('A',0),('B',1)]:
+        add_points(app,window,module,tmp_path,name,xyz+[offset,0,.1*offset])
+    module.construct_kind.setCurrentText('两点连线')
+    module.operands[0].setCurrentText('A')
+    module.operands[1].setCurrentText('B')
+    module.construct_name.setText('AB')
+    module.construct_button.click()
+    line=module.records['AB']['geometry'].direction.copy()
+    module.sources[0].setCurrentText('A')
+    module.origin.setCurrentText('B')
+    module.apply.click()
+    assert module.frame
+    select(module, {'B'})
+    module.workflow.setCurrentIndex(3)
+    module.convert.click()
+    wait(app,window)
+    assert module.converted
+    select(module,removed)
+    module.workflow.setCurrentIndex(step)
+    # Direct invocation reproduces Python errors without aborting the Qt test process.
+    module.remove_selected()
+    app.processEvents()
+    assert set(module.records)=={'A','B','AB'}-removed
+    assert module.table.rowCount()==len(module.records)
+    assert module.frame is None and not module.converted
+    assert not module.selected()
+    assert module.workflow.currentIndex()==step
+    for combo in (*module.sources,module.origin,*module.operands):
+        assert not removed.intersection(combo.itemData(i) for i in range(combo.count()))
+    if 'AB' not in removed:
+        np.testing.assert_array_equal(module.records['AB']['geometry'].direction,line)
+    # The real button path must safely handle an empty selection and remove the remainder.
+    module.remove.click()
+    select(module,set(module.records))
+    module.remove.click()
+    app.processEvents()
+    assert not module.records and module.table.rowCount()==0
+    assert not module.preview.isEnabled() and not module.report.isEnabled()
+    add_points(app,window,module,tmp_path,'A',xyz)
+    assert set(module.records)=={'A'}

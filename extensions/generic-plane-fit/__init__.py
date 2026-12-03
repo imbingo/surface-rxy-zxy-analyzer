@@ -22,5 +22,60 @@ def self_check():
     circle = fit_center(center + offsets[[0, 1, 3, 4]], 'circle')
     sphere_ok = bool(np.allclose(sphere['center_mm'], center) and np.isclose(sphere['radius_mm'], 1))
     circle_ok = bool(np.allclose(circle['center_mm'], center) and np.isclose(circle['radius_mm'], 1))
-    return {'ok': fit.rx_deg is None and fit.ry_deg == -90.0 and sphere_ok and circle_ok,
-            'normal': fit.normal.tolist(), 'sphere_center_ok': sphere_ok, 'circle_center_ok': circle_ok}
+    removal_ok = _check_feature_removal()
+    return {'ok': removal_ok and fit.rx_deg is None and fit.ry_deg == -90.0 and sphere_ok and circle_ok,
+            'normal': fit.normal.tolist(), 'sphere_center_ok': sphere_ok, 'circle_center_ok': circle_ok,
+            'feature_removal_ok': removal_ok}
+
+def _check_feature_removal():
+    """Exercise the real delete button in the installed host's Qt runtime."""
+    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+    from PyQt6.QtWidgets import QApplication, QWidget
+    from .alignment import Feature
+    from .module import GenericPlaneFitModule
+
+    class RemovalCheckHost:
+        @staticmethod
+        def make_canvas(figure):
+            return FigureCanvasQTAgg(figure)
+
+        def register_task_controls(self, controls):
+            pass
+
+        def refresh_module_chrome(self):
+            pass
+
+        def status(self, text):
+            pass
+
+    app = QApplication.instance() or QApplication([])
+    sidebar = QWidget()
+    module = GenericPlaneFitModule(RemovalCheckHost())
+    module.build_sidebar(sidebar)
+    panel = module.build_panel()
+    try:
+        points = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
+        for name in ('A', 'B'):
+            feature = Feature('平面', 'check', points.mean(axis=0), np.array([0., 0., 1.]), points)
+            module.records[name] = dict(geometry=feature, snapshot={'xyz': points},
+                                        fit=None, scope='当前有效点')
+        module.refresh(select='A')
+        module.sources[0].setCurrentText('A')
+        module.origin.setCurrentText('A')
+        module.build_frame()
+        module.remove.click()
+        app.processEvents()
+        if set(module.records) != {'B'} or module.frame is not None:
+            raise ValueError('删除建系引用特征后状态未正确刷新。')
+        module.table.selectRow(0)
+        module.remove.click()
+        module.remove.click()
+        app.processEvents()
+        return not module.records and module.table.rowCount() == 0
+    finally:
+        module.figure.clear()
+        panel.close()
+        sidebar.close()
+        panel.deleteLater()
+        sidebar.deleteLater()
+        app.processEvents()

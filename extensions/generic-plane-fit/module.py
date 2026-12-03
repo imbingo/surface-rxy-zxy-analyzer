@@ -8,7 +8,7 @@ from html import escape
 
 import numpy as np
 from matplotlib.figure import Figure
-from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtCore import QPointF, QSignalBlocker, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout,
@@ -261,7 +261,12 @@ class GenericPlaneFitModule:
         return panel
 
     def selected(self):
-        return [self.table.item(i.row(), 0).text() for i in self.table.selectionModel().selectedRows()]
+        names = []
+        for index in self.table.selectionModel().selectedRows():
+            item = self.table.item(index.row(), 0)
+            if item is not None and item.text() in self.records:
+                names.append(item.text())
+        return names
 
     def angle(self, degrees):
         return '不可定义' if degrees is None else f'{degrees * UNITS[self.unit.currentText()]:.6g}'
@@ -369,19 +374,24 @@ class GenericPlaneFitModule:
 
     def remove_selected(self):
         names = self.selected()
-        for name in names:
-            self.records.pop(name)
-            self.converted.pop(name, None)
-        if names:
-            self.invalidate_frame()
+        if not names:
+            return
+        blockers = [QSignalBlocker(self.table), QSignalBlocker(self.table.selectionModel())]
+        try:
+            self.table.clearSelection()
+            for name in names:
+                self.records.pop(name)
+            self.invalidate_frame(render_view=False)
             self.refresh()
-            self.message('已移除所选特征。已有构造特征保留其构造时的几何结果。')
+        finally:
+            del blockers
+        self.message('已移除所选特征。已有构造特征保留其构造时的几何结果。')
 
     def refresh(self, select=None):
         selection = self.selected() if self.table.rowCount() else []
         if select:
             selection = [select]
-        self.table.blockSignals(True)
+        table_was_blocked = self.table.blockSignals(True)
         self.table.clearSelection()
         self.table.setRowCount(len(self.records))
         for row, (name, record) in enumerate(self.records.items()):
@@ -396,7 +406,7 @@ class GenericPlaneFitModule:
             if name in selection:
                 for col in range(4):
                     self.table.item(row, col).setSelected(True)
-        self.table.blockSignals(False)
+        self.table.blockSignals(table_was_blocked)
         for combo in (*self.sources, self.origin):
             previous = combo.currentData()
             combo.blockSignals(True)
@@ -417,12 +427,13 @@ class GenericPlaneFitModule:
         self.render()
         self.host.refresh_module_chrome()
 
-    def invalidate_frame(self):
+    def invalidate_frame(self, *_signal_arguments, render_view=True):
         self.frame = None
         self.converted.clear()
         self.origin_row.setVisible(self.origin.currentData() == 'custom')
         self.frame_note.setText('坐标系定义待建立。请选择主轴、定向和原点后点击建立。')
-        self.render()
+        if render_view:
+            self.render()
 
     def build_frame(self):
         try:
