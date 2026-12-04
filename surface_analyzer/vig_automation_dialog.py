@@ -528,11 +528,11 @@ class VigAutomationDialog(QDialog):
         if (stage is not None or dirty
                 or (state['done'] and not reports_current(state))):
             self.start_job(selected, plans, stage)
+        elif 'gap3' in done and not self.vig_config:
+            self.notice.setText('膜厚已保存。请安装 VIG 扩展并在 VIG 页设置 mid、low 固定厚度，再重新扫描。')
         elif required and required <= done and {'three', 'three_pre'} & available:
             self.notice.setText('本件已完成 · '+str(target))
             self.stop()
-        elif 'gap3' in done and not self.vig_config:
-            self.notice.setText('膜厚已保存。请安装 VIG 扩展并在 VIG 页设置 mid、low 固定厚度，再重新扫描。')
         else:
             self.notice.setText(('两层膜厚已保存，可结束本次扫描。' if 'gap2' in done else '')+
                                 '等待其余文件或候选确认。')

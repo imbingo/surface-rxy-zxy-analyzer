@@ -2866,6 +2866,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
             idx = np.where(self.manual_mask)[0]
             self.last_roi_keep_count = None
             if len(idx) < 3 and not self._roi_is_active():
+                self._analysis_revision += 1
                 self.active_idx = idx
                 self._point_selection_ready = bool(len(idx))
                 self._analysis_z_full = np.asarray(tz, dtype=float).copy()
@@ -2887,6 +2888,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
                 idx = idx[roi_mask_all[idx]]
                 self.last_roi_keep_count = int(len(idx))
                 if len(idx) < 3:
+                    self._analysis_revision += 1
                     self.active_idx = idx
                     self._point_selection_ready = bool(len(idx))
                     self._analysis_z_full = np.asarray(tz, dtype=float).copy()

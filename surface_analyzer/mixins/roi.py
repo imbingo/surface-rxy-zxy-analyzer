@@ -875,8 +875,9 @@ class ROIMixin:
     def _add_roi_shape(self, roi, keep_roi_mode=False, precomputed_mask=None,
                        cache_context=None, topology_key=None, performance=None,
                        eligible_mask=None):
-        self._invalidate_smart_roi_runtime_cache(
-            topology=True, masks=True, reason='ROI已添加')
+        if roi.get('type') != 'smart_face':
+            self._invalidate_smart_roi_runtime_cache(
+                topology=True, masks=True, reason='ROI已添加')
         roi['id'] = int(self.roi_next_id)
         roi['name'] = f"ROI {self.roi_next_id}"
         roi['enabled'] = True

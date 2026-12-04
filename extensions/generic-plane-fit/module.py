@@ -25,6 +25,33 @@ from .engine import fit_center, fit_plane, fit_plane_with_outlier_rejection, nor
 from .matrix_leveling import run_leveling
 from surface_analyzer.workers import TaskCancelled
 
+try:
+    from surface_analyzer.plotting import DEFAULT_3D_AZIMUTH, DEFAULT_3D_ELEVATION
+except ImportError:  # pragma: no cover - standalone fallback
+    DEFAULT_3D_ELEVATION, DEFAULT_3D_AZIMUTH = 45.0, -135.0
+
+try:
+    from surface_analyzer import theme as _theme
+except ImportError:  # pragma: no cover - standalone fallback
+    _theme = None
+
+try:
+    from surface_analyzer.widgets import NoWheelComboBox
+except ImportError:  # pragma: no cover - standalone fallback
+    class NoWheelComboBox(QComboBox):
+        def wheelEvent(self, event):
+            event.ignore()
+
+
+class NoWheelDoubleSpinBox(QDoubleSpinBox):
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+def _is_dark_theme():
+    return bool(_theme is not None and _theme.is_dark())
+
+
 UNITS = {'°': 1., 'mrad': np.pi / 180 * 1000, 'µrad': np.pi / 180 * 1e6}
 COLORS = ('#4588c4', '#e7883a', '#35a083', '#936bc4')
 
@@ -42,11 +69,14 @@ def matrix_spec(snapshot, cancelled):
     if sha := info.get('source_sha256'):
         if sha256_file(path, cancel_event=cancelled) != sha:
             raise ValueError('源文件已变化，请重新添加特征。')
+    invalid_values = info.get('matrix_invalid_values')
+    if invalid_values is None:
+        invalid_values = [-1000., -999.999]
     return dict(path=str(path), rows=info['matrix_rows'], cols=info['matrix_cols'],
                 start_row=info['matrix_data_start_row'],
                 pitch_um=[info['matrix_pitch_x_um'], info['matrix_pitch_y_um']],
                 z_unit=info['matrix_z_unit'], origin_mm=[0., (info['matrix_rows']-1)*info['matrix_pitch_y_um']/1000, 0.],
-                roi_mm=None, y_sign=-1, invalid_values=info.get('matrix_invalid_values') or [-1000., -999.999])
+                roi_mm=None, y_sign=-1, invalid_values=invalid_values)
 
 
 def replayable(snapshot):
@@ -98,7 +128,7 @@ class GenericPlaneFitModule:
         self.name = QLineEdit()
         self.name.setPlaceholderText('特征名称（可自动命名）')
         layout.addWidget(self.name)
-        self.kind = QComboBox()
+        self.kind = NoWheelComboBox()
         self.kind.addItems(('平面', '直线', '圆', '球', '点（已有坐标）', '测点集'))
         layout.addWidget(self.kind)
         self.reject = QCheckBox('拟合平面时剔除异常点')
@@ -116,10 +146,10 @@ class GenericPlaneFitModule:
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(0, 95)
-        self.table.setColumnWidth(1, 78)
-        self.table.setColumnWidth(2, 65)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2, 3):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         self.table.itemSelectionChanged.connect(self.render)
         self.table.cellDoubleClicked.connect(self.activate_frame_row)
         layout.addWidget(self.table, 1)
@@ -145,7 +175,7 @@ class GenericPlaneFitModule:
             self.workflow.addTab(text)
         top.addWidget(self.workflow, 1)
         top.addWidget(label('角度单位'))
-        self.unit = QComboBox()
+        self.unit = NoWheelComboBox()
         self.unit.addItems(UNITS)
         self.unit.setCurrentText('µrad')
         top.addWidget(self.unit)
@@ -156,10 +186,10 @@ class GenericPlaneFitModule:
         form = QVBoxLayout(page)
         form.addWidget(label('从主控连续添加测量特征，或用已有特征构造基准。选中列表中的特征查看点云与拟合质量。'))
         row = QHBoxLayout()
-        self.construct_kind = QComboBox()
+        self.construct_kind = NoWheelComboBox()
         self.construct_kind.addItems(('两点连线', '两面交线', '三点平面'))
         row.addWidget(self.construct_kind)
-        self.operands = [QComboBox() for _ in range(3)]
+        self.operands = [NoWheelComboBox() for _ in range(3)]
         for combo in self.operands:
             row.addWidget(combo, 1)
         self.construct_name = QLineEdit()
@@ -178,7 +208,7 @@ class GenericPlaneFitModule:
             row = QWidget()
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
-            source, axis = QComboBox(), QComboBox()
+            source, axis = NoWheelComboBox(), NoWheelComboBox()
             axis.addItems([sign+a for a in 'XYZ' for sign in ('+', '-')])
             axis.setCurrentText(default)
             self.sources.append(source)
@@ -186,14 +216,14 @@ class GenericPlaneFitModule:
             line.addWidget(source, 1)
             line.addWidget(axis)
             form.addRow(title, row)
-        self.origin = QComboBox()
+        self.origin = NoWheelComboBox()
         form.addRow('原点位置', self.origin)
         row = QWidget()
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 0, 0, 0)
         self.origin_inputs = []
         for axis in 'XYZ':
-            spin = QDoubleSpinBox()
+            spin = NoWheelDoubleSpinBox()
             spin.setRange(-1e9, 1e9)
             spin.setDecimals(8)
             spin.setPrefix(axis+' ')
@@ -215,7 +245,7 @@ class GenericPlaneFitModule:
         form = QVBoxLayout(page)
         form.addWidget(label('选择左侧特征查看质量与相对当前坐标系的倾角。平面和截面圆显示法向倾角。'))
         self.results = QTableWidget(0, 9)
-        self.results.setHorizontalHeaderLabels(('特征', 'Rx', 'Ry', 'RMS (µm)', '统计范围'))
+        self.results.setHorizontalHeaderLabels(('特征', 'Rx', 'Ry', 'RMS (µm)', '残差 PV (µm)', '拟合前点数', '拟合后点数', '质量警告', '统计范围'))
         self.results.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.results.horizontalHeader().setStretchLastSection(False)
         for column, width in enumerate((105, 90, 90, 85, 90, 90, 90, 170, 100)):
@@ -248,8 +278,8 @@ class GenericPlaneFitModule:
         form.addWidget(self.conversion_note)
         self.pages.addWidget(page)
         views = QHBoxLayout()
-        self.view = QComboBox()
-        self.view.addItems(('3D 点云', 'XY 投影', 'XZ 投影', 'YZ 投影', '法向残差'))
+        self.view = NoWheelComboBox()
+        self.view.addItems(('3D 点云', 'XY 投影', 'XZ 投影', 'YZ 投影', '拟合残差'))
         self.view.currentIndexChanged.connect(self.render)
         views.addWidget(self.view)
         reset = QPushButton('复位视图')
@@ -267,6 +297,7 @@ class GenericPlaneFitModule:
         layout.addLayout(views)
         self.figure = Figure(figsize=(7, 4))
         self.ax = self.figure.add_subplot(projection='3d', proj_type='ortho')
+        self.ax.view_init(elev=DEFAULT_3D_ELEVATION, azim=DEFAULT_3D_AZIMUTH)
         self.canvas = self.host.make_canvas(self.figure)
         self.projection = self.figure.add_subplot(111, label='projection')
         self.projection.set_visible(False)
@@ -289,7 +320,6 @@ class GenericPlaneFitModule:
             combo.currentIndexChanged.connect(self.invalidate_frame)
         for spin in self.origin_inputs:
             spin.valueChanged.connect(self.invalidate_frame)
-        self.frame_name.textChanged.connect(self.invalidate_frame)
         self.host.register_task_controls((self.construct_button, self.construct_name, self.construct_kind,
             *self.operands, *self.sources, *self.axes, self.origin, *self.origin_inputs,
             self.frame_name, self.apply, self.convert, self.csv, self.report, self.preview))
@@ -407,7 +437,7 @@ class GenericPlaneFitModule:
         form = QFormLayout(dialog)
         name = QLineEdit()
         form.addRow('特征名称', name)
-        source = QComboBox()
+        source = NoWheelComboBox()
         source.addItem('机器坐标系')
         frame = None if self.frame is None else dict(self.frame)
         if frame:
@@ -415,7 +445,7 @@ class GenericPlaneFitModule:
         form.addRow('输入坐标所属坐标系', source)
         fields = []
         for axis in 'XYZ':
-            field = QDoubleSpinBox()
+            field = NoWheelDoubleSpinBox()
             field.setRange(-1e9, 1e9)
             field.setDecimals(9)
             field.setSuffix(' mm')
@@ -573,7 +603,16 @@ class GenericPlaneFitModule:
                 self.frame_results.pop(name,None)
             for results in self.frame_results.values():
                 for name in names: results.pop(name,None)
-            if names or (self.frame and self.frame['name'] in frames):
+            removed_set = set(names)
+            active_frame_affected = False
+            if self.frame is not None:
+                definition = self.frame.get('definition') or {}
+                referenced = set(definition.get('source_keys', ())) | {definition.get('origin_key')}
+                active_frame_affected = (
+                    self.frame['name'] in frames
+                    or bool(removed_set & referenced)
+                )
+            if active_frame_affected:
                 self.invalidate_frame(render_view=False)
             self.refresh()
         finally:
@@ -684,7 +723,9 @@ class GenericPlaneFitModule:
 
     def change_step(self, index):
         self.pages.setCurrentIndex(index)
-        self.pages.setFixedHeight((120, 265, 245, 140)[index])
+        base_heights = (120, 265, 245, 140)
+        hint = self.pages.currentWidget().sizeHint().height() + 8
+        self.pages.setFixedHeight(max(base_heights[index], hint))
         self.render()
 
     def convert_selected(self):
@@ -733,6 +774,7 @@ class GenericPlaneFitModule:
             self.trim_frame_results()
             self.message('已转换 '+ '、'.join(results))
             self.render()
+            self.host.refresh_module_chrome()
         self.host.run_task('转换测量特征坐标系', work, accept,
                            on_error=lambda e: self.message('转换失败：'+str(e)))
 
@@ -865,12 +907,16 @@ class GenericPlaneFitModule:
         self.prepare_colors(payloads)
         details = []
         extents = []
+        marker_fg = '#f8fafc' if _is_dark_theme() else '#111827'
+        origin_bg = '#1f2937' if _is_dark_theme() else 'white'
         for row, payload in enumerate(payloads):
             name, record, result = payload['name'], payload['record'], payload['result']
             feature = record['geometry']
             angles = result['angles'] if result else self.record_angles(record, self.frame)
             quality = record.get('quality')
-            values = (name, *(self.angle(angle) for angle in angles),
+            has_angles = feature.kind in ('平面', '圆', '三点平面')
+            angle_texts = tuple(self.angle(a) if has_angles else '—' for a in angles)
+            values = (name, *angle_texts,
                       f"{quality['rms_mm']*1000:.6g}" if quality else '—',
                       f"{quality['pv_mm']*1000:.6g}" if quality else '—',
                       f"{quality['input_count']:,}" if quality else '—',
@@ -905,7 +951,7 @@ class GenericPlaneFitModule:
                 extents.append(payload['center']+payload['direction']*span)
             if result:
                 for key, marker in (('maximum','^'),('minimum','v')):
-                    self.ax.scatter(*result[key], marker=marker,color='black',s=50)
+                    self.ax.scatter(*result[key], marker=marker, color=marker_fg, s=50)
                 details.append(name+' · '+result['scope']+'\n最高 XYZ′ '+str(result['maximum'])+
                                ' mm，最低 XYZ′ '+str(result['minimum'])+
                                f" mm，Rx {self.angle(angles[0])} {unit}，Ry {self.angle(angles[1])} {unit}")
@@ -933,9 +979,9 @@ class GenericPlaneFitModule:
             label_ends = origin + basis*length*1.15
             self._frame_display = dict(origin=origin.copy(), basis=basis.copy(),
                                        length=length, ends=ends, label_ends=label_ends)
-            self.ax.scatter(*origin, marker='D', color='#111827', s=42, depthshade=False)
-            self.ax.text(*(origin-length*.28), 'O′', color='#111827', fontweight='bold',
-                         fontsize=11,bbox=dict(facecolor='white',edgecolor='none',alpha=.8,pad=1))
+            self.ax.scatter(*origin, marker='D', color=marker_fg, s=42, depthshade=False)
+            self.ax.text(*(origin-length*.28), 'O′', color=marker_fg, fontweight='bold',
+                         fontsize=11, bbox=dict(facecolor=origin_bg, edgecolor='none', alpha=.8, pad=1))
             for axis, color, vector, end in zip('XYZ',('#dc2626','#16803c','#2563eb'),basis,label_ends):
                 self.ax.quiver(*origin,*(vector*length),color=color,linewidth=2.2,
                                arrow_length_ratio=.18)
@@ -958,9 +1004,10 @@ class GenericPlaneFitModule:
         self.ax.set_visible(self.view.currentIndex() == 0)
         self.projection.set_visible(self.view.currentIndex() != 0)
         if self.view.currentIndex():
-            self.draw_projection(payloads)
+            self.draw_projection(payloads, suffix=suffix, marker_fg=marker_fg)
         self.canvas.draw_idle()
-        if self.color_mode.currentIndex() == 2 and shown:
+        colored_residuals = [p for p in payloads if p.get('values') is not None]
+        if self.color_mode.currentIndex() == 2 and len(colored_residuals) > 1:
             details.append('多选共用统一色标，每个特征按自己的拟合几何计算残差。直线为非负正交距离。')
         self.detail.setPlainText('\n'.join(details) or
             ('已选 '+ '、'.join(shown)+'，测点与拟合方向见三维视图。' if shown else '尚无特征。请从主控添加当前点集。'))
@@ -970,10 +1017,11 @@ class GenericPlaneFitModule:
         for button in (self.preview,self.csv,self.report):
             button.setEnabled(has_result)
 
-    def draw_projection(self, payloads):
+    def draw_projection(self, payloads, *, suffix='', marker_fg='#111827'):
         ax = self.projection
         ax.clear()
         mode = self.view.currentIndex()
+        plotted_residuals = 0
         for payload in payloads:
             points = payload['points']
             if mode == 4:
@@ -981,21 +1029,26 @@ class GenericPlaneFitModule:
                     continue
                 ax.scatter(np.arange(len(points)), payload['residuals']*1000,
                            s=7, label=payload['name'], **self.scatter_colors(payload))
+                plotted_residuals += 1
             else:
                 i, j = ((0,1),(0,2),(1,2))[mode-1]
                 ax.scatter(points[:,i], points[:,j], s=7, label=payload['name'], **self.scatter_colors(payload))
         if mode == 4:
             ax.set(xlabel='显示测点序号', ylabel='拟合残差 (µm)')
             ax.axhline(0, color='#64748b', linewidth=.8)
+            if plotted_residuals == 0:
+                ax.text(.5, .5, '当前选中特征无拟合残差（仅平面、直线、圆、球具有残差）',
+                        transform=ax.transAxes, ha='center', va='center')
         else:
             i, j = ((0,1),(0,2),(1,2))[mode-1]
-            ax.set(xlabel='XYZ'[i]+' (mm)',ylabel='XYZ'[j]+' (mm)',aspect='equal')
+            ax.set(xlabel='XYZ'[i]+suffix+' (mm)', ylabel='XYZ'[j]+suffix+' (mm)', aspect='equal')
         frame = self._frame_display
         if mode != 4 and frame is not None:
             i,j = ((0,1),(0,2),(1,2))[mode-1]
             origin = frame['origin'][[i,j]]
-            ax.scatter(*origin,marker='D',color='#111827',s=35,zorder=6)
-            ax.annotate('O′',origin,xytext=(-12,-12),textcoords='offset points',fontweight='bold')
+            ax.scatter(*origin, marker='D', color=marker_fg, s=35, zorder=6)
+            ax.annotate('O′', origin, xytext=(-12,-12), textcoords='offset points',
+                        color=marker_fg, fontweight='bold')
             for axis,color,end in zip('XYZ',('#dc2626','#16803c','#2563eb'),frame['ends']):
                 target=end[[i,j]]
                 if np.linalg.norm(target-origin) <= frame['length']*1e-8:
@@ -1011,7 +1064,7 @@ class GenericPlaneFitModule:
             ax.legend()
 
     def reset_view(self):
-        self.ax.view_init(elev=25, azim=-135)
+        self.ax.view_init(elev=DEFAULT_3D_ELEVATION, azim=DEFAULT_3D_AZIMUTH)
         self.render()
 
     def scroll_plot(self, event):
@@ -1070,7 +1123,8 @@ class GenericPlaneFitModule:
                 if cancelled.is_set():
                     raise TaskCancelled()
                 target.replace(path)
-        self.host.run_task('导出转换测点',work,lambda _:self.message('测点已导出。'))
+        self.host.run_task('导出转换测点', work, lambda _: self.message('测点已导出。'),
+                           on_error=lambda e: self.message('导出测点失败：' + str(e)))
 
     def export_report(self):
         results = {n:self.converted[n] for n in self.selected() if n in self.converted}
@@ -1081,6 +1135,8 @@ class GenericPlaneFitModule:
         def work(progress,cancelled):
             sections=[]
             for name,result in results.items():
+                if cancelled.is_set():
+                    raise TaskCancelled()
                 frame=result['frame']
                 text=(f"{name}\n统计范围：{result['scope']}\n坐标系：{frame['name']}\n"+
                     f"主轴与定向：{dict(zip(frame['axes'],frame['sources']))}\n原点：{frame['origin_source']} {frame['origin']} mm\n"+
@@ -1105,10 +1161,17 @@ class GenericPlaneFitModule:
                 text += '\n输入和处理记录：\n'+json.dumps(result['provenance'],ensure_ascii=False,indent=2,
                     default=lambda v: v.tolist() if isinstance(v,(np.ndarray,np.generic)) else str(v))
                 sections.append('<pre>'+escape(text)+'</pre>')
-            Path(path).write_text('<!doctype html><meta charset="utf-8"><title>坐标转换报告</title>'+
-                '<style>body{font:16px/1.6 sans-serif;margin:32px}pre{white-space:pre-wrap}</style>'+
-                '<h1>测量特征坐标转换报告</h1>'+''.join(sections),encoding='utf-8')
-        self.host.run_task('导出坐标转换报告',work,lambda _:self.message('报告已导出。'))
+            html = ('<!doctype html><meta charset="utf-8"><title>坐标转换报告</title>'
+                    '<style>body{font:16px/1.6 sans-serif;margin:32px}pre{white-space:pre-wrap}</style>'
+                    '<h1>测量特征坐标转换报告</h1>' + ''.join(sections))
+            with tempfile.TemporaryDirectory(dir=Path(path).parent) as folder:
+                target = Path(folder) / 'report.html'
+                target.write_text(html, encoding='utf-8')
+                if cancelled.is_set():
+                    raise TaskCancelled()
+                target.replace(path)
+        self.host.run_task('导出坐标转换报告', work, lambda _: self.message('报告已导出。'),
+                           on_error=lambda e: self.message('导出报告失败：' + str(e)))
 
     def export_actions(self):
         enabled = any(n in self.converted for n in self.selected())
@@ -1137,12 +1200,13 @@ class GenericPlaneFitModule:
                     full_quality=record.get('full_quality'))
             with tempfile.TemporaryDirectory(dir=Path(path).parent) as folder:
                 target=Path(folder)/'features.json'
-                target.write_text(json.dumps(payload,ensure_ascii=False,
+                target.write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False,
                     default=lambda v: v.tolist() if isinstance(v,(np.ndarray,np.generic)) else str(v)),encoding='utf-8')
                 if cancelled.is_set():
                     raise TaskCancelled()
                 target.replace(path)
-        self.host.run_task('导出特征与建系',work,lambda _:self.message('特征与建系已导出。'))
+        self.host.run_task('导出特征与建系', work, lambda _: self.message('特征与建系已导出。'),
+                           on_error=lambda e: self.message('导出 JSON 失败：' + str(e)))
 
     def status_text(self):
         return f'通用三维拟合 · {len(self.records)} 个特征 · {len(self.frames)} 个坐标系 · {len(self.converted)} 个当前转换结果'

@@ -9,11 +9,21 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import numpy as np
 import pandas as pd
 import pytest
-from PyQt6.QtCore import QSettings
+import time
+from PyQt6.QtCore import QEvent, QSettings
 from PyQt6.QtWidgets import QApplication
 
 from surface_analyzer.app import SurfaceAnalyzerPro
 from surface_analyzer.file_workspace import WorkspaceFile, fingerprint, read_group, write_group
+
+
+def _wait(app, window):
+    deadline = time.monotonic() + 20
+    while window._task_thread is not None or window._pending_sigma_reanalysis:
+        assert time.monotonic() < deadline
+        app.processEvents()
+        time.sleep(0.005)
+    app.processEvents()
 
 
 @pytest.fixture
@@ -23,8 +33,11 @@ def main_window(tmp_path):
         settings=QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat))
     window._workflow_notice = lambda *args: None
     yield app, window
+    _wait(app, window)
     window.close()
+    app.processEvents()
     window.deleteLater()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
 
 
@@ -142,6 +155,7 @@ def test_spatial_gaussian_over_250k_defers_cleanly_during_active_task(main_windo
         assert w._import_mapping_ready is True
     finally:
         w._task_thread = None
+        w._pending_sigma_reanalysis = False
 
 
 def test_manual_deletion_replay_preserves_mode4_and_xy_scope(main_window, tmp_path):
@@ -206,3 +220,128 @@ def test_batch_process_applies_pixel_xy_pitch_and_origin(main_window, tmp_path):
     # Expected: Rx = -3000 urad, Ry = -2000 urad (or matching sign convention with main window)
     assert summary['Rx_urad'].iloc[0] == pytest.approx(w.last_metrics['rx'], rel=1e-3)
     assert summary['Ry_urad'].iloc[0] == pytest.approx(w.last_metrics['ry'], rel=1e-3)
+
+
+def test_sparse_points_increment_analysis_revision(main_window, tmp_path):
+    _, w = main_window
+    x, y = np.meshgrid(np.linspace(0, 2, 4), np.linspace(0, 2, 4))
+    csv_path = tmp_path / 'sparse.csv'
+    pd.DataFrame({'X': x.ravel(), 'Y': y.ravel(), 'Z': 0.01 * x.ravel()}).to_csv(csv_path, index=False)
+    assert w.load_path(csv_path)
+    rev_before = w._analysis_revision
+    w.manual_mask[:] = False
+    w.manual_mask[0] = True
+    w.update_analysis()
+    assert w._analysis_revision > rev_before
+    assert len(w.active_idx) == 1
+
+
+def test_reopen_modified_inactive_workspace_file_succeeds(main_window, tmp_path):
+    app, w = main_window
+    x, y = np.meshgrid(np.linspace(0, 2, 4), np.linspace(0, 2, 4))
+    f1 = tmp_path / 'a.csv'
+    f2 = tmp_path / 'b.csv'
+    pd.DataFrame({'X': x.ravel(), 'Y': y.ravel(), 'Z': np.zeros(x.size)}).to_csv(f1, index=False)
+    pd.DataFrame({'X': x.ravel(), 'Y': y.ravel(), 'Z': np.ones(x.size) * 0.01}).to_csv(f2, index=False)
+    assert w.open_workspace_file(f1)
+    _wait(app, w)
+    w.append_workspace_files([f2])
+    _wait(app, w)
+    assert len(w._workspace_files) == 2
+    # Switch to f2 so its fingerprint is recorded, then back to f1.
+    w._open_workspace_item(list(w._workspace_files), 1)
+    _wait(app, w)
+    w._open_workspace_item(list(w._workspace_files), 0)
+    _wait(app, w)
+    # Modify f2 on disk (also change file size so fingerprint definitely changes).
+    pd.DataFrame({'X': x.ravel(), 'Y': y.ravel(), 'Z': np.ones(x.size) * 0.05123456}).to_csv(f2, index=False)
+    # Explicit open_workspace_file (「更换文件」) must succeed instead of looping on stale fingerprint.
+    assert w.open_workspace_file(f2)
+    _wait(app, w)
+    assert w._workspace_active == 1
+
+
+def test_rotated_anisotropic_matrix_spatial_gaussian_uses_correct_pitches(main_window):
+    _, w = main_window
+    rows, cols = np.meshgrid(np.arange(15), np.arange(15), indexing='ij')
+    rr, cc = rows.ravel(), cols.ravel()
+    # Original: pitch_col = 0.02 mm along X, pitch_row = 0.20 mm along Y (10:1 anisotropy)
+    x_orig = cc * 0.02
+    y_orig = rr * 0.20
+    rng = np.random.default_rng(7)
+    z = rng.normal(0.0, 0.01, size=rr.size)
+    out_orig = w.spatial_gaussian_filter(x_orig, y_orig, z, sigma_mm=0.1, matrix_rc=(rr, cc))
+    # Rotate 90 degrees (SWAP X and Y without transposing rr/cc): result must be identical!
+    out_rot = w.spatial_gaussian_filter(y_orig, x_orig, z, sigma_mm=0.1, matrix_rc=(rr, cc))
+    np.testing.assert_allclose(out_rot, out_orig, atol=1e-12)
+
+
+def test_generic_plane_fit_163_ux_and_isolation_fixes(tmp_path, monkeypatch):
+    import shutil
+    from surface_analyzer.widgets import NoWheelComboBox
+    from surface_analyzer.plotting import DEFAULT_3D_AZIMUTH, DEFAULT_3D_ELEVATION
+
+    local = tmp_path / 'local'
+    ext_src = Path(__file__).resolve().parents[1] / 'extensions' / 'generic-plane-fit'
+    shutil.copytree(ext_src, local / 'SurfaceRxyZxyAnalyzer' / 'module_extensions' / 'generic-plane-fit')
+    monkeypatch.setenv('LOCALAPPDATA', str(local))
+
+    app = QApplication.instance() or QApplication([])
+    w = SurfaceAnalyzerPro(settings=QSettings(str(tmp_path / 's.ini'), QSettings.Format.IniFormat))
+    w._workflow_notice = lambda *args: None
+    try:
+        module = next(m for m in w._extension_modules if m.key == 'generic-plane-fit')
+        for combo in (module.kind, module.unit, module.construct_kind, module.origin, module.view,
+                      *module.operands, *module.sources, *module.axes):
+            assert isinstance(combo, NoWheelComboBox)
+        assert (module.ax.elev, module.ax.azim) == (DEFAULT_3D_ELEVATION, DEFAULT_3D_AZIMUTH)
+
+        # Add 3 points -> construct plane & line, plus an unrelated point P_extra
+        module.add_coordinate_point('P1', [0.0, 0.0, 0.0])
+        module.add_coordinate_point('P2', [2.0, 0.0, 0.0])
+        module.add_coordinate_point('P3', [0.0, 2.0, 0.0])
+        module.add_coordinate_point('P_extra', [5.0, 5.0, 1.0])
+        module.construct_kind.setCurrentText('三点平面')
+        for combo, name in zip(module.operands, ('P1', 'P2', 'P3')):
+            combo.setCurrentText(name)
+        module.construct_name.setText('BasePlane')
+        module.construct_button.click()
+
+        # Build frame from BasePlane + P1
+        module.workflow.setCurrentIndex(1)
+        module.sources[0].setCurrentText('BasePlane')
+        module.origin.setCurrentText('P1')
+        module.frame_name.setText('Frame1')
+        module.build_frame()
+        assert module.frame is not None and module.frame['name'] == 'Frame1'
+
+        # Typing a new frame name must NOT wipe the active saved frame
+        module.frame_name.setText('Frame2')
+        assert module.frame is not None and module.frame['name'] == 'Frame1'
+
+        # Removing an UNRELATED feature (P_extra) must NOT wipe the active saved frame
+        module.table.clearSelection()
+        for row in range(module.table.rowCount()):
+            if module.table.item(row, 0).text() == 'P_extra':
+                module.table.selectRow(row)
+                break
+        module.remove_selected()
+        assert 'P_extra' not in module.records
+        assert module.frame is not None and module.frame['name'] == 'Frame1'
+
+        # Point feature shows '—' (not '不可定义') for Rx/Ry in results table
+        module.table.clearSelection()
+        module.table.selectRow(0)  # P1
+        module.workflow.setCurrentIndex(2)
+        assert module.results.item(0, 1).text() == '—'
+        assert module.results.item(0, 2).text() == '—'
+
+        # Reset view restores unified (45, -135) camera
+        module.ax.view_init(elev=10, azim=20)
+        module.reset_view()
+        assert (module.ax.elev, module.ax.azim) == (DEFAULT_3D_ELEVATION, DEFAULT_3D_AZIMUTH)
+    finally:
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+

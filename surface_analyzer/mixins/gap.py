@@ -731,7 +731,7 @@ class GapAnalysisMixin:
         self.load_gap_secondary(new_result=True)
         self._show_status(f"膜厚计算完成，已载入主控编辑副本，共 {len(payload['z']):,} 点。", 8000)
 
-    def load_gap_secondary(self, *, new_result=False):
+    def load_gap_secondary(self, *, new_result=False, sync=False):
         payload = self.gap_result
         if payload is None:
             return False
@@ -755,7 +755,19 @@ class GapAnalysisMixin:
             if existing == self._workspace_active:
                 return True
             self._capture_workspace_file()
-            return self._open_workspace_item(list(self._workspace_files), existing)
+            entry = self._workspace_files[existing]
+            if not sync or self._workspace_cache.entries.get(entry.path) is not None:
+                return self._open_workspace_item(list(self._workspace_files), existing)
+            self.load_memory_result(
+                payload['x'], payload['y'], payload['z'],
+                name=payload['name'] + '（膜厚编辑副本）', quality=quality,
+                metadata=result_details(quality, metadata)['metadata'])
+            self.import_info['source_format'] = '膜厚扣减结果'
+            self._workspace_active = existing
+            self.import_info['source_path'] = str(entry.path)
+            self._capture_workspace_file()
+            self._refresh_file_workspace()
+            return True
 
         frame = self._gap_result_frame()
         entry = self.append_workspace_result(
@@ -877,7 +889,7 @@ class GapAnalysisMixin:
         """Compatibility API: use the ordinary main report for a fresh copy."""
         if self.gap_result is None:
             raise ValueError('暂无有效膜厚结果')
-        self.load_gap_secondary()
+        self.load_gap_secondary(sync=True)
         x,y,z = self.get_final_transformed_data(self.df_raw)
         metrics = self.compute_plane_metrics(x[self.active_idx], y[self.active_idx], z[self.active_idx])
         return self._render_report_figure(self.current_source_name,x,y,z,self.active_idx,
@@ -885,5 +897,5 @@ class GapAnalysisMixin:
 
     def export_gap_report(self):
         # Legacy API forwards to the same main controls and export flow.
-        if self.load_gap_secondary():
+        if self.load_gap_secondary(sync=True):
             self.export_report_image()

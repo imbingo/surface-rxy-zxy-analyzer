@@ -28,5 +28,5 @@ Source: "..\extensions\generic-plane-fit\alignment.py"; DestDir: "{app}"; Flags:
 Source: "..\extensions\generic-plane-fit\matrix_leveling.py"; DestDir: "{app}"; Flags: ignoreversion
 
 [Messages]
-WelcomeLabel2=Installs the optional generic 3D plane fitting module. Install Surface Analyzer V5.0.9 or later and restart it after installation.
+WelcomeLabel2=Installs the optional generic 3D plane fitting module. Install Surface Analyzer V5.1.3 or later and restart it after installation.
 

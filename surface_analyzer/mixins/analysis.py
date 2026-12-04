@@ -124,13 +124,27 @@ class AnalysisMixin:
                         diffs = diffs[diffs > 1e-12]
                         return float(np.median(diffs)) if len(diffs) else np.nan
 
-                    pitch_x, pitch_y = axis_pitch(x), axis_pitch(y)
-                    if np.isfinite(pitch_x) and np.isfinite(pitch_y):
+                    def grid_axis_pitch(axis):
+                        grid_x = np.full(shape, np.nan, dtype=float)
+                        grid_y = np.full(shape, np.nan, dtype=float)
+                        grid_x[rr, cc] = x
+                        grid_y[rr, cc] = y
+                        dx = np.diff(grid_x, axis=axis)
+                        dy = np.diff(grid_y, axis=axis)
+                        step = np.hypot(dx, dy)
+                        valid = step[np.isfinite(step) & (step > 1e-12)]
+                        return float(np.median(valid)) if len(valid) else np.nan
+
+                    pitch_row = grid_axis_pitch(0)
+                    pitch_col = grid_axis_pitch(1)
+                    if not (np.isfinite(pitch_row) and np.isfinite(pitch_col)):
+                        pitch_col, pitch_row = axis_pitch(x), axis_pitch(y)
+                    if np.isfinite(pitch_row) and np.isfinite(pitch_col):
                         values = np.zeros(shape, dtype=float)
                         weights = np.zeros(shape, dtype=float)
                         values[rr, cc] = z
                         weights[rr, cc] = 1.0
-                        sigma_px = (sigma_mm / pitch_y, sigma_mm / pitch_x)
+                        sigma_px = (sigma_mm / pitch_row, sigma_mm / pitch_col)
                         numerator = gaussian_filter(
                             values, sigma=sigma_px, mode='constant', cval=0.0,
                             truncate=float(truncate))

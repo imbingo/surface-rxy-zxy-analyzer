@@ -348,6 +348,15 @@ class FileWorkspaceMixin:
         entries = list(self._workspace_files)
         existing = next((i for i, entry in enumerate(entries) if entry.path == path), None)
         if existing is not None and existing != self._workspace_active:
+            old_entry = entries[existing]
+            if old_entry.fingerprint is not None:
+                try:
+                    current_fp = fingerprint(path)
+                except OSError:
+                    current_fp = None
+                if current_fp is None or current_fp != old_entry.fingerprint:
+                    entries[existing] = replace(WorkspaceFile(path), storage=old_entry.storage)
+                    self._workspace_cache.discard(path)
             return self._open_workspace_item(entries, existing)
         index = self._workspace_active
         entry = WorkspaceFile(path)

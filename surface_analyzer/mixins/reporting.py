@@ -751,7 +751,8 @@ class ReportingMixin:
                         import_info_snap, params['display_surface_mode'], roi_info=roi_info,
                         render_config=params.get('render_config'),
                         overview_idx=np.arange(n_total),
-                        roi_mask_all=(roi_mask if roi_info.get('enabled') else None))
+                        roi_mask_all=(roi_mask if roi_info.get('enabled') else None),
+                        manual_deletion_text='关闭（批量处理不含手动删点）')
                     out_png = self._unique_batch_report_path(out, path, reserved_outputs)
                     fig.savefig(str(out_png), dpi=150)
                     plt.close(fig)
@@ -819,7 +820,7 @@ class ReportingMixin:
                               n_filtered, pipeline_text, filter_text,
                               import_info, display_surface_mode='raw', roi_info=None,
                               overview_idx=None, roi_mask_all=None, render_config=None,
-                              xy_offset=None):
+                              xy_offset=None, manual_deletion_text=None):
         """生成包含主页面全部信息(指标文本 + 四视图)的报告图，返回 Figure(Agg后端)。"""
         # YaHei 同时含中文与 µ(U+00B5)，避免报告图里 µm/µrad 出现缺字方块；其余字体兜底
         plt.rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei', 'DejaVu Sans']
@@ -1019,7 +1020,7 @@ class ReportingMixin:
             f"变换路径: {pipeline_text}",
             f"滤波模式: {filter_text}",
             f"ROI: {roi_info.get('summary', '关闭')}",
-            f"手动删除: {self._manual_deletion_summary()}",
+            f"手动删除: {self._manual_deletion_summary() if manual_deletion_text is None else manual_deletion_text}",
             f"显示模式: {display_surface_mode}",
         ]
         if report_offset is not None:
