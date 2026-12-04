@@ -2,6 +2,7 @@
 import pandas as pd
 from PyQt6.QtCore import Qt, QAbstractTableModel
 from PyQt6.QtGui import QColor
+from .theme import ui_color
 
 
 class PreviewModel(QAbstractTableModel):
@@ -29,9 +30,9 @@ class PreviewModel(QAbstractTableModel):
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole):
             return '' if pd.isna(value) else str(value)
         if role == Qt.ItemDataRole.BackgroundRole and column in self.roles:
-            return QColor('#eaf3fb')
+            return QColor(ui_color('#eaf3fb', 'background'))
         if role == Qt.ItemDataRole.ForegroundRole and column in self.dependencies:
-            return QColor('#286b9f')
+            return QColor(ui_color('#286b9f'))
         return None
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):

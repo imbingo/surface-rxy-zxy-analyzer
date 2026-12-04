@@ -7,11 +7,13 @@ Measurement colormaps and exported reports are never rethemed.
 """
 import re
 import weakref
+import tempfile
+from pathlib import Path
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.colors import to_rgba
-from PyQt6.QtCore import QEvent, QObject, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QGuiApplication, QPalette
+from PyQt6.QtCore import QEvent, QObject, Qt, pyqtSignal, QRectF, QPointF
+from PyQt6.QtGui import QColor, QGuiApplication, QPalette, QImage, QPainter, QPen
 from PyQt6.QtWidgets import QApplication, QWidget
 
 THEME_SETTINGS_KEY = "ui/theme"
@@ -22,12 +24,13 @@ WORKSPACE = "#0e0e0f"
 PANEL = "#141415"
 CARD = "#19191b"
 FIELD = "#111112"
-BORDER = "#2c2c2f"
-DIVIDER = "#232326"
+BORDER = "#44444c"
+DIVIDER = "#303037"
 TEXT = "#ededed"
 MUTED = "#9a9a9f"
-DISABLED = "#5c5c61"
+DISABLED = "#85858d"
 SELECTED = "#26262a"
+SELECTION = "#344d70"
 HOVER = "#303035"
 PRIMARY = "#ededed"
 PRIMARY_TEXT = "#111112"
@@ -38,7 +41,7 @@ INFO = "#8ab4f8"
 VIOLET = "#c4b5fd"
 
 _DARK_VALUES = {c.lower() for c in (
-    WORKSPACE, PANEL, CARD, FIELD, BORDER, DIVIDER, TEXT, MUTED, DISABLED, SELECTED, HOVER,
+    WORKSPACE, PANEL, CARD, FIELD, BORDER, DIVIDER, TEXT, MUTED, DISABLED, SELECTED, SELECTION, HOVER,
     PRIMARY, PRIMARY_TEXT, PASS, FAIL, WARN, INFO, VIOLET, "#2a2418", "#2a1d1e", "#3a3a3e")}
 _WORKSPACE_BG = {"#eceff3", "#f2f1f0"}
 _PANEL_BG = {"#faf9f8", "#f7f6f5", "#f6f8fa", "#f9fafb", "#fafafa", "#fdfcfb", "#efeeed", "#eef1f4"}
@@ -65,6 +68,8 @@ def dark_color(prop, source):
     sat = max(r, g, b) - min(r, g, b)
     if prop == "placeholder-text-color":
         return MUTED
+    if prop == "selection-background-color":
+        return SELECTION
     if prop in ("color", "selection-color"):
         if key in ("#b42318", "#b4453a"):
             return FAIL
@@ -149,7 +154,7 @@ QTabBar::tab:selected {{ background: {SELECTED}; color: {TEXT}; }}
 #workflowTabBar::tab:selected {{ background: transparent; color: {TEXT}; border-bottom: 2px solid {PRIMARY}; }}
 #accentBtn, #exportMenu {{ background: {PRIMARY}; color: {PRIMARY_TEXT}; border: none; }}
 #accentBtn:hover, #exportMenu:hover {{ background: #ffffff; color: {PRIMARY_TEXT}; }}
-#accentBtn:disabled, #exportMenu:disabled {{ background: #3a3a3e; color: #77777c; }}
+#accentBtn:disabled, #exportMenu:disabled {{ background: #3a3a3e; color: #b1b1b9; }}
 #accentSoftBtn {{ background: {SELECTED}; border: 1px solid {BORDER}; color: {TEXT}; }}
 #accentSoftBtn:hover {{ background: {HOVER}; color: {TEXT}; }}
 #moduleNav:checked {{ background: {SELECTED}; color: {TEXT}; border-left: 2px solid {PRIMARY}; }}
@@ -179,7 +184,7 @@ QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QHeaderView::section {{ background: {PANEL}; color: {MUTED}; border: none; border-bottom: 1px solid {BORDER}; padding: 4px 6px; }}
 QTableView, QTreeView, QListView {{ background: {FIELD}; color: {TEXT}; gridline-color: {DIVIDER};
-    alternate-background-color: {CARD}; selection-background-color: {SELECTED}; selection-color: {TEXT}; }}
+    alternate-background-color: {CARD}; selection-background-color: {SELECTION}; selection-color: {TEXT}; }}
 QTableCornerButton::section {{ background: {PANEL}; border: none; }}
 QDialog, QMessageBox {{ background: {PANEL}; }}
 QProgressBar {{ background: {FIELD}; border: 1px solid {BORDER}; border-radius: 5px; color: {TEXT}; text-align: center; }}
@@ -206,7 +211,9 @@ def light_palette(base):
     values = dict(Window='#f7f6f5', WindowText='#233445', Base='#ffffff',
         AlternateBase='#f3f6f9', Text='#233445', Button='#f7f6f5', ButtonText='#233445',
         ToolTipBase='#ffffff', ToolTipText='#233445', Highlight='#dce8f3',
-        HighlightedText='#173b5e', PlaceholderText='#63758a')
+        HighlightedText='#173b5e', PlaceholderText='#63758a',
+        BrightText='#b42318', Link='#286b9f', LinkVisited='#7950a3',
+        Light='#ffffff', Midlight='#e7ecf1', Mid='#9aa7b5', Dark='#63758a', Shadow='#233445')
     for role, color in values.items():
         palette.setColor(getattr(QPalette.ColorRole, role), QColor(color))
     for role in ('Text', 'WindowText', 'ButtonText'):
@@ -214,11 +221,68 @@ def light_palette(base):
     return palette
 
 
+def indicator_stylesheet(directory, mode):
+    """Use the same visible marks on Windows and Qt fallback styles.
+
+    Native item-view checks can retain OS dark colors in a light application.
+    High-resolution PNGs also work in frozen builds without an SVG plugin.
+    """
+    dark = mode == 'dark'
+    fill, border, accent, ink = ((FIELD, '#8a8a92', INFO, PRIMARY_TEXT) if dark
+                                else ('#ffffff', '#63758a', '#2f6db0', '#ffffff'))
+    rules = []
+    for radio in (False, True):
+        selectors = ('QRadioButton::indicator' if radio else
+                     'QCheckBox::indicator, QAbstractItemView::indicator, QMenu::indicator')
+        rules.append(f'{selectors} {{ width: 16px; height: 16px; }}')
+        for state in ('unchecked', 'checked', 'indeterminate'):
+            if radio and state == 'indeterminate':
+                continue
+            for disabled in (False, True):
+                bg = fill if state == 'unchecked' else accent
+                edge = border if state == 'unchecked' else accent
+                mark = ink
+                if disabled:
+                    bg = ('#34343a' if dark else '#e1e7ed') if state != 'unchecked' else fill
+                    edge = '#777780' if dark else '#7b8998'
+                    mark = '#c0c0c6' if dark else '#52657a'
+                image = QImage(48, 48, QImage.Format.Format_ARGB32_Premultiplied)
+                image.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(image)
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                painter.scale(3, 3)
+                painter.setPen(QPen(QColor(edge), 1.3))
+                painter.setBrush(QColor(bg))
+                rect = QRectF(1, 1, 14, 14)
+                if radio:
+                    painter.drawEllipse(rect)
+                else:
+                    painter.drawRoundedRect(rect, 2, 2)
+                if state != 'unchecked':
+                    painter.setPen(QPen(QColor(mark), 1.9, Qt.PenStyle.SolidLine,
+                                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                    if radio:
+                        painter.setBrush(QColor(mark)); painter.drawEllipse(QRectF(5.5, 5.5, 5, 5))
+                    elif state == 'indeterminate':
+                        painter.drawLine(QPointF(4, 8), QPointF(12, 8))
+                    else:
+                        painter.drawLine(QPointF(4, 8), QPointF(7, 11))
+                        painter.drawLine(QPointF(7, 11), QPointF(12, 5))
+                painter.end()
+                path = Path(directory)/f'{mode}-{radio}-{state}-{disabled}.png'
+                if not image.save(str(path)):
+                    raise OSError(f'无法生成界面选择标记：{path}')
+                suffix = ':' + state + (':disabled' if disabled else ':enabled')
+                targets = ', '.join(s.strip() + suffix for s in selectors.split(','))
+                rules.append(f'{targets} {{ image: url("{path.as_posix()}"); }}')
+    return '\n'.join(rules)
+
+
 _PALETTE = {
     "Window": PANEL, "WindowText": TEXT, "Base": FIELD, "AlternateBase": CARD,
     "ToolTipBase": CARD, "ToolTipText": TEXT, "Text": TEXT, "Button": CARD,
     "ButtonText": TEXT, "BrightText": FAIL, "Light": BORDER, "Midlight": BORDER,
-    "Mid": DIVIDER, "Dark": WORKSPACE, "Shadow": WORKSPACE, "Highlight": SELECTED,
+    "Mid": DIVIDER, "Dark": WORKSPACE, "Shadow": WORKSPACE, "Highlight": SELECTION,
     "HighlightedText": TEXT, "Link": INFO, "PlaceholderText": MUTED,
 }
 
@@ -356,6 +420,9 @@ class ThemeManager(QObject):
         self.windows = weakref.WeakSet()
         self._light_palette = light_palette(app.palette())
         self._light_app_qss = app.styleSheet()
+        self._indicator_dir = tempfile.TemporaryDirectory(prefix='surface-indicators-')
+        self._indicator_qss = {mode: indicator_stylesheet(self._indicator_dir.name, mode)
+                               for mode in ('light', 'dark')}
         self._busy = False
         hints = QGuiApplication.styleHints()
         if hasattr(hints, "colorSchemeChanged"):
@@ -387,7 +454,8 @@ class ThemeManager(QObject):
         else:
             self.app.removeEventFilter(self)
         self.app.setPalette(dark_palette(self._light_palette) if mode == "dark" else self._light_palette)
-        self.app.setStyleSheet(self._light_app_qss + (DARK_APP_QSS if mode == "dark" else LIGHT_POPUP_QSS))
+        self.app.setStyleSheet(self._light_app_qss + (DARK_APP_QSS if mode == "dark" else LIGHT_POPUP_QSS)
+                              + self._indicator_qss[mode])
         widgets = self.app.allWidgets()
         for widget in widgets:
             self._sync(widget)

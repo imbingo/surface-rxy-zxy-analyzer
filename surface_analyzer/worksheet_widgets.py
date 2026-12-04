@@ -4,18 +4,28 @@ from PyQt6.QtGui import QColor, QPainter, QKeySequence, QSyntaxHighlighter, QTex
 from PyQt6.QtWidgets import QTableView, QAbstractItemView, QPlainTextEdit
 import pandas as pd
 from .worksheet import letters, ERRORS, CELL
+from . import theme
 
 COLORS = ['#2878bd', '#c47925', '#8a57bb', '#258a73']
+DARK_COLORS = ['#8ab4f8', '#e8b45a', '#c4b5fd', '#5cc98f']
+
+
+def reference_color(index):
+    return QColor((DARK_COLORS if theme.is_dark() else COLORS)[index % len(COLORS)])
 
 
 class ReferenceHighlighter(QSyntaxHighlighter):
+    def __init__(self, document):
+        super().__init__(document)
+        theme.manager().changed.connect(self.rehighlight)
+
     def highlightBlock(self, text):
         seen = {}
         for match in CELL.finditer(text):
             key = (match[2].upper(), match[4])
             i = seen.setdefault(key,len(seen))
             fmt = QTextCharFormat()
-            fmt.setForeground(QColor(COLORS[i % len(COLORS)]))
+            fmt.setForeground(reference_color(i))
             self.setFormat(match.start(), match.end()-match.start(), fmt)
 
 
@@ -79,15 +89,15 @@ class WorksheetModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.BackgroundRole:
             for i, (r, c) in enumerate(self.references):
                 if r == row and c == index.column():
-                    color = QColor(COLORS[i % len(COLORS)])
+                    color = reference_color(i)
                     color.setAlpha(40)
                     return color
             if col['name'] in self.roles:
-                return QColor('#eaf3fb')
+                return QColor(theme.ui_color('#eaf3fb', 'background'))
         if role == Qt.ItemDataRole.ForegroundRole and col.get('source') is None:
             if col['id'] in self.sheet.errors and self.sheet.errors[col['id']][row] > 1:
-                return QColor('#b74436')
-            return QColor('#286b9f')
+                return QColor(theme.ui_color('#b74436'))
+            return QColor(theme.INFO if theme.is_dark() else '#286b9f')
         return None
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
@@ -96,7 +106,7 @@ class WorksheetModel(QAbstractTableModel):
                 return str(int(self.positions[section])+2)
             if role == Qt.ItemDataRole.BackgroundRole:
                 state = self.states.iloc[int(self.positions[section])]
-                return QColor('#e6f2eb' if state == '参与计算' else '#f1f2f4')
+                return QColor(theme.ui_color('#e6f2eb' if state == '参与计算' else '#f1f2f4', 'background'))
             if role == Qt.ItemDataRole.ToolTipRole:
                 row = int(self.positions[section])
                 return f'记录标识 {self.sheet.base.index[row]} · {self.states.iloc[row]}'

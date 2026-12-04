@@ -1,0 +1,54 @@
+name: Verify UI theme visibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ui-theme-review.yml'
+      - 'surface_analyzer/theme.py'
+      - 'surface_analyzer/data_preview_dialog.py'
+      - 'surface_analyzer/worksheet_widgets.py'
+      - 'tests/test_theme_visibility.py'
+      - 'scripts/capture_theme_review.py'
+permissions:
+  contents: read
+jobs:
+  windows-theme-review:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONIOENCODING: utf-8
+      THEME_QA_SCREENSHOTS: .qa/theme
+      VIG_LAYOUT_SCREENSHOTS: .qa/vig
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Verify visibility, interaction and existing layouts
+        shell: pwsh
+        run: |
+          $suites = @('test_theme_visibility.py','test_theme.py','test_layout_review.py','test_data_preview.py','test_worksheet.py','test_adjustment_panel.py','test_import_settings_layout.py','test_point_query_layout.py','test_vig_automation_layout.py')
+          foreach ($suite in $suites) {
+            python -m pytest -q --timeout=240 --timeout-method=thread "tests/$suite"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($scale in @('1.5','2')) {
+            $env:QT_SCALE_FACTOR = $scale
+            python -m pytest -q --timeout=120 tests/test_theme_visibility.py
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Capture actual application pages in both themes
+        run: python scripts/capture_theme_review.py --output .qa/pages --phase verified
+        env:
+          PYTHONPATH: .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: UI-theme-review-Windows
+          path: .qa/**/*.png
+          include-hidden-files: true
+          if-no-files-found: warn

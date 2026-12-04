@@ -7,14 +7,16 @@ import tempfile
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from PyQt6.QtCore import Qt
 
 import numpy as np
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QPushButton, QTableWidget, QTableWidgetItem, QAbstractItemView,
     QHeaderView, QFileDialog, QApplication, QCheckBox)
-from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QColor, QBrush
 from matplotlib.figure import Figure
 from .theme import ThemedFigureCanvas as FigureCanvasQTAgg
+from . import theme
 
 from .widgets import NoWheelComboBox, NoWheelDoubleSpinBox
 from .adjustment import (Plane, SupportPoint, AdjustmentConfig, calculate_adjustment,
@@ -93,6 +95,7 @@ class AdjustmentPanel(QWidget):
         self.result=None
         self._loading=True
         self.context={}
+        theme.manager().changed.connect(self._refresh_result_colors)
         layout=QVBoxLayout(self)
         self.enabled=QCheckBox('启用装调计算'); self.enabled.setChecked(True)
         layout.addWidget(self.enabled)
@@ -294,8 +297,9 @@ class AdjustmentPanel(QWidget):
                     p.theoretical_adjustment_um,p.support.base_shim_um,p.ideal_shim_um,p.recommended_shim_um,p.actual_adjustment_um,p.quantization_error_um,'；'.join(p.statuses)]
             for j,value in enumerate(values):
                 item=QTableWidgetItem(value if isinstance(value,str) else f'{value:.6f}')
-                if any('厚度' in s and ('超过' in s or '低于' in s) for s in p.statuses):item.setForeground(QColor('#b91c1c'))
+                item.setData(Qt.ItemDataRole.UserRole, any('厚度' in s and ('超过' in s or '低于' in s) for s in p.statuses))
                 self.results.setItem(i,j,item)
+        self._refresh_result_colors()
         self.results.resizeColumnsToContents()
         self.figure.clear();ax=self.figure.add_subplot(111,projection='3d')
         points=r.support_results;x=np.array([p.support.x_mm for p in points]);y=np.array([p.support.y_mm for p in points]);h=np.array([p.theoretical_adjustment_um for p in points])
@@ -307,6 +311,14 @@ class AdjustmentPanel(QWidget):
         ax.set(xlabel='X (mm)',ylabel='Y (mm)',zlabel='ΔH (µm)',title='装调补偿预览：正数加 / 负数抽')
         self.figure.tight_layout();self.canvas.draw_idle()
         self.export_button.setEnabled(True);self.copy_button.setEnabled(True)
+
+    def _refresh_result_colors(self):
+        for row in range(self.results.rowCount()):
+            for col in range(self.results.columnCount()):
+                item = self.results.item(row, col)
+                if item is not None:
+                    item.setForeground(QBrush(QColor(theme.ui_color('#b91c1c')))
+                                       if item.data(Qt.ItemDataRole.UserRole) else QBrush())
 
     def csv_text(self):
         if self.result is None:raise ValueError('装调结果已失效，请重新计算')
