@@ -1,6 +1,7 @@
 """DataIOMixin extracted from the V3.9.3 application."""
 
 import sys
+from ..edit_history import history_input_boundary
 import os
 import re
 import mmap
@@ -4680,6 +4681,7 @@ class DataIOMixin:
             df, reader=('Excel point table' if suffix in self.EXCEL_SUFFIXES
                         else f'Text {layout_mode}'))
 
+    @history_input_boundary
     def load_memory_result(self, x, y, z_mm, *, name, quality=None, metadata=None):
         from copy import deepcopy
         arrays = [np.asarray(v, dtype=float).copy() for v in (x, y, z_mm)]
@@ -4735,6 +4737,7 @@ class DataIOMixin:
         remember_dialog_path('import', path)
         return self.open_workspace_file(path)
 
+    @history_input_boundary
     def load_path(self, path, _parsed_payload=None, *, _file_recipe=None, _file_reader=None, _file_result=None, _completion=None):
         """Load a known path; used by both the file dialog and platform integration."""
         path = str(Path(path).expanduser().resolve())

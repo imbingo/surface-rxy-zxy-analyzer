@@ -1861,8 +1861,11 @@ class ROIMixin:
         operation['selected_count'] = int(self.temp_selected_mask.sum())
         if not hasattr(self, '_manual_delete_mask_history'):
             self._manual_delete_mask_history = []
-        self._manual_delete_mask_history.append(self.manual_mask.copy())
-        self.manual_mask &= (~self.temp_selected_mask)
+        self._manual_delete_mask_history.append(self.manual_mask)
+        while (len(self._manual_delete_mask_history)>32 or
+               sum(mask.nbytes for mask in self._manual_delete_mask_history)>16*1024*1024):
+            self._manual_delete_mask_history.pop(0)
+        self.manual_mask = self.manual_mask & (~self.temp_selected_mask)
         self._invalidate_smart_roi_runtime_cache(
             topology=True, masks=True, reason='手动删除点已变化')
         if operation:
@@ -1880,17 +1883,43 @@ class ROIMixin:
             return
         removed = self.manual_delete_operations.pop()
         history = getattr(self, '_manual_delete_mask_history', [])
+        if not history:
+            processing = self._current_history()
+            if processing:
+                for _, snapshot, _ in reversed(processing.undo + processing.redo):
+                    if snapshot['operations'] == self.manual_delete_operations:
+                        history = [snapshot['mask']]
+                        break
         if history:
             self.manual_mask = np.asarray(history.pop(), dtype=bool).copy()
         else:
             # Compatibility fallback for runtime state created before V4.5.1.
-            replay_mask = np.ones(len(self.df_raw), dtype=bool)
-            replayed = []
-            for operation in self._clean_manual_delete_operations(self.manual_delete_operations):
-                selected = self._manual_delete_mask_for_operation(operation, replay_mask)
-                replay_mask &= ~selected
-                operation['selected_count'] = int(np.sum(selected))
-                replayed.append(operation)
+            from ..workers import run_cancelable_dialog, TaskCancelled
+            operations = self._clean_manual_delete_operations(self.manual_delete_operations)
+            def replay(progress, cancel):
+                replay_mask = np.ones(len(self.df_raw), dtype=bool)
+                replayed = []
+                for index, operation in enumerate(operations):
+                    if cancel.is_set():raise TaskCancelled()
+                    progress(index*100//max(1,len(operations)), f'恢复删点历史 {index+1}/{len(operations)}')
+                    selected = self._manual_delete_mask_for_operation(operation, replay_mask)
+                    replay_mask &= ~selected
+                    operation['selected_count'] = int(np.sum(selected))
+                    replayed.append(operation)
+                return replay_mask,replayed
+            try:
+                self._history_loading=getattr(self,'_history_loading',0)+1
+                replay_mask,replayed = run_cancelable_dialog(self,'恢复删点历史',replay,modal=True)
+            except TaskCancelled:
+                self.manual_delete_operations.append(removed)
+                self._show_status('已取消恢复删点历史，点集保持原状。',5000)
+                return
+            except Exception as exc:
+                self.manual_delete_operations.append(removed)
+                QMessageBox.critical(self,'无法恢复删点历史',str(exc))
+                return
+            finally:
+                self._history_loading-=1
             self.manual_delete_operations = replayed
             self.manual_mask = replay_mask
         self._invalidate_smart_roi_runtime_cache(

@@ -105,9 +105,12 @@ def sha256_file_dialog(parent, path):
     return state["value"]
 
 
-def run_cancelable_dialog(parent, title, fn):
+def run_cancelable_dialog(parent, title, fn, *, modal=False):
     """Synchronous caller interface with computation off the Qt UI thread."""
     dialog = QProgressDialog(title, '取消', 0, 100, parent)
+    if modal:
+        from PyQt6.QtCore import Qt
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
     dialog.setWindowTitle(title)
     dialog.setMinimumDuration(200)
     dialog.setAutoClose(False)

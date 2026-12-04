@@ -74,7 +74,10 @@ from .theme import bind_icon, icon_color
 from .mixins.file_workspace import FileWorkspaceMixin
 
 
-class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
+from .edit_history import ProcessingHistoryMixin, ProcessingKeys
+
+
+class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
     background_status = pyqtSignal(str, int)
     APP_VERSION = APP_VERSION
     SLOT_EMPTY_STYLE = "color: #7b8590; font-weight: 400;"
@@ -876,6 +879,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         worker.moveToThread(thread)
         self._task_thread = thread
         self._task_worker = worker
+        self._sync_history_actions()
         self.task_progress.setValue(0)
         self.task_progress.setFormat(f"{name} %p%")
         self.task_progress.setVisible(True)
@@ -942,6 +946,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
             QTimer.singleShot(0, self._resume_pending_sigma_analysis)
 
         self._finish_file_workspace_task()
+        self._sync_history_actions()
 
     def _resume_pending_sigma_analysis(self):
         if self._task_thread is not None or not self._pending_sigma_reanalysis:
@@ -1006,11 +1011,20 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         self.shortcut_open = QShortcut(QKeySequence.StandardKey.Open, self)
         self.shortcut_open.activated.connect(self.load_file)
         self.shortcut_save = QShortcut(QKeySequence.StandardKey.Save, self)
-        self.shortcut_save.activated.connect(self.save_file)
+        self.shortcut_save.activated.connect(lambda: self.export_file_workspace())
         self.shortcut_reset = QShortcut(QKeySequence("Ctrl+R"), self)
         self.shortcut_reset.activated.connect(self.reset_all)
         self.shortcut_plot_restore = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
-        self.shortcut_plot_restore.activated.connect(self._restore_plot_grid)
+        self.shortcut_plot_restore.setEnabled(False)
+        self._processing_keys = ProcessingKeys(self)
+        for canvas in self.canvas._canvases:
+            canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        menu = self.btn_other.menu()
+        menu.addSeparator()
+        self.action_processing_undo = menu.addAction("撤销处理\tCtrl+Z", self.undo_processing)
+        self.action_processing_redo = menu.addAction("重做处理\tCtrl+Y", self.redo_processing)
+        menu.addAction("快捷键说明…", self._show_processing_shortcuts)
+        self._sync_history_actions()
 
     def _sync_source_header(self, text):
         name = str(text).partition(":")[2].strip() or str(text)
@@ -2641,6 +2655,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
         self.clear_rois(update=False)
         self.canvas.ax3d.view_init(elev=DEFAULT_3D_ELEVATION, azim=DEFAULT_3D_AZIMUTH)
         self.update_analysis()
+        self._history_clear_current()
         self._show_status("系统已完全重置（滤波已关闭，显示已恢复原始Z）", 3000)
 
     def get_final_transformed_data(self, df):
@@ -2850,6 +2865,7 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
     def update_analysis(self):
         self._point_selection_ready = False
         if self.df_raw is None: return
+        self._history_sync()
         if hasattr(self, 'adjustment_panel'):
             self._parallel_revision = int(getattr(self, '_parallel_revision', 0) or 0) + 1
             self.parallel_result = None

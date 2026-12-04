@@ -1,6 +1,7 @@
 """Single-layer file list and portable workspace actions."""
 
 from copy import deepcopy
+from ..edit_history import history_input_boundary
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -207,6 +208,7 @@ class FileWorkspaceMixin:
         return {key: value for key, value in (recipe or {}).items()
                 if key not in ('created_at', 'adjustment_config', 'judgment', 'gap')}
 
+    @history_input_boundary
     def _restore_workspace_snapshot(self, snapshot):
         from PyQt6.QtWidgets import QAbstractButton, QComboBox, QDoubleSpinBox, QSpinBox
 
@@ -252,6 +254,7 @@ class FileWorkspaceMixin:
             self.canvas.draw()
         finally:
             del blockers
+        self._history_sync(record=False)
         self._show_status('已从内存恢复文件与分析结果，无需重新读取。', 5000)
 
     def _workspace_file_recipe(self):

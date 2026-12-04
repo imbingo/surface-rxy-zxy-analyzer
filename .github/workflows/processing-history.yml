@@ -1,0 +1,39 @@
+name: Verify processing history and keyboard shortcuts
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/processing-history.yml'
+      - 'surface_analyzer/edit_history.py'
+      - 'tests/test_edit_history.py'
+permissions:
+  contents: read
+jobs:
+  windows-processing-history:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONIOENCODING: utf-8
+      HISTORY_QA_SCREENSHOTS: .qa/history
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Verify actual shortcuts and processing results
+        run: python -m pytest -q --timeout=240 --timeout-method=thread tests/test_edit_history.py
+      - name: Verify workspace cache, recipe and deletion compatibility
+        run: python -m pytest -q --timeout=240 --timeout-method=thread tests/test_workspace_cache.py tests/test_v515_high_priority_fixes.py tests/test_v4_api.py::V4ApiTests::test_recipe_replays_manual_deletions_and_rejects_changed_source
+      - name: Verify text editor and UI theme compatibility
+        run: python -m pytest -q --timeout=240 --timeout-method=thread tests/test_worksheet.py tests/test_theme_visibility.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Processing-history-shortcuts-Windows
+          path: .qa/**/*.png
+          include-hidden-files: true
+          if-no-files-found: warn

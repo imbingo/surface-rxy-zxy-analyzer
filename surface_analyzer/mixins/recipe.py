@@ -429,6 +429,8 @@ class RecipeMixin:
             if not restore_cached:
                 self.update_analysis()
             self.pending_recipe = None
+        if not restore_cached and not file_workspace:
+            self._history_clear_current()
         msg = f"Recipe已导入{f'：{path_hint}' if path_hint else ''}。"
         if self.absolute_raw_df is None:
             msg += " 当前尚未载入数据，列映射将在下一次载入文件后自动尝试匹配。"
