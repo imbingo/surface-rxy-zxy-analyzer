@@ -3004,7 +3004,9 @@ class SurfaceAnalyzerPro(FileWorkspaceMixin, CompositeMixin, AnalysisMixin, Data
                     self.last_metrics = None
                     self._clear_result_labels()
                     if self._task_thread is not None:
-                        self._show_status("正在等待后台执行空间高斯低通。")
+                        self._pending_sigma_reanalysis = True
+                        self._import_mapping_ready = True
+                        self._show_status("数据已载入，正在等待后台执行空间高斯低通。")
                         return
 
                     def gaussian_work(progress, cancel_event):

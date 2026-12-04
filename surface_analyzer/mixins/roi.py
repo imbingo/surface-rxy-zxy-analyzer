@@ -1231,7 +1231,7 @@ class ROIMixin:
                 'display_plane_coeffs': coeffs,
                 'display_polynomial_model': polynomial_model,
                 'filter': {
-                    'mode_index': max(0, min(3, int(flt.get('mode_index', 0)))),
+                    'mode_index': max(0, min(4, int(flt.get('mode_index', 0)))),
                     'neighbor_k': max(3, int(flt.get('neighbor_k', 12))),
                     'threshold_um': max(0.0, float(flt.get('threshold_um', 5.0))),
                     'sigma_k': max(0.1, float(flt.get('sigma_k', 3.0))),
@@ -1263,23 +1263,27 @@ class ROIMixin:
         scope = np.asarray(current_manual_mask if current_manual_mask is not None else
                            np.ones(len(z), dtype=bool), dtype=bool).copy()
         scope &= np.isfinite(tx) & np.isfinite(ty) & np.isfinite(tz)
-        roi = op['roi']
-        if self._roi_is_active(roi.get('enabled'), roi.get('shapes')):
-            scope &= self._roi_keep_mask_for_arrays(
-                tx, ty, tz, roi.get('shapes'), roi.get('enabled'),
-                self._matrix_rc_for_current_data(), topology_domain_mask=scope)
-        idx = np.flatnonzero(scope)
-        if len(idx) == 0:
-            return np.zeros(len(z), dtype=bool)
-        flt = op['filter']
-        keep = self.filter_keep_mask(
-            tx[idx], ty[idx], tz[idx], flt['mode_index'],
-            k=flt['neighbor_k'], threshold_mm=flt['threshold_um'] * 1e-3,
-            sigma_k=flt['sigma_k'], sigma_iters=flt['sigma_iters'],
-            sigma_residual_order=flt.get('sigma_residual_order', 'order1'),
-            detrend_order=self._current_detrend_order())
-        filtered_scope = np.zeros(len(z), dtype=bool)
-        filtered_scope[idx[keep]] = True
+        if op['view'] == 'XY':
+            # Interactive XY deletion selects from manual_mask (ignoring ROI/filter).
+            filtered_scope = scope
+        else:
+            roi = op['roi']
+            if self._roi_is_active(roi.get('enabled'), roi.get('shapes')):
+                scope &= self._roi_keep_mask_for_arrays(
+                    tx, ty, tz, roi.get('shapes'), roi.get('enabled'),
+                    self._matrix_rc_for_current_data(), topology_domain_mask=scope)
+            idx = np.flatnonzero(scope)
+            if len(idx) == 0:
+                return np.zeros(len(z), dtype=bool)
+            flt = op['filter']
+            keep = self.filter_keep_mask(
+                tx[idx], ty[idx], tz[idx], flt['mode_index'],
+                k=flt['neighbor_k'], threshold_mm=flt['threshold_um'] * 1e-3,
+                sigma_k=flt['sigma_k'], sigma_iters=flt['sigma_iters'],
+                sigma_residual_order=flt.get('sigma_residual_order', 'order1'),
+                detrend_order=self._current_detrend_order())
+            filtered_scope = np.zeros(len(z), dtype=bool)
+            filtered_scope[idx[keep]] = True
 
         plot_z = tz
         if op.get('display_polynomial_model') is not None:

@@ -100,9 +100,17 @@ class GapAnalysisMixin:
     def _invalidate_gap_result(self, reason=None):
         old = getattr(self, 'gap_result', None)
         self.gap_result = None
-        if old is not None and self.current_source_name == old.get('name'):
-            self.import_info['gap_result_stale'] = True
-            self.lbl_source.setText(f"当前数据: {self.current_source_name} [配准已变更，旧结果]")
+        if old is not None:
+            old_name = old.get('name')
+            gap_path = getattr(self, '_workspace_gap_path', None)
+            src_path = self.import_info.get('source_path')
+            is_gap_view = (
+                (old_name and self.current_source_name in (old_name, f"{old_name}（膜厚编辑副本）"))
+                or (gap_path is not None and src_path and Path(src_path).resolve() == Path(gap_path).resolve())
+            )
+            if is_gap_view:
+                self.import_info['gap_result_stale'] = True
+                self.lbl_source.setText(f"当前数据: {self.current_source_name} [配准已变更，旧结果]")
         self._sync_gap_action_state()
         if hasattr(self, '_refresh_judgment'):
             self._refresh_judgment('gap')

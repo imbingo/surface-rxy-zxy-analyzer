@@ -160,7 +160,7 @@ class FileWorkspaceMixin:
             return
         entry = self._workspace_files[active]
         source = self.import_info.get('source_path')
-        if source and Path(source).resolve() == entry.path:
+        if source and Path(source).resolve() == entry.path.resolve():
             recipe = self._workspace_file_recipe()
             if entry.result is not None:
                 for section in ('input', 'large_file'):
@@ -577,6 +577,8 @@ class FileWorkspaceMixin:
         settings.setValue(ui_theme.THEME_SETTINGS_KEY, ui_theme.manager().preference)
         workspace = ReportWorkspace(settings=settings)
         workspace._automation_mode = True
+        default_recipe = workspace._current_recipe_dict()
+        default_single_metrics = deepcopy(workspace._single_metric_config())
         attachments, rows = [], []
         updated_entries = []
         try:
@@ -592,6 +594,16 @@ class FileWorkspaceMixin:
                 before = fingerprint(entry.path)
                 if entry.fingerprint is not None and entry.fingerprint != before:
                     raise ValueError(f'源文件已变化。{entry.path.name}')
+                # Reset per-entry state that reset_all() does not clear so an
+                # earlier entry's metrics/color scale/import settings cannot leak.
+                workspace._apply_recipe_import_settings(default_recipe, persist=False)
+                workspace.set_single_metric_config(deepcopy(default_single_metrics))
+                workspace.cb_color_scale.blockSignals(True)
+                workspace.cb_color_scale.setCurrentIndex(0)
+                workspace.cb_color_scale.blockSignals(False)
+                workspace.canvas.xy_mode.blockSignals(True)
+                workspace.canvas.xy_mode.setCurrentIndex(0)
+                workspace.canvas.xy_mode.blockSignals(False)
                 recipe = entry.recipe
                 workspace.pending_recipe = recipe
                 reader = recipe or entry.reader

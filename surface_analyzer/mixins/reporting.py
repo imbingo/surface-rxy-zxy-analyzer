@@ -441,6 +441,11 @@ class ReportingMixin:
             'display_detrended': self.display_detrended,
             'roi_enabled': bool(self.roi_enabled),
             'roi_shapes': [dict(r) for r in self.roi_shapes],
+            'input_layout_mode': str(getattr(self, 'input_layout_mode', 'point_table') or 'point_table'),
+            'height_matrix_pitch_x_um': float(getattr(self, 'height_matrix_pitch_x_um', 10.0)),
+            'height_matrix_pitch_y_um': float(getattr(self, 'height_matrix_pitch_y_um', 10.0)),
+            'pixel_origin_x': float(getattr(self, 'pixel_origin_x', 0.0)),
+            'pixel_origin_y': float(getattr(self, 'pixel_origin_y', 0.0)),
         }
 
     def batch_process(self):
@@ -655,8 +660,36 @@ class ReportingMixin:
                     d = d.dropna(subset=['X', 'Y', 'Z'])
                     if len(d) < 3:
                         raise ValueError("有效数据点少于 3 个")
-                    x = d['X'].values * params['ux']
-                    y = d['Y'].values * params['uy']
+                    generic_pixel = (
+                        params.get('input_layout_mode') == 'pixel_xy'
+                        and not import_info_snap.get('format_extension_id')
+                        and import_info_snap.get('source_format') != 'Zygo XYZ Data File - Format 1')
+                    if generic_pixel:
+                        pixel_x = d['X'].to_numpy(dtype=float)
+                        pixel_y = d['Y'].to_numpy(dtype=float)
+                        rounded_x = np.rint(pixel_x)
+                        rounded_y = np.rint(pixel_y)
+                        if (np.max(np.abs(pixel_x - rounded_x)) > 1e-6 or
+                                np.max(np.abs(pixel_y - rounded_y)) > 1e-6):
+                            raise ValueError("Pixel X/Y 必须为整数像素序号；请检查导入类型或列映射。")
+                        d['_matrix_col'] = rounded_x.astype(np.int64)
+                        d['_matrix_row'] = rounded_y.astype(np.int64)
+                        pitch_x_um = float(params.get('height_matrix_pitch_x_um', 10.0))
+                        pitch_y_um = float(params.get('height_matrix_pitch_y_um', 10.0))
+                        origin_x = float(params.get('pixel_origin_x', 0.0))
+                        origin_y = float(params.get('pixel_origin_y', 0.0))
+                        x = (pixel_x - origin_x) * pitch_x_um / 1000.0
+                        y = (pixel_y - origin_y) * pitch_y_um / 1000.0
+                        import_info_snap.update({
+                            'input_semantics': 'pixel_xy',
+                            'sampling_pitch_x_um': pitch_x_um,
+                            'sampling_pitch_y_um': pitch_y_um,
+                            'pixel_origin_x': origin_x,
+                            'pixel_origin_y': origin_y,
+                        })
+                    else:
+                        x = d['X'].values * params['ux']
+                        y = d['Y'].values * params['uy']
                     z = d['Z'].values * params['uz']
                     x, y, z = self._apply_transform_pipeline(x, y, z, params['pipeline'])
                     matrix_rc = None

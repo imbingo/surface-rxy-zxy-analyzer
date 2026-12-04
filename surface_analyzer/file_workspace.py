@@ -106,7 +106,7 @@ def write_group(target, entries, active, *, attachments=(), check_cancel=lambda:
 
 def read_group(source, supported_suffixes, *, check_cancel=lambda: None):
     storage = tempfile.TemporaryDirectory(prefix='surface-workspace-')
-    root = Path(storage.name)
+    root = Path(storage.name).resolve()
     try:
         with zipfile.ZipFile(source) as archive:
             names = archive.namelist()
