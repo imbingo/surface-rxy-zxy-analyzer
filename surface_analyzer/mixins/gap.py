@@ -767,6 +767,8 @@ class GapAnalysisMixin:
 
     def _gap_result_frame(self):
         payload = self.gap_result
+        if payload is None:
+            raise ValueError('暂无有效膜厚结果，请重新计算后再导出。')
         data = {
             'X_mm': payload['x'], 'Y_mm': payload['y'], 'Gap_mm': payload['z'],
             'Stack_Z_mm': payload['details']['stack_z'],

@@ -1,0 +1,104 @@
+name: Validate and release V5.1.5 with composite tolerance and report hotfix
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-v5.1.5.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release-v515
+  cancel-in-progress: true
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    timeout-minutes: 80
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONIOENCODING: utf-8
+      FEATURE_QA_SCREENSHOTS: .qa/features
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Verify non-default tolerances, report names, point ROIs and recipe replay
+        timeout-minutes: 25
+        env:
+          VIG_QA_SCREENSHOTS: .qa/vig
+          VIG_LAYOUT_SCREENSHOTS: .qa/vig-layout
+        run: python -m pytest -q --timeout=480 --timeout-method=thread tests/test_composite_workflow.py tests/test_export_origin.py tests/test_generic_feature_workspace.py tests/test_v452.py tests/test_v4_api.py::V4ApiTests::test_recipe_replays_manual_deletions_and_rejects_changed_source tests/test_vig_automation_layout.py
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (!(Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and !(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Build main installer
+        timeout-minutes: 18
+        shell: pwsh
+        run: |
+          ./scripts/build_release.ps1 -Python python -SkipTests
+      - name: Verify frozen application, extension installation and upgrade
+        timeout-minutes: 14
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          function Invoke-Checked([string]$File, [string[]]$Arguments) {
+            $process = Start-Process $File -ArgumentList $Arguments -WindowStyle Hidden -PassThru
+            if (!$process.WaitForExit(240000)) { & taskkill /PID $process.Id /T /F; throw "Timeout: $File" }
+            $process.Refresh()
+            if ($process.ExitCode -ne 0) { throw "Exit $($process.ExitCode): $File" }
+          }
+          New-Item -ItemType Directory -Force .qa/previous | Out-Null
+          gh release download v5.1.4 --pattern 'SurfaceRxyZxyAnalyzer_Setup_V5.1.4.exe*' --dir .qa/previous
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $previous = "$PWD/.qa/previous/SurfaceRxyZxyAnalyzer_Setup_V5.1.4.exe"
+          $expected = ((Get-Content "$previous.sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash $previous -Algorithm SHA256).Hash -ne $expected) { throw 'Previous installer checksum mismatch' }
+          ./scripts/verify_release_installation.ps1 -Setup "$PWD/release/SurfaceRxyZxyAnalyzer_Setup_V5.1.5.exe" -PreviousSetup $previous -WorkRoot "$PWD/.qa/installer" -ExpectedVersion V5.1.5 -ExpectedCommit $env:GITHUB_SHA
+          $extension = "$PWD/.qa/generic-plane-fit"
+          gh release download generic-plane-fit-v1.6.3 --pattern 'SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.6.3.exe*' --dir .qa/previous
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $oldExtension = "$PWD/.qa/previous/SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.6.3.exe"
+          $oldHash = ((Get-Content "$oldExtension.sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash $oldExtension -Algorithm SHA256).Hash -ne $oldHash) { throw 'Old extension checksum mismatch' }
+          Invoke-Checked $oldExtension @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS',"/DIR=`"$extension`"")
+          $exe = "$PWD/dist/SurfaceRxyZxyAnalyzer/SurfaceRxyZxyAnalyzer.exe"
+          Invoke-Checked $exe @('--check-module-extension',"`"$extension`"",'--output-json',"`"$PWD/.qa/fitting-installed.json`"")
+          $check = Get-Content .qa/fitting-installed.json -Raw | ConvertFrom-Json
+          if (!$check.self_check.frame_library_ok -or !$check.self_check.coordinate_points_ok -or !$check.self_check.feature_removal_ok -or !$check.ok -or $check.version -ne '1.6.3' -or $check.app_version -ne 'V5.1.5') { throw 'Installed fitting extension check failed' }
+          $env:COMPOSITE_QA_FROZEN_WORKER = $exe
+          python -m pytest -q --timeout=480 --timeout-method=thread tests/test_composite_workflow.py::CompositeTests::test_non_default_gap_tolerance_preserves_result_for_csv_and_report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: V5.1.5-installers-and-verification
+          path: |
+            release/*.exe
+            release/*.sha256
+            release/update_manifest.json
+            .qa/**/*.json
+            .qa/**/*.png
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Publish verified installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $main = "$PWD/release/SurfaceRxyZxyAnalyzer_Setup_V5.1.5.exe"
+          $expected = ((Get-Content "$main.sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash $main -Algorithm SHA256).Hash -ne $expected) { throw 'Main installer checksum mismatch' }
+          $assets = @($main, "$main.sha256", "$PWD/release/update_manifest.json")
+          $assets += @(Get-ChildItem .qa/vig-layout/05-scanning-*.png | ForEach-Object FullName)
+          gh release create v5.1.5 @assets --target $env:GITHUB_SHA --draft --title 'V5.1.5 — 膜厚组合 Recipe 与报告导出修复' --notes-file docs/RELEASE_NOTES_V5.1.5.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit v5.1.5 --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

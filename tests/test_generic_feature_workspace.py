@@ -562,3 +562,35 @@ def test_saved_frame_survives_removed_source_and_same_name_update(workspace,tmp_
     with pytest.raises(ValueError): module.add_coordinate_point('球心建系',[0,0,0])
     module.table.selectAll();module.remove.click();module.remove.click()
     assert module.table.rowCount()==0 and module._frame_display is None
+
+
+def test_actual_single_point_rectangle_roi_and_delete_actions(workspace,tmp_path):
+    from types import SimpleNamespace
+    app,window,module=workspace
+    xyz=np.array([[0.,0,0],[1,0,0],[0,1,0],[1,1,0]])
+    add_points(app,window,module,tmp_path,'原始点',xyz)
+    window.module_buttons[0].click()
+    window.set_delete_selection_mode(show_message=False)
+    window.on_select(SimpleNamespace(xdata=-.1,ydata=.9),SimpleNamespace(xdata=.1,ydata=1.1),'XY')
+    assert window.temp_selected_mask.sum()==1
+    window.set_temp_selection_as_roi();wait(app,window)
+    assert len(window.active_idx)==1 and window._point_selection_ready
+    assert window.last_metrics is None
+    window.module_buttons[-1].click()
+    module.name.setText('ROI单点');module.kind.setCurrentText('点（已有坐标）');module.add.click();wait(app,window)
+    np.testing.assert_allclose(module.records['ROI单点']['geometry'].point,[0,1,0])
+    window.clear_rois();wait(app,window)
+    window.on_select(SimpleNamespace(xdata=-.1,ydata=-.1),SimpleNamespace(xdata=1.1,ydata=.1),'XY')
+    window.apply_manual_deletion();wait(app,window)
+    window.on_select(SimpleNamespace(xdata=.9,ydata=.9),SimpleNamespace(xdata=1.1,ydata=1.1),'XY')
+    window.apply_manual_deletion();wait(app,window)
+    assert len(window.active_idx)==1 and window._point_selection_ready
+    assert len(window.manual_delete_operations)==2
+    replay=window._restore_manual_deletions(window._manual_deletion_recipe_dict(),show_message=False)
+    window.update_analysis();wait(app,window)
+    assert replay['status']=='ok' and window.manual_mask.sum()==1
+    with patch('surface_analyzer.mixins.roi.QMessageBox.warning') as warning:
+        window.on_select(SimpleNamespace(xdata=-.1,ydata=.9),SimpleNamespace(xdata=.1,ydata=1.1),'XY')
+        window.apply_manual_deletion()
+    warning.assert_called_once()
+    assert len(window.active_idx)==1

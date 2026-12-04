@@ -1364,7 +1364,7 @@ class ROIMixin:
                 if show_message:
                     QMessageBox.warning(self, '手动删除未重放', msg)
                 return {'status': 'count_mismatch', 'operations': 0, 'deleted': 0, 'message': msg}
-            if int((replay_mask & ~selected).sum()) < 3:
+            if int((replay_mask & ~selected).sum()) < 1:
                 self.manual_mask = np.ones(len(self.df_raw), dtype=bool)
                 return {'status': 'too_few_points', 'operations': 0, 'deleted': 0}
             self._manual_delete_mask_history.append(replay_mask.copy())
@@ -1838,8 +1838,8 @@ class ROIMixin:
 
     def apply_manual_deletion(self):
         if self.temp_selected_mask is None or self.temp_selected_mask.sum() == 0: return
-        if (self.manual_mask & ~self.temp_selected_mask).sum() < 3:
-            QMessageBox.warning(self, "无法删除", "删除后有效点将少于 3 个，无法拟合平面。已取消本次删除。")
+        if (self.manual_mask & ~self.temp_selected_mask).sum() < 1:
+            QMessageBox.warning(self, "无法删除", "删除后将没有有效测点，已取消本次删除。")
             return
         operation = dict(self.pending_delete_operation or {})
         source_path = str((getattr(self, 'import_info', {}) or {}).get('source_path') or '')

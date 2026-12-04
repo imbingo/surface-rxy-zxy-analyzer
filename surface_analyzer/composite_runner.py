@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import threading
+import traceback
 import time
 from uuid import uuid4
 
@@ -166,7 +167,12 @@ def execute_group(recipe, files, output, report=lambda value,text:None, *, thick
             report(78,'调用现有点匹配及膜厚扣减')
             result=target._compute_gap_payload(records['stack'],records['base1'],records.get('base2'),tol,lambda v,t:report(78+int(v*.10),t),threading.Event())
             target.data_stack=records['stack'];target.data_base1=records['base1'];target.data_base2=records.get('base2');target.gap_result=result
-            target.spin_tol.setValue(tol)
+            # Synchronize the display without invalidating the freshly computed result.
+            blocked=target.spin_tol.blockSignals(True)
+            try:
+                target.spin_tol.setValue(tol)
+            finally:
+                target.spin_tol.blockSignals(blocked)
             metrics={f'{key}_{unit}':result['plane_metrics'][key] for key,unit in
                      (('rx','urad'),('ry','urad'),('pv','um'),('rms','um'),('ttv','um'),('mean_z','mm'))}
             metrics['matched_points']=len(result['z'])
@@ -181,7 +187,8 @@ def execute_group(recipe, files, output, report=lambda value,text:None, *, thick
             else:pd.DataFrame([metrics]).to_csv(path,index=False,encoding='utf-8-sig')
             paths['csv']=str(path.resolve())
         if recipe['export']['report'] and recipe['module']=='thickness':
-            target.load_gap_secondary()
+            if not target.load_gap_secondary():
+                raise ValueError('膜厚结果未就绪，已停止报告导出，请重新计算。')
             x,y,z=target.get_final_transformed_data(target.df_raw)
             figure=target._render_report_figure(target.current_source_name,x,y,z,target.active_idx,
                 target.compute_plane_metrics(x[target.active_idx],y[target.active_idx],z[target.active_idx]),target.n_filtered,'原始状态','关闭',target.import_info,display_surface_mode='raw')
@@ -212,7 +219,10 @@ def child_main(request_path):
     os.environ['QT_QPA_PLATFORM']='offscreen'
     request=json.loads(Path(request_path).read_text(encoding='utf-8'))
     output=Path(request['output'])
+    stage='准备计算'
     def report(value,text):
+        nonlocal stage
+        stage=str(text)
         with (output/'progress.jsonl').open('a',encoding='utf-8') as stream:
             stream.write(json.dumps(dict(value=int(value),text=str(text)),ensure_ascii=False)+'\n')
     try:
@@ -223,7 +233,9 @@ def child_main(request_path):
             execute_group(request['recipe'],request['files'],output,report)
         return 0
     except Exception as exc:
-        atomic_json(output/'run.json',dict(status='failed',reason=str(exc)))
+        traceback.print_exc()
+        atomic_json(output/'run.json',dict(status='failed',reason=f'失败阶段：{stage}\n{exc}',
+                                          failed_stage=stage,exception_type=type(exc).__name__))
         return 1
 
 
@@ -353,3 +365,4 @@ def _write_summary(output, results):
         item['warnings']='; '.join(row.get('warnings',[]));rows.append(item)
     path=Path(output)/'summary.csv';temporary=path.with_suffix('.tmp')
     pd.DataFrame(rows).to_csv(temporary,index=False,encoding='utf-8-sig');os.replace(temporary,path)
+

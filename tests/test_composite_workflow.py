@@ -261,6 +261,11 @@ class CompositeTests(unittest.TestCase):
 
     def isolated_execute(self,recipe,files,folder):
         folder.mkdir(parents=True,exist_ok=True)
+        if executable:=os.environ.get('COMPOSITE_QA_FROZEN_WORKER'):
+            from types import SimpleNamespace
+            from surface_analyzer import composite_runner
+            with patch.object(composite_runner,'sys',SimpleNamespace(frozen=True,executable=executable)):
+                return process_group(recipe,files,folder,lambda *args:None,threading.Event(),timeout=60)
         return process_group(recipe,files,folder,lambda *args:None,threading.Event(),timeout=60)
 
     def test_auto_registration_is_recomputed_for_each_new_group(self):
@@ -462,6 +467,39 @@ class CompositeTests(unittest.TestCase):
     def test_noop_snapshot_serialization_preserves_arrays_without_pickle(self):
         save_snapshot(self.root,dict(z=np.arange(10.),details={'index':np.array([1,4])},quality=False))
         data=load_snapshot(self.root);np.testing.assert_array_equal(data['details']['index'],[1,4]);self.assertFalse(data['quality'])
+
+
+    def test_non_default_gap_tolerance_preserves_result_for_csv_and_report(self):
+        for export_csv in (True,False):
+            recipe=self.recipe(base2=True)
+            recipe['registration']['tolerance_mm']=.01
+            recipe['export'].update(csv=export_csv,report=True)
+            folder=self.root/('non-default-csv' if export_csv else 'non-default-report-only')
+            self.isolated_execute(recipe,{r:self.files[r] for r in required_roles(recipe)},folder)
+            payload=load_snapshot(folder)['result']
+            self.assertAlmostEqual(payload['tolerance'],.01)
+            expected=pd.read_csv(self.files['stack']).Z-pd.read_csv(self.files['base1']).Z-pd.read_csv(self.files['base2']).Z
+            np.testing.assert_allclose(payload['z'],expected,atol=1e-14)
+            if export_csv:
+                np.testing.assert_allclose(pd.read_csv(folder/'result.csv').Gap_mm,expected,atol=1e-14)
+            self.assertTrue((folder/'report.png').is_file())
+
+
+    def test_missing_gap_result_has_actionable_error(self):
+        with self.assertRaisesRegex(ValueError,'暂无有效膜厚结果'):
+            self.w._gap_result_frame()
+
+
+def test_worker_failure_reports_stage_and_preserves_traceback(tmp_path,capsys):
+    from surface_analyzer.composite_runner import child_main
+    request=tmp_path/'request.json'
+    atomic_json(request,dict(output=str(tmp_path),recipe={},files={}))
+    assert child_main(request)==1
+    result=json.loads((tmp_path/'run.json').read_text(encoding='utf-8'))
+    assert result['failed_stage']=='准备计算'
+    assert '失败阶段：准备计算\n' in result['reason']
+    assert result['exception_type']=='ValueError'
+    assert 'Traceback' in capsys.readouterr().err
 
 
 if __name__=='__main__':unittest.main()

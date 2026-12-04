@@ -6,6 +6,7 @@ import re
 import mmap
 import json
 import tempfile
+import hashlib
 import copy
 from collections import deque
 from pathlib import Path
@@ -190,7 +191,7 @@ class ReportingMixin:
 
     def export_report_image(self):
         """导出当前测量的报告图（与批量处理同款：主页面全部信息 + 四视图）。
-        默认命名 Result_<导入文件名>_<时间>.png。"""
+        使用简短默认文件名，完整来源保留在报告内容中。"""
         if not self._current_result_exportable():
             return
         if self.df_raw is None or self.active_idx is None or self.last_metrics is None:
@@ -199,8 +200,15 @@ class ReportingMixin:
         if not self._confirm_estimated_metrics('导出测量报告图'):
             return
         src = self.current_source_name if self.current_source_name not in (None, '', '--') else 'report'
-        stem = Path(src).stem or 'report'
-        default_name = f"Result_{stem}_{datetime.now():%Y%m%d_%H%M%S}.png"
+        if src.startswith('GAP(') or self.import_info.get('source_format')=='膜厚扣减结果':
+            prefix='膜厚报告'
+        else:
+            stem=Path(src).stem or 'report'
+            stem=re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', stem).rstrip(' .') or 'report'
+            if len(stem)>48:
+                stem=stem[:39]+'_'+hashlib.sha256(stem.encode('utf-8')).hexdigest()[:8]
+            prefix='Result_'+stem
+        default_name=f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.png"
         path, _ = QFileDialog.getSaveFileName(
             self, "导出测量报告图", dialog_initial_path('export', default_name),
             "PNG 图片 (*.png);;All Files (*)")

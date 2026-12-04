@@ -192,5 +192,19 @@ class ExportOriginTests(unittest.TestCase):
                 [item.text() for item in self.window.btn_export_report.menu().actions()])
 
 
+    def test_long_gap_report_name_is_short_without_changing_source(self):
+        source='GAP('+'完整测量来源文件_'*50+')'
+        self.window.current_source_name=source
+        with patch.object(reporting.QFileDialog,'getSaveFileName',return_value=('','')) as dialog:
+            self.window.export_report_image()
+        name=Path(dialog.call_args.args[2]).name
+        self.assertTrue(name.startswith('膜厚报告_'))
+        self.assertLess(len(name),40)
+        self.assertEqual(self.window.current_source_name,source)
+        self.window.current_source_name='普通文件_'*50+'.csv'
+        with patch.object(reporting.QFileDialog,'getSaveFileName',return_value=('','')) as dialog:
+            self.window.export_report_image()
+        self.assertLess(len(Path(dialog.call_args.args[2]).name),80)
+
 if __name__ == "__main__":
     unittest.main()
