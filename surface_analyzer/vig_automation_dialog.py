@@ -17,7 +17,8 @@ from .composite_recipe import supported_suffixes, validate_single_snapshot
 from .recipe_library import read_recipe
 from .vig_automation import (KEYWORDS, LABELS, STAGES, ANGLE_ROLES, candidates, checkpoint, group_path,
                              material_folder, read_state, thickness_recipe, DEFAULT_GAP_TOLERANCE_UM,
-                             VIG_STAGES, ANGLE_STAGES, stage_dependencies, changed_stages, matches_role, reports_current)
+                             VIG_STAGES, ANGLE_STAGES, stage_dependencies, changed_stages, matches_role, reports_current,
+                             keyword_terms)
 
 
 
@@ -284,6 +285,11 @@ class VigAutomationDialog(QDialog):
         dlg = QDialog(self)
         dlg.setWindowTitle('文件名关键词')
         form = QFormLayout(dlg)
+        note = QLabel('多个关键词用空格分隔，文件名须同时包含，顺序不限。\n'
+                      '例如：mid 束区，可匹配“束区_0050_mid测试.csv”。\n'
+                      '不区分英文大小写；* 等符号按普通字符匹配。原有束区／非束区排除规则保留。')
+        note.setWordWrap(True)
+        form.addRow(note)
         fields = {k:QLineEdit(v) for k,v in self.keywords.items()}
         for role, field in fields.items():
             form.addRow(LABELS[role],field)
@@ -293,8 +299,8 @@ class VigAutomationDialog(QDialog):
         form.addRow(buttons)
         if dlg.exec():
             values = {k:v.text().strip() for k,v in fields.items()}
-            if not all(values.values()) or len({v.casefold() for v in values.values()}) != len(values):
-                QMessageBox.warning(self,'关键词','请为各角色分别填写不同的关键词。')
+            if not all(keyword_terms(v) for v in values.values()) or len({keyword_terms(v) for v in values.values()}) != len(values):
+                QMessageBox.warning(self,'关键词','请为各角色填写非空且不同的关键词组合；仅调整词序、空格或大小写不算不同。')
                 return
             self.keywords = values
             for k,v in values.items():

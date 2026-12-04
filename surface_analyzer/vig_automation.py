@@ -169,13 +169,20 @@ def read_state(target):
         raise ValueError('同名工作组缺少有效的 VIG自动化记录，请核对文件。') from exc
 
 
+def keyword_terms(keyword):
+    """Whitespace separates required literal terms; order/case are irrelevant."""
+    return frozenset(keyword.casefold().split())
+
+
 def matches_role(stem, role, keyword):
     outside = role.endswith('_pre')
     if outside and '固化后' in stem:
         return False
     if not outside and ('非束区' in stem or '束区外' in stem or '固化前' in stem):
         return False
-    return keyword.casefold() in stem.casefold()
+    terms = keyword_terms(keyword)
+    name = stem.casefold()
+    return bool(terms) and all(term in name for term in terms)
 
 
 def candidates(folder, keywords):
