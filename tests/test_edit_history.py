@@ -168,3 +168,13 @@ def test_legacy_delete_fallback_runs_with_progress_and_cancel_preserves_state(lo
     w.undo_manual_deletion();wait(app,w)
     assert len(w.manual_delete_operations)==1
     assert np.count_nonzero(~w.manual_mask)==4
+
+
+def test_smart_roi_diagnostics_do_not_add_spurious_history(loaded):
+    app,w,_=loaded
+    w.add_smart_face_roi_from_seed(4.,4.);wait(app,w)
+    assert w.roi_shapes and len(w._current_history().undo)==1
+    w.update_analysis();wait(app,w)
+    assert len(w._current_history().undo)==1
+    w.undo_processing();wait(app,w);assert not w.roi_shapes
+    w.redo_processing();wait(app,w);assert w.roi_shapes

@@ -3189,6 +3189,10 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
             self._clear_result_labels()
             self._update_surface_display_metrics()
             self._show_status(f"分析无效: {e}", 10000)
+        finally:
+            # Smart ROI analysis can fill diagnostic/spacing metadata. Keep it
+            # in the current snapshot without treating it as another user edit.
+            self._history_sync(record=False)
 
     def _draw_temp_selection_overlay(self, tx, ty, plot_z_all, display_limit):
         """Draw one display-only sample of the current selection in all views."""

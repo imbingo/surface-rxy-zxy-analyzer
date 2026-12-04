@@ -6,6 +6,12 @@ on:
     paths:
       - '.github/workflows/processing-history.yml'
       - 'surface_analyzer/edit_history.py'
+      - 'surface_analyzer/app.py'
+      - 'surface_analyzer/mixins/roi.py'
+      - 'surface_analyzer/mixins/recipe.py'
+      - 'surface_analyzer/mixins/file_workspace.py'
+      - 'surface_analyzer/mixins/data_io.py'
+      - 'surface_analyzer/workers.py'
       - 'tests/test_edit_history.py'
 permissions:
   contents: read
