@@ -1,6 +1,8 @@
 """Persistent import/export locations shared by every file dialog."""
 
 from pathlib import Path
+import hashlib
+import re
 
 from PyQt6.QtCore import QSettings
 
@@ -34,3 +36,11 @@ def remember_dialog_path(kind: str, selected_path: str, directory=False) -> None
     location = selected if directory else selected.parent
     if location.is_dir():
         QSettings(_ORG, _APP).setValue(_KEYS[kind], str(location.resolve()))
+
+
+def compact_report_stem(stem,limit=48):
+    """Keep report filenames bounded while preserving the full source in content."""
+    stem=re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',str(stem)).rstrip(' .') or 'report'
+    if len(stem)>limit:
+        stem=stem[:limit-9]+'_'+hashlib.sha256(stem.encode('utf-8')).hexdigest()[:8]
+    return stem

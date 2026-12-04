@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QSettings,QEvent
 from PyQt6.QtWidgets import QApplication,QDialog,QMessageBox
 from surface_analyzer.app import SurfaceAnalyzerPro
 from surface_analyzer.composite_recipe import (build_composite,validate_composite,required_roles,
@@ -47,7 +47,15 @@ class CompositeTests(unittest.TestCase):
 
     def window(self):
         settings=QSettings(str(self.root/f'settings{len(getattr(self,"windows",[]))}.ini'),QSettings.Format.IniFormat)
-        w=SurfaceAnalyzerPro(settings=settings);self.windows.append(w);self.addCleanup(w.close);return w
+        w=SurfaceAnalyzerPro(settings=settings);self.windows.append(w)
+        def dispose():
+            w.close()
+            self.app.processEvents()
+            w.deleteLater()
+            self.app.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+            self.app.processEvents()
+        self.addCleanup(dispose)
+        return w
 
     def recipe(self,module='thickness',base2=False,mode='none'):
         roles=('base','measure') if module=='parallelism' else (('stack','base1','base2') if base2 else ('stack','base1'))

@@ -40,12 +40,62 @@ LABELS = {key + suffix: label + '·' + region
 STATE = 'vig-automation.json'
 CACHE = ('snapshot.json', 'snapshot.npz')
 DEFAULT_GAP_TOLERANCE_UM = 0.4
+SOURCE_REPORT_VERSION = 2
 
 
 def stage_dependencies(stage):
     if stage in ANGLE_STAGES:
         return ANGLE_STAGES[stage]
     return STAGES[VIG_STAGES.get(stage, stage)]
+
+
+def reports_current(state):
+    return bool(state.get('reports_included') and
+                state.get('source_report_version',0)>=SOURCE_REPORT_VERSION)
+
+
+def report_recipe_bindings(entries,state,plans,angle_recipes):
+    """Bind raw reports to actual role processing; preserve differing stage views."""
+    from .composite_recipe import validate_single_snapshot
+    contexts={}
+    for stage,info in state.get('done',{}).items():
+        if stage not in (*STAGES,*ANGLE_STAGES):
+            continue
+        deps=stage_dependencies(stage)
+        effective=info.get('source_recipes',{})
+        plan=plans.get(stage,state.get('plans',{}).get(stage))
+        for slot,role in zip(('stack','base1','base2'),deps):
+            single=effective.get(role)
+            if single is None and stage in STAGES and plan:
+                single=plan['roles'][slot]
+                if info.get('zero_xy'):
+                    single=centered_recipe(single)
+            elif single is None and stage in ANGLE_STAGES:
+                single=info.get('angle_recipes',angle_recipes).get(role)
+            if single is None and role in entries:
+                single=entries[role].recipe
+                if single and info.get('zero_xy'):
+                    single=centered_recipe(single)
+            if single is not None and role in entries:
+                validate_single_snapshot(single)
+                contexts.setdefault(role,[]).append(dict(stage=stage,recipe=deepcopy(single)))
+    def signature(recipe):
+        keys=('input','column_mapping','units','transform_pipeline','filter','large_file','roi','display')
+        processing={key:recipe.get(key) for key in keys}
+        deletion=recipe.get('manual_deletion',{})
+        if deletion.get('operations'):
+            processing['manual_deletion']=deletion
+        return json.dumps(plain(processing),sort_keys=True,ensure_ascii=False)
+    latest={role:variants[-1] for role,variants in contexts.items()}
+    extra=[]
+    for role,variants in contexts.items():
+        seen={signature(variants[-1]['recipe'])}
+        for variant in variants[:-1]:
+            key=signature(variant['recipe'])
+            if key not in seen:
+                seen.add(key)
+                extra.append(dict(role=role,**variant))
+    return latest,extra
 
 
 def changed_stages(state, changed, plans, tolerance, config, zero_xy, angle_recipes):
@@ -190,8 +240,21 @@ def execute_stage(job, files, output, progress):
                        for item in job['entries']]
             updated, attachments = owner._render_workspace_attachments(
                 entries, output, True, True, report_progress=progress)
+            variants={}
+            for item in job.get('variants',[]):
+                variants.setdefault(item['stage'],[]).append(WorkspaceFile(
+                    Path(item['path']),recipe=item['recipe'],reader=item['reader']))
+            for context,items in variants.items():
+                variant_output=output/'stage-reports'/context
+                variant_output.mkdir(parents=True)
+                _,extra=owner._render_workspace_attachments(items,variant_output,True,True,
+                                                          report_progress=progress)
+                for name,path in extra:
+                    archive_name=(f'reports/by-stage/{context}/'+Path(name).name
+                                  if name.startswith('reports/') else f'summary-by-stage/{context}.csv')
+                    attachments.append((archive_name,path))
             payload = {'status': 'success', 'recipes': [entry.recipe for entry in updated],
-                       'attachments': [(name, path.name) for name, path in attachments]}
+                       'attachments': [(name,path.relative_to(output).as_posix()) for name,path in attachments]}
             (output/'run.json').write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False),
                                           encoding='utf-8')
         finally:
@@ -200,6 +263,7 @@ def execute_stage(job, files, output, progress):
 
     if stage in ANGLE_STAGES:
         fits = {}
+        source_recipes = {}
         four, three, msd = ANGLE_STAGES[stage]
         for index, role in enumerate(ANGLE_STAGES[stage]):
             source = files[role]
@@ -225,12 +289,13 @@ def execute_stage(job, files, output, progress):
                     raise ValueError(f'{LABELS[role]}：四层膜厚计算需要全量测点。')
                 metrics = w.compute_plane_metrics(record['x'], record['y'], record['z'])
                 fits[role] = dict(rx_urad=metrics['rx'], ry_urad=metrics['ry'], points=record['n'])
+                source_recipes[role]=record['single_recipe']
             finally:
                 w.close()
         progress(95, '计算四层膜厚 Rx/Ry 分量差')
         angles = {key: fits[four][key] - fits[three][key] - fits[msd][key]
                   for key in ('rx_urad', 'ry_urad')}
-        payload = dict(status='success', angles=angles, fits=fits)
+        payload = dict(status='success', angles=angles, fits=fits,source_recipes=plain(source_recipes))
         (output/'run.json').write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False),
                                       encoding='utf-8')
         return
@@ -293,6 +358,7 @@ def execute_stage(job, files, output, progress):
                 record.pop('_gap_xy_tree',None)
             save_snapshot(output, records)
         frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':result['z'], **result['details']})
+        meta['source_recipes']={role:record['single_recipe'] for role,record in zip(roles,records.values())}
         meta.update(metrics=result['plane_metrics'], formula=' − '.join(LABELS[r] for r in roles),
                     inputs=result['input_traces'], matched_points=len(result['z']),
                     stack_points=records['stack']['n'],
@@ -365,15 +431,22 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                                  zero_xy, angle_recipes)
         def save(active):
             report_dir = Path(tempfile.mkdtemp(prefix='reports-', dir=work))
+            bindings,variants=report_recipe_bindings(entries,state,plans,angle_recipes)
+            for role,binding in bindings.items():
+                entries[role]=replace(entries[role],recipe=binding['recipe'])
+            report_variants=[dict(stage=v['stage'],path=str(entries[v['role']].path),
+                                 recipe=v['recipe'],reader=entries[v['role']].reader) for v in variants]
             report_inputs = [dict(path=str(e.path), recipe=e.recipe, reader=e.reader, result=e.result)
                              for e in entries.values()]
             progress(95, '生成工作组逐文件报告和汇总表')
-            rendered = process_group(dict(stage='reports', entries=report_inputs), {}, report_dir,
+            rendered = process_group(dict(stage='reports', entries=report_inputs,variants=report_variants), {}, report_dir,
                                      lambda _, message: progress(95, message), cancel,
                                      worker='vig_automation', idle_timeout=300)
             archived = [replace(entry, recipe=recipe)
                         for entry, recipe in zip(entries.values(), rendered['recipes'], strict=True)]
             state['reports_included'] = True
+            state['source_report_version']=SOURCE_REPORT_VERSION
+            state['source_report_stages']={role:item['stage'] for role,item in bindings.items()}
             manifest = work/STATE
             manifest.write_text(json.dumps(state,ensure_ascii=False),encoding='utf-8')
             attachments = [(STATE,manifest)]
@@ -414,6 +487,10 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                 state['done'].pop(k)
             state['plans'].update(plans)
             save(next(iter(entries)))
+        if state['done'] and not reports_current(state) and target.exists() and not invalid:
+            history=target.parent/'历史版本'
+            history.mkdir(exist_ok=True)
+            shutil.copyfile(target,history/(folder.name+'_报告参数修复前_'+uuid.uuid4().hex+'.zip'))
         if stage is None:
             if entries and not invalid:
                 save(next(reversed(entries)))
@@ -436,7 +513,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                                cancel,worker='vig_automation',idle_timeout=300)
         if stage in ANGLE_STAGES:
             state['done'][stage] = dict(estimated=False, partial=False, warning='',
-                                       angles=result['angles'], fits=result['fits'],
+                                       angles=result['angles'], fits=result['fits'],source_recipes=result.get('source_recipes',{}),
                                        dependencies=list(deps), angle_recipes={r: angle_recipes[r] for r in deps if r in angle_recipes},
                                        sources={role: {**state['sources'][role],
                                            'relative':state['sources'][role].get('relative', entries[role].path.name)}
@@ -463,7 +540,8 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
         if stage in STAGES:
             state.setdefault('gap_tolerances_mm', {})[stage] = gap_tolerance_mm
             metadata = result['details']['metadata']
-            state['done'][stage].update(mean_mm=metadata['metrics']['mean_z'],
+            state['done'][stage].update(source_recipes=metadata.get('source_recipes',{}),
+                                        mean_mm=metadata['metrics']['mean_z'],
                                         matched_points=metadata['matched_points'],
                                         stack_points=metadata['stack_points'])
         state['plans'].update(plans)

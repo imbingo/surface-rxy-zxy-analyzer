@@ -17,7 +17,7 @@ from .composite_recipe import supported_suffixes, validate_single_snapshot
 from .recipe_library import read_recipe
 from .vig_automation import (KEYWORDS, LABELS, STAGES, ANGLE_ROLES, candidates, checkpoint, group_path,
                              material_folder, read_state, thickness_recipe, DEFAULT_GAP_TOLERANCE_UM,
-                             VIG_STAGES, ANGLE_STAGES, stage_dependencies, changed_stages, matches_role)
+                             VIG_STAGES, ANGLE_STAGES, stage_dependencies, changed_stages, matches_role, reports_current)
 
 
 
@@ -526,7 +526,7 @@ class VigAutomationDialog(QDialog):
             stage = next((k for k, roles in ANGLE_STAGES.items()
                           if k not in done and set(roles) <= selected.keys()), None)
         if (stage is not None or dirty
-                or (state['done'] and not state.get('reports_included'))):
+                or (state['done'] and not reports_current(state))):
             self.start_job(selected, plans, stage)
         elif required and required <= done and {'three', 'three_pre'} & available:
             self.notice.setText('本件已完成 · '+str(target))

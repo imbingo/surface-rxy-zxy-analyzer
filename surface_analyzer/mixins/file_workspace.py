@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..composite_recipe import supported_suffixes
-from ..dialog_paths import dialog_initial_path, remember_dialog_path
+from ..dialog_paths import dialog_initial_path, remember_dialog_path, compact_report_stem
 from ..file_workspace import WorkspaceFile, fingerprint, read_group, write_group
 from ..format_extensions import FormatRegistry
 from ..workers import TaskCancelled
@@ -558,8 +558,8 @@ class FileWorkspaceMixin:
 
     def _render_workspace_attachments(self, entries, output, reports, summary, *, report_progress=None):
         import csv
-        from PyQt6.QtCore import QSettings
-        from PyQt6.QtWidgets import QProgressDialog
+        from PyQt6.QtCore import QSettings,QEvent
+        from PyQt6.QtWidgets import QProgressDialog,QApplication
         from .. import theme as ui_theme
         from ..app import SurfaceAnalyzerPro
 
@@ -606,7 +606,7 @@ class FileWorkspaceMixin:
                 # Freeze the exact source/Recipe state used for generated attachments.
                 updated_entries.append(replace(entry, recipe=workspace._current_recipe_dict(), fingerprint=before))
                 if reports:
-                    filename = f'{index + 1:03d}-{entry.path.stem}.png'
+                    filename = f'{index + 1:03d}-{compact_report_stem(entry.path.stem)}.png'
                     figure = workspace._render_current_single_report()
                     try:
                         figure.savefig(output / filename, dpi=150)
@@ -630,7 +630,13 @@ class FileWorkspaceMixin:
                 attachments.append(('summary.csv', path))
         finally:
             workspace.close()
+            app=QApplication.instance()
+            if app is not None:
+                app.processEvents()
             workspace.deleteLater()
+            if app is not None:
+                app.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+                app.processEvents()
             if progress is not None:
                 progress.close()
                 progress.deleteLater()

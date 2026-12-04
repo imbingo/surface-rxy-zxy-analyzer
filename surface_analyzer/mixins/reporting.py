@@ -6,7 +6,6 @@ import re
 import mmap
 import json
 import tempfile
-import hashlib
 import copy
 from collections import deque
 from pathlib import Path
@@ -30,7 +29,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QPoint, QPointF, QEvent
 from PyQt6.QtGui import QColor, QPixmap, QPainter, QPen
-from ..dialog_paths import dialog_initial_path, remember_dialog_path
+from ..dialog_paths import dialog_initial_path, remember_dialog_path, compact_report_stem
 from ..format_extensions import FormatRegistry
 from scipy.spatial import cKDTree
 
@@ -203,10 +202,7 @@ class ReportingMixin:
         if src.startswith('GAP(') or self.import_info.get('source_format')=='膜厚扣减结果':
             prefix='膜厚报告'
         else:
-            stem=Path(src).stem or 'report'
-            stem=re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', stem).rstrip(' .') or 'report'
-            if len(stem)>48:
-                stem=stem[:39]+'_'+hashlib.sha256(stem.encode('utf-8')).hexdigest()[:8]
+            stem=compact_report_stem(Path(src).stem or 'report')
             prefix='Result_'+stem
         default_name=f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.png"
         path, _ = QFileDialog.getSaveFileName(
