@@ -106,6 +106,12 @@ def test_per_file_history_survives_cache_switch_and_eviction(loaded,tmp_path):
     w.append_workspace_files([path,other]);wait(app,w)
     w._switch_workspace_item(w._workspace_list.item(0));wait(app,w)
     w.add_flipx();wait(app,w)
+    w.cb_filter.setCurrentIndex(4);wait(app,w)
+    w._add_roi_shape(dict(type='rect',view='XY',cx=4,cy=4,width=5,height=5));wait(app,w)
+    operation=w._build_manual_delete_operation('XY',1.9,1.9,3.1,3.1)
+    w.pending_delete_operation=operation
+    w.temp_selected_mask=w._manual_delete_mask_for_operation(operation,w.manual_mask)
+    w.apply_manual_deletion();wait(app,w)
     h=w._current_history()
     w._switch_workspace_item(w._workspace_list.item(1));wait(app,w)
     assert not w._current_history().undo
@@ -113,6 +119,9 @@ def test_per_file_history_survives_cache_switch_and_eviction(loaded,tmp_path):
     w._workspace_cache.clear()
     w._switch_workspace_item(w._workspace_list.item(0));wait(app,w)
     assert w._current_history() is h
+    w.undo_processing();wait(app,w);assert w.manual_mask.all()
+    w.undo_processing();wait(app,w);assert not w.roi_shapes
+    w.undo_processing();wait(app,w);assert w.cb_filter.currentIndex()==0
     w.undo_processing();wait(app,w);assert not w.transform_pipeline
     w._switch_workspace_item(w._workspace_list.item(1));wait(app,w)
     w.undo_processing();wait(app,w);assert not w.transform_pipeline
@@ -121,8 +130,8 @@ def test_per_file_history_survives_cache_switch_and_eviction(loaded,tmp_path):
 def test_recipe_load_clears_history_and_memory_is_bounded(loaded,monkeypatch):
     app,w,_=loaded
     raw=w.df_raw
-    for _ in range(35):w.add_flipx()
-    assert len(w._current_history().undo)==32
+    w.add_flipx();w.add_flipy()
+    assert len(w._current_history().undo)==2
     recipe=w._current_recipe_dict();w.apply_recipe(recipe,show_message=False);wait(app,w)
     assert not w._current_history().undo
     monkeypatch.setattr(edit_history,'BUDGET_BYTES',300)

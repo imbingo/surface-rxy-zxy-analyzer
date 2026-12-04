@@ -34,15 +34,15 @@ def history_input_boundary(function):
 
 
 def state(window):
-    return dict(transform=tuple(window.transform_pipeline),roi=deepcopy(window.roi_shapes),
+    return dict(transform=tuple(window.transform_pipeline),roi=window._clean_roi_shapes(window.roi_shapes),
                 roi_enabled=window.roi_enabled,roi_next_id=window.roi_next_id,
-                mask=window.manual_mask,operations=deepcopy(window.manual_delete_operations),
+                mask=window.manual_mask,operations=window._clean_manual_delete_operations(window.manual_delete_operations),
                 filter=tuple(getattr(window,n).currentIndex() if n.startswith('cb_')
                              else getattr(window,n).value() for n in FILTER_CONTROLS))
 
 
 def equal(a,b):
-    return (all(a[k]==b[k] for k in ('transform','roi','roi_enabled','roi_next_id','operations','filter'))
+    return (all(a[k]==b[k] for k in ('transform','roi','roi_enabled','operations','filter'))
             and (a['mask'] is b['mask'] or np.array_equal(a['mask'],b['mask'])))
 
 
