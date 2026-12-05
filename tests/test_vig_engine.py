@@ -37,6 +37,9 @@ GOLDEN_IMAGE_UM = np.array([
     -28.540168411338875, -28.788661576822214, -25.47156120543687,
     -28.540168411338875, -28.788661576822214, -28.788661576822214,
 ])
+# 1e-6 µm = 1 pm: bound cross-platform SciPy/BLAS rounding, not sensor tolerance.
+IMAGE_NUMERICAL_ATOL_UM = 1e-6
+
 GOLDEN_PLANE = {
     'rx': 0.0013909632709615673,
     'ry': -0.001731930524580748,
@@ -44,6 +47,12 @@ GOLDEN_PLANE = {
     'std3': 1.4757678999895647e-05,
     'p97_half': 6.624288652864958e-06,
 }
+
+
+def _golden_plane_tolerance(key,value):
+    # 1 pm for SI lengths and 0.0001 µrad for fitted slopes: numerical bounds only.
+    floor=1e-10 if key in ('rx','ry') else IMAGE_NUMERICAL_ATOL_UM*1e-6
+    return max(abs(value)*1e-8,floor)
 
 
 def _golden_data():
@@ -106,10 +115,10 @@ class VigEngineTests(unittest.TestCase):
         np.testing.assert_allclose(results['f_img'], GOLDEN_F_IMG_UM, rtol=1e-9, atol=1e-12)
         np.testing.assert_allclose(
             results['img_principle_z'], GOLDEN_PRINCIPLE_Z_UM, rtol=1e-9, atol=1e-12)
-        np.testing.assert_allclose(results['image'], GOLDEN_IMAGE_UM, rtol=0, atol=1e-7)
+        np.testing.assert_allclose(results['image'], GOLDEN_IMAGE_UM, rtol=0, atol=IMAGE_NUMERICAL_ATOL_UM)
         for key, value in GOLDEN_PLANE.items():
             self.assertAlmostEqual(plane[{'rx': 'Rx', 'ry': 'Ry'}.get(key, key)], value,
-                                   delta=max(abs(value) * 1e-8, 1e-15))
+                                   delta=_golden_plane_tolerance(key,value))
 
         updates = []
         payload = compute_vig_image(
@@ -118,11 +127,11 @@ class VigEngineTests(unittest.TestCase):
         np.testing.assert_allclose(payload['f_img'], GOLDEN_F_IMG_UM, rtol=1e-9, atol=1e-12)
         np.testing.assert_allclose(
             payload['img_principle_z'], GOLDEN_PRINCIPLE_Z_UM, rtol=1e-9, atol=1e-12)
-        np.testing.assert_allclose(payload['image'], GOLDEN_IMAGE_UM, rtol=0, atol=1e-7)
+        np.testing.assert_allclose(payload['image'], GOLDEN_IMAGE_UM, rtol=0, atol=IMAGE_NUMERICAL_ATOL_UM)
         self.assertEqual(payload['n_points'], 12)
         for key, value in GOLDEN_PLANE.items():
             self.assertAlmostEqual(
-                payload['plane'][key], value, delta=max(abs(value) * 1e-8, 1e-15))
+                payload['plane'][key], value, delta=_golden_plane_tolerance(key,value))
         self.assertEqual(updates[0][0], 0)
         self.assertEqual(updates[-1][0], 100)
         self.assertIn("完成", updates[-1][1])

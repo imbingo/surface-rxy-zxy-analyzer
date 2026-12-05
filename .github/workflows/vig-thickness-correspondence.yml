@@ -12,6 +12,9 @@ on:
       - 'extensions/vig-image/**'
       - 'tests/test_thickness_vig_correspondence.py'
       - 'tests/test_vig_module.py'
+      - 'tests/test_vig_engine.py'
+      - 'tests/test_vig_automation.py'
+      - 'tests/test_vig_source_reports.py'
 permissions:
   contents: read
 jobs:
