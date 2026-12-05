@@ -92,7 +92,7 @@ def test_saved_flow_replays_fresh_files_and_displays_results(workspace,tmp_path)
     normal=np.array([-.04,.015,1]);normal/=np.linalg.norm(normal)
     np.testing.assert_allclose(converted['angles'],engine.normal_angles_in_frame(normal,payload['frame']['basis'])['measure_rx_ry_deg'],atol=1e-9)
     assert (output/'report.html').is_file() and (output/'points.csv').is_file()
-    text=(output/'report.html').read_text()
+    text=(output/'report.html').read_text(encoding='utf-8')
     assert '残差 PV' in text and 'µrad' in text and 'next_' in text
     m.apply_workflow_result(payload)
     assert m.frame['origin'][2]>5
