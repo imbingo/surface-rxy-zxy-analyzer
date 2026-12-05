@@ -23,6 +23,7 @@ def required_roles(recipe):
 
 
 def recipe_kind(data):
+    if data.get('recipe_type') == 'SurfaceAnalyzerFeatureWorkflowRecipe': return '三维拟合流程 Recipe'
     if data.get('recipe_type') != COMPOSITE_TYPE:
         return '单层 Recipe'
     if data.get('module') == 'vig': return 'VIG 组合 Recipe'

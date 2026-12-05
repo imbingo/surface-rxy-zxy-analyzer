@@ -60,6 +60,7 @@ class RecipeQuickMenu(QMenu):
             button.clicked.connect(lambda checked=False, run=callback: self._run(run))
             footer.addWidget(button)
         layout.addLayout(footer)
+        self.addAction('保存当前三维拟合流程…', lambda: self._run(owner.save_feature_workflow))
         widget_action = QWidgetAction(self)
         widget_action.setDefaultWidget(host)
         self.addAction(widget_action)
@@ -86,7 +87,7 @@ class RecipeQuickMenu(QMenu):
     @staticmethod
     def _type(entry):
         kind = entry['kind']
-        return '单层' if kind == '单层 Recipe' else '组合 · ' + kind.split('组合', 1)[0]
+        return '三维流程' if kind == '三维拟合流程 Recipe' else '单层' if kind == '单层 Recipe' else '组合 · ' + kind.split('组合', 1)[0]
 
     def populate(self):
         self.tree.clear()
@@ -113,7 +114,7 @@ class RecipeQuickMenu(QMenu):
                 kind = self._type(entry)
                 current = kind == '单层' and path == current_path
                 title = ('★ ' if entry['favorite'] else '') + str(entry['name'])
-                action = '当前已应用' if current else '直接应用' if kind == '单层' else '配置运行…'
+                action = '管理中双击运行' if kind == '三维流程' else '当前已应用' if current else '直接应用' if kind == '单层' else '配置运行…'
                 item = QTreeWidgetItem(self.tree, [title, kind, action])
                 item.setData(0, Qt.ItemDataRole.UserRole, str(path))
                 item.setToolTip(0, str(path))
@@ -137,6 +138,10 @@ class RecipeQuickMenu(QMenu):
     def _activate(self, item, column=0):
         path = item.data(0, Qt.ItemDataRole.UserRole)
         if path and self._activation_ready:
+            if item.text(1) == '三维流程':
+                self.hide()
+                self.owner.open_recipe_manager()
+                return
             self._activation_ready = False
             single = item.text(1) == '单层'
             self.hide()
@@ -178,7 +183,7 @@ class RecipeLibraryDialog(QDialog):
         row.addWidget(self.search, 1)
         row.addWidget(self.filter)
         self.type_filter = QComboBox()
-        self.type_filter.addItems(['全部类型','单层 Recipe','膜厚组合 Recipe','平行度组合 Recipe','VIG 组合 Recipe'])
+        self.type_filter.addItems(['全部类型','单层 Recipe','膜厚组合 Recipe','平行度组合 Recipe','VIG 组合 Recipe','三维拟合流程 Recipe'])
         self.type_filter.currentIndexChanged.connect(self.refresh)
         row.addWidget(self.type_filter)
         layout.addLayout(row)

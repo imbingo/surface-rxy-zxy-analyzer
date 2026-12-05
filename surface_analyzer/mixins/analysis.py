@@ -63,6 +63,7 @@ class AnalysisMixin:
         return {
             'xyz': xyz,
             'unit': 'mm',
+            'single_recipe': self._slot_single_recipe_snapshot(),
             'source_name': self.current_source_name,
             'source_path': info.get('source_path', ''),
             'frame_id': info['mapped_point_frame'],

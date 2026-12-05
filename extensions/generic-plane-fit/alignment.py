@@ -50,8 +50,35 @@ def measured(kind, snapshot):
 
 def constructed(kind, features):
     a, b = features[:2]
+    planes = ('平面', '三点平面', '两面中面（和）', '两面中面（差）')
+    if kind == '两点中点':
+        return Feature(kind, a.frame_id, (a.point+b.point)/2)
+    if kind.startswith(('方向角平分', '两面中面')):
+        if a.direction is None or b.direction is None:
+            raise ValueError('请选择两个有方向的特征。')
+        na, nb = unit(a.direction), unit(b.direction)
+        sign = -1 if kind.endswith('（差）') else 1
+        direction = unit(na+sign*nb)
+        point = (a.point+b.point)/2
+        if kind.startswith('两面中面'):
+            if a.kind not in planes or b.kind not in planes:
+                raise ValueError('中面需要两个平面特征。')
+            distance = (na@a.point+sign*(nb@b.point))/np.linalg.norm(na+sign*nb)
+            point = point+(distance-direction@point)*direction
+        return Feature(kind, a.frame_id, point, direction)
+    if kind == '方向投影到平面':
+        if a.direction is None or b.kind not in planes:
+            raise ValueError('第一项选择方向特征，第二项选择投影平面。')
+        normal = unit(b.direction)
+        direction = unit(a.direction-(a.direction@normal)*normal)
+        point = a.point-((a.point-b.point)@normal)*normal
+        return Feature(kind, a.frame_id, point, direction)
+    if kind == '三中心拟合线':
+        line = measured('直线', dict(xyz=np.array([f.point for f in features]),
+                                    frame_id=a.frame_id, import_info={}))
+        return Feature(kind, line.frame_id, line.point, line.direction)
     if kind == '两面交线':
-        if any(f.kind not in ('平面', '三点平面') for f in features):
+        if any(f.kind not in planes for f in features):
             raise ValueError('请选择两个平面。')
         normals = np.stack([a.direction, b.direction])
         cross = np.cross(*normals)
@@ -82,3 +109,24 @@ def alignment(primary, secondary, first, second):
     rows[i], rows[j] = u, unit(projected)
     rows[3-i-j] = np.cross(rows[i], rows[j]) * (1 if (j-i) % 3 == 1 else -1)
     return rows
+
+
+def resolve_origin(basis, keys, features):
+    """Intersect three independent datum constraints in machine coordinates."""
+    rows, values = [], []
+    for axis, key in enumerate(keys):
+        if key == 'machine':
+            row, value = basis[axis], 0.
+        else:
+            if key not in features:
+                raise ValueError('原点约束来源已移除，请重新选择。')
+            feature = features[key]
+            row = (unit(feature.direction) if feature.kind in
+                   ('平面', '三点平面', '两面中面（和）', '两面中面（差）') else basis[axis])
+            value = row @ feature.point
+        rows.append(row)
+        values.append(value)
+    rows = np.asarray(rows)
+    if np.linalg.cond(rows) > 1e6:
+        raise ValueError('原点的三个约束不独立或接近平行，请更换来源。')
+    return np.linalg.solve(rows, values)

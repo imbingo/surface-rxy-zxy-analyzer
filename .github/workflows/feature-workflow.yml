@@ -1,0 +1,38 @@
+name: Verify generic feature workflows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/feature-workflow.yml'
+      - 'surface_analyzer/feature_workflow*.py'
+      - 'extensions/generic-plane-fit/**'
+      - 'tests/test_feature_workflow.py'
+permissions:
+  contents: read
+jobs:
+  windows-feature-workflow:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONIOENCODING: utf-8
+      FEATURE_QA_SCREENSHOTS: .qa/feature-workflow
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Verify new inputs, ROI, units, fitting, frames and reports
+        run: python -m pytest -q --timeout=180 --timeout-method=thread tests/test_feature_workflow.py tests/test_generic_plane_fit.py tests/test_generic_feature_workspace.py tests/test_module_host.py tests/test_module_extensions.py
+      - name: Verify existing Recipe entries
+        run: python -m pytest -q --timeout=180 --timeout-method=thread tests/test_composite_workflow.py -k "library_roundtrip or quick_recipe_menu or unknown_versions"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Feature-workflow-review-Windows
+          path: .qa/**/*.png
+          include-hidden-files: true
+          if-no-files-found: warn

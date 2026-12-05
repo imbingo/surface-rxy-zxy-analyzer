@@ -226,7 +226,10 @@ def child_main(request_path):
         with (output/'progress.jsonl').open('a',encoding='utf-8') as stream:
             stream.write(json.dumps(dict(value=int(value),text=str(text)),ensure_ascii=False)+'\n')
     try:
-        if request.get('worker') == 'vig_automation':
+        if request.get('worker') == 'feature_workflow':
+            from .feature_workflow import execute
+            execute(request['recipe'],request['files'],output,report)
+        elif request.get('worker') == 'vig_automation':
             from .vig_automation import execute_stage
             execute_stage(request['recipe'],request['files'],output,report)
         else:

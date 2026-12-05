@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from .quality import evaluate as evaluate_quality, residuals as geometric_residuals
-from .alignment import Feature, alignment, constructed, measured
+from .alignment import Feature, alignment, constructed, measured, resolve_origin
 from .engine import fit_center, fit_plane, fit_plane_with_outlier_rejection, normal_angles_in_frame, plane_angle_deg
 from .matrix_leveling import run_leveling
 from surface_analyzer.workers import TaskCancelled
@@ -187,7 +187,7 @@ class GenericPlaneFitModule:
         form.addWidget(label('从主控连续添加测量特征，或用已有特征构造基准。选中列表中的特征查看点云与拟合质量。'))
         row = QHBoxLayout()
         self.construct_kind = NoWheelComboBox()
-        self.construct_kind.addItems(('两点连线', '两面交线', '三点平面'))
+        self.construct_kind.addItems(('两点连线', '两面交线', '三点平面', '两点中点', '方向角平分（和）', '方向角平分（差）', '两面中面（和）', '两面中面（差）', '方向投影到平面', '三中心拟合线'))
         row.addWidget(self.construct_kind)
         self.operands = [NoWheelComboBox() for _ in range(3)]
         for combo in self.operands:
@@ -199,6 +199,8 @@ class GenericPlaneFitModule:
         row.addWidget(self.construct_button)
         self.construct_button.clicked.connect(self.construct_feature)
         form.addLayout(row)
+        self.construct_hint = label('两点连线按第一项指向第二项；构造后可作为建系方向或原点来源。')
+        form.addWidget(self.construct_hint)
         self.construct_kind.currentIndexChanged.connect(self.sync_operands)
         self.pages.addWidget(page)
         page = QWidget()
@@ -218,6 +220,15 @@ class GenericPlaneFitModule:
             form.addRow(title, row)
         self.origin = NoWheelComboBox()
         form.addRow('原点位置', self.origin)
+        self.axis_origins = [NoWheelComboBox() for _ in 'XYZ']
+        self.axis_origin_row = QWidget()
+        axis_line = QHBoxLayout(self.axis_origin_row)
+        axis_line.setContentsMargins(0, 0, 0, 0)
+        for axis, combo in zip('XYZ', self.axis_origins):
+            axis_line.addWidget(QLabel(axis+'′ 归零'))
+            axis_line.addWidget(combo, 1)
+            combo.setToolTip('点/中心：该轴坐标归零；平面：原点落在该平面。三个约束须独立。')
+        form.addRow(self.axis_origin_row)
         row = QWidget()
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 0, 0, 0)
@@ -316,12 +327,12 @@ class GenericPlaneFitModule:
         layout.addWidget(self.detail)
         self.workflow.currentChanged.connect(self.change_step)
         self.unit.currentIndexChanged.connect(self.render)
-        for combo in (*self.sources, *self.axes, self.origin):
+        for combo in (*self.sources, *self.axes, self.origin, *self.axis_origins):
             combo.currentIndexChanged.connect(self.invalidate_frame)
         for spin in self.origin_inputs:
             spin.valueChanged.connect(self.invalidate_frame)
         self.host.register_task_controls((self.construct_button, self.construct_name, self.construct_kind,
-            *self.operands, *self.sources, *self.axes, self.origin, *self.origin_inputs,
+            *self.operands, *self.sources, *self.axes, self.origin, *self.axis_origins, *self.origin_inputs,
             self.frame_name, self.apply, self.convert, self.csv, self.report, self.preview))
         self.refresh()
         self.change_step(0)
@@ -365,7 +376,7 @@ class GenericPlaneFitModule:
             return
         name=names[0]
         frame=deepcopy(self.frames[name])
-        controls=(*self.sources,*self.axes,self.origin,*self.origin_inputs,self.frame_name)
+        controls=(*self.sources,*self.axes,self.origin,*self.axis_origins,*self.origin_inputs,self.frame_name)
         blockers=[QSignalBlocker(control) for control in controls]
         try:
             definition=frame['definition']
@@ -382,6 +393,12 @@ class GenericPlaneFitModule:
                 self.origin.addItem(str(key)+'（来源已移除）',key)
                 index=self.origin.count()-1
             self.origin.setCurrentIndex(index)
+            for combo, value in zip(self.axis_origins, definition.get('axis_origins', ['machine']*3)):
+                index = combo.findData(value)
+                if index < 0:
+                    combo.addItem(str(value)+'（来源已移除）',value)
+                    index = combo.count()-1
+                combo.setCurrentIndex(index)
             for field,value in zip(self.origin_inputs,definition['custom_origin']): field.setValue(value)
             self.frame_name.setText(name)
         finally:
@@ -391,6 +408,7 @@ class GenericPlaneFitModule:
         self.frame_results.move_to_end(name)
         self.trim_frame_results()
         self.origin_row.setVisible(key=='custom')
+        self.axis_origin_row.setVisible(key=='per_axis')
         self.frame_note.setText(name+'已应用；使用保存时的原点和轴方向快照。修改来源后需重新保存建系。')
         self.refresh()
         self.message('已应用坐标系 '+name+'；后续计算与转换使用此坐标系。')
@@ -548,7 +566,8 @@ class GenericPlaneFitModule:
                     center_fit['radius_mm'] if center_fit else None, check)
             geometry.preview = xyz[np.linspace(0, len(xyz)-1, min(len(xyz), 2500), dtype=int)]
             return dict(geometry=geometry, snapshot=snapshot, fit=fit, scope=scope,
-                        center_fit=center_fit, full_quality=full_quality, quality=quality)
+                        center_fit=center_fit, full_quality=full_quality, quality=quality,
+                        fitting=dict(kind=kind, reject=reject))
 
         def accept(record):
             self.records[name] = record
@@ -562,7 +581,7 @@ class GenericPlaneFitModule:
         try:
             kind = self.construct_kind.currentText()
             name = self.unique_name(kind, self.construct_name.text())
-            names = [c.currentData() for c in self.operands[:3 if kind == '三点平面' else 2]]
+            names = [c.currentData() for c in self.operands[:3 if kind in ('三点平面', '三中心拟合线') else 2]]
             if None in names or len(set(names)) != len(names):
                 raise ValueError('请选择不同的已有特征。')
             geometry = constructed(kind, [self.records[n]['geometry'] for n in names])
@@ -576,17 +595,30 @@ class GenericPlaneFitModule:
 
     def sync_operands(self):
         kind = self.construct_kind.currentText()
+        hints = {
+            '方向角平分（和）':'两个方向先单位化后相加；和、差为两支角平分方向。仅提供方向，不作为位置基准。',
+            '方向角平分（差）':'两个方向先单位化后相减；重合方向的差分支退化。仅提供方向，不作为位置基准。',
+            '两面中面（和）':'按平面的单位法向和偏置构造角平分中面；非平行平面有两支，请确认所需分支。',
+            '两面中面（差）':'按平面的单位法向和偏置构造另一支角平分中面；平行平面只存在一支有效中面。',
+            '方向投影到平面':'第一项选有方向的特征，第二项选投影平面；法向平行于投影方向时不能定轴。',
+            '三中心拟合线':'将三个特征的点/中心作为测点，以三维正交最小二乘拟合轴线。',
+            '两面交线':'由两平面的法向叉积确定方向，并求真实交线位置；近似平行时无法构造。',
+            '三点平面':'用三个特征的点/中心构造平面；法向符号由选择顺序确定。',
+            '两点中点':'两特征的点/中心求中点，只定义位置，不提供轴方向。'}
+        self.construct_hint.setText(hints.get(kind,'两点连线按第一项指向第二项；构造后可作为建系方向或原点来源。'))
         for i, combo in enumerate(self.operands):
             previous = combo.currentData()
             combo.blockSignals(True)
             combo.clear()
             for name, record in self.records.items():
-                if kind != '两面交线' or record['geometry'].kind in ('平面', '三点平面'):
+                if kind in ('两点连线', '三点平面', '两点中点', '三中心拟合线') and record['geometry'].kind.startswith('方向角平分'):
+                    continue
+                if (kind not in ('两面交线', '两面中面（和）', '两面中面（差）') or record['geometry'].kind in ('平面', '三点平面', '两面中面（和）', '两面中面（差）')) and (not kind.startswith('方向角平分') or record['geometry'].direction is not None):
                     combo.addItem(name, name)
             if previous is not None:
                 combo.setCurrentIndex(max(0, combo.findData(previous)))
             combo.blockSignals(False)
-            combo.setVisible(i < 2 or kind == '三点平面')
+            combo.setVisible(i < 2 or kind in ('三点平面', '三中心拟合线'))
 
     def remove_selected(self):
         names = self.selected()
@@ -607,7 +639,7 @@ class GenericPlaneFitModule:
             active_frame_affected = False
             if self.frame is not None:
                 definition = self.frame.get('definition') or {}
-                referenced = set(definition.get('source_keys', ())) | {definition.get('origin_key')}
+                referenced = set(definition.get('source_keys', ())) | {definition.get('origin_key')} | set(definition.get('axis_origins', ()))
                 active_frame_affected = (
                     self.frame['name'] in frames
                     or bool(removed_set & referenced)
@@ -654,18 +686,23 @@ class GenericPlaneFitModule:
                 self.table.setItem(row,col,item)
                 if name in selection: item.setSelected(True)
         self.table.blockSignals(table_was_blocked)
-        for combo in (*self.sources, self.origin):
+        for combo in (*self.sources, self.origin, *self.axis_origins):
             previous = combo.currentData()
             combo.blockSignals(True)
             combo.clear()
             if combo is self.origin:
                 combo.addItem('机器原点', 'machine')
                 combo.addItem('指定 XYZ', 'custom')
+                combo.addItem('按 X′ / Y′ / Z′ 分别约束', 'per_axis')
+            elif combo in self.axis_origins:
+                combo.addItem('机器原点', 'machine')
             else:
                 for i, axis in enumerate('XYZ'):
                     combo.addItem('机器 '+axis, i)
             for name, record in self.records.items():
-                if combo is self.origin or record['geometry'].direction is not None:
+                if (combo is self.origin or combo in self.axis_origins) and record['geometry'].kind.startswith('方向角平分'):
+                    continue
+                if combo is self.origin or combo in self.axis_origins or record['geometry'].direction is not None:
                     combo.addItem(name, name)
             index = combo.findData(previous)
             if index<0 and previous is not None and self.frame is not None and not isinstance(previous,int):
@@ -673,15 +710,25 @@ class GenericPlaneFitModule:
                 index=combo.count()-1
             combo.setCurrentIndex(index if index >= 0 else (2 if combo is self.sources[0] else 0))
             combo.blockSignals(False)
+        self.origin_row.setVisible(self.origin.currentData() == 'custom')
+        self.axis_origin_row.setVisible(self.origin.currentData() == 'per_axis')
         self.sync_operands()
         self.render()
         self.host.refresh_module_chrome()
 
     def invalidate_frame(self, *_signal_arguments, render_view=True):
         self.frame = None
+        self.draft_frame = None
         self.converted = {}
         self.origin_row.setVisible(self.origin.currentData() == 'custom')
-        self.frame_note.setText('坐标系定义待建立。请选择主轴、定向和原点后点击建立。')
+        self.axis_origin_row.setVisible(self.origin.currentData() == 'per_axis')
+        try:
+            vectors = [np.eye(3)[c.currentData()] if isinstance(c.currentData(), int) else self.records[c.currentData()]['geometry'].direction for c in self.sources]
+            basis = alignment(*vectors, *(c.currentText() for c in self.axes))
+            self.draft_frame = dict(name='方向预览（尚未保存）', basis=basis, origin=np.zeros(3))
+            self.frame_note.setText('方向预览（机器坐标）：'+ '；'.join(a+'′ '+np.array2string(v, precision=4) for a,v in zip('XYZ',basis))+'。保存后生效。')
+        except (KeyError, ValueError, TypeError) as exc:
+            self.frame_note.setText('方向未确定：'+str(exc))
         if render_view:
             self.render()
 
@@ -689,7 +736,7 @@ class GenericPlaneFitModule:
         try:
             if any(not isinstance(c.currentData(),int) and c.currentData() not in self.records for c in self.sources):
                 raise ValueError('建系来源已移除，请重新选择特征；已保存的坐标系仍可直接应用。')
-            if self.origin.currentData() not in ('machine','custom') and self.origin.currentData() not in self.records:
+            if self.origin.currentData() not in ('machine','custom','per_axis') and self.origin.currentData() not in self.records:
                 raise ValueError('原点来源已移除，请重新选择；已保存的坐标系仍可直接应用。')
             name=self.frame_name.text().strip() or '工件坐标系'
             if name in self.records:
@@ -701,13 +748,15 @@ class GenericPlaneFitModule:
             origin = np.zeros(3)
             if key == 'custom':
                 origin = np.array([c.value() for c in self.origin_inputs])
+            elif key == 'per_axis':
+                origin = resolve_origin(basis, [c.currentData() for c in self.axis_origins], {n:r['geometry'] for n,r in self.records.items()})
             elif key != 'machine':
                 origin = self.records[key]['geometry'].point.copy()
             self.frame = dict(name=name,
                               basis=basis, origin=origin, sources=[c.currentText() for c in self.sources],
-                              axes=[c.currentText() for c in self.axes], origin_source=self.origin.currentText(),
+                              axes=[c.currentText() for c in self.axes], origin_source=(self.origin.currentText() + ('：'+ '，'.join(a+'′='+c.currentText() for a,c in zip('XYZ',self.axis_origins)) if key=='per_axis' else '')),
                               definition=dict(source_keys=[c.currentData() for c in self.sources],
-                                  origin_key=key, custom_origin=[c.value() for c in self.origin_inputs]))
+                                  origin_key=key, axis_origins=[c.currentData() for c in self.axis_origins], custom_origin=[c.value() for c in self.origin_inputs]))
             self.frames[name]=deepcopy(self.frame)
             self.converted={}
             self.frame_results[name]=self.converted
@@ -781,7 +830,7 @@ class GenericPlaneFitModule:
     @staticmethod
     def record_angles(record, frame):
         feature = record['geometry']
-        if feature.kind not in ('平面', '圆', '三点平面'):
+        if feature.kind not in ('平面', '圆', '三点平面', '两面中面（和）', '两面中面（差）'):
             return (None, None)
         return normal_angles_in_frame(feature.direction, frame['basis'] if frame else np.eye(3))['measure_rx_ry_deg']
 
@@ -914,7 +963,7 @@ class GenericPlaneFitModule:
             feature = record['geometry']
             angles = result['angles'] if result else self.record_angles(record, self.frame)
             quality = record.get('quality')
-            has_angles = feature.kind in ('平面', '圆', '三点平面')
+            has_angles = feature.kind in ('平面', '圆', '三点平面', '两面中面（和）', '两面中面（差）')
             angle_texts = tuple(self.angle(a) if has_angles else '—' for a in angles)
             values = (name, *angle_texts,
                       f"{quality['rms_mm']*1000:.6g}" if quality else '—',
@@ -969,9 +1018,10 @@ class GenericPlaneFitModule:
                     f"{quality['rejected_count']:,} 点"+
                     (' · '+' · '.join(quality['warnings']) if quality['warnings'] else ''))
         self._frame_display = None
-        if self.frame:
-            basis = np.eye(3) if converted_view else self.frame['basis']
-            origin = np.zeros(3) if converted_view else self.frame['origin']
+        drawing_frame = self.frame or (getattr(self, 'draft_frame', None) if self.workflow.currentIndex()==1 else None)
+        if drawing_frame:
+            basis = np.eye(3) if converted_view else drawing_frame['basis']
+            origin = np.zeros(3) if converted_view else drawing_frame['origin']
             bounds = np.vstack([*extents, origin])
             span = float(np.ptp(bounds, axis=0).max())
             length = span*.18 if span > 1e-8 else 1.
@@ -987,7 +1037,7 @@ class GenericPlaneFitModule:
                                arrow_length_ratio=.18)
                 self.ax.text(*end,axis+'′',color=color,fontweight='bold')
             extents.extend([origin-length*.35, *label_ends])
-            self.ax.text2D(.02,.97,self.frame['name']+' · O′ / X′ Y′ Z′',
+            self.ax.text2D(.02,.97,drawing_frame['name']+' · O′ / X′ Y′ Z′',
                            transform=self.ax.transAxes,fontsize=9,va='top')
         if extents:
             low, high = np.min(extents, axis=0), np.max(extents, axis=0)
@@ -1012,7 +1062,7 @@ class GenericPlaneFitModule:
         self.detail.setPlainText('\n'.join(details) or
             ('已选 '+ '、'.join(shown)+'，测点与拟合方向见三维视图。' if shown else '尚无特征。请从主控添加当前点集。'))
         self.conversion_note.setText((self.frame['name'] if self.frame else '尚未建立坐标系')+
-            ' · 已转换 '+str(len(self.converted))+' 个特征。抽样有效点的最高最低值仅覆盖已写入测点。')
+            ' · 已转换 '+str(len(self.converted))+' 个特征。'+('抽样有效点的最高最低值仅覆盖已写入测点。' if any(r['scope']=='抽样有效点' for r in self.converted.values()) else '极值统计范围详见各特征结果。'))
         has_result = any(name in self.converted for name in selected)
         for button in (self.preview,self.csv,self.report):
             button.setEnabled(has_result)
@@ -1207,6 +1257,36 @@ class GenericPlaneFitModule:
                 target.replace(path)
         self.host.run_task('导出特征与建系', work, lambda _: self.message('特征与建系已导出。'),
                            on_error=lambda e: self.message('导出 JSON 失败：' + str(e)))
+
+    def workflow_recipe(self):
+        from .workflow import capture
+        return capture(self)
+
+    def apply_workflow_result(self, payload):
+        from types import SimpleNamespace
+        self.records = payload['records']
+        for record in self.records.values():
+            record['geometry'] = Feature(**record['geometry'])
+            record.setdefault('fit', None)
+        self.frame = payload['frame']
+        self.frames = {self.frame['name']: deepcopy(self.frame)}
+        self.converted = payload['converted']
+        for result in self.converted.values():
+            folder = result.pop('full_csv_folder', None)
+            result['files'] = SimpleNamespace(name=folder) if folder else None
+        self.frame_results = OrderedDict([(self.frame['name'], self.converted)])
+        self.refresh()
+        for row in range(self.table.rowCount()):
+            if self.table.item(row,0).text() == self.frame['name']:
+                self.table.selectRow(row)
+                break
+        self.apply_selected_frame()
+        from .workflow import select
+        select(self, list(self.converted))
+        self.unit.setCurrentText(payload.get('angle_unit', self.unit.currentText()))
+        self.workflow.setCurrentIndex(3)
+        self.render()
+        self.message('流程完成：已用本次输入重新拟合、建系和转换。')
 
     def status_text(self):
         return f'通用三维拟合 · {len(self.records)} 个特征 · {len(self.frames)} 个坐标系 · {len(self.converted)} 个当前转换结果'

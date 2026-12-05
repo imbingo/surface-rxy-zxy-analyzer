@@ -12,6 +12,9 @@ from uuid import uuid4
 def validate_recipe(data):
     if not isinstance(data, dict):
         raise ValueError('Recipe 顶层必须是 JSON 对象')
+    if data.get('recipe_type') == 'SurfaceAnalyzerFeatureWorkflowRecipe':
+        from .feature_workflow import validate
+        return validate(data)
     if data.get('recipe_type') == 'SurfaceAnalyzerCompositeRecipe':
         from .composite_recipe import validate_composite
         return validate_composite(data)

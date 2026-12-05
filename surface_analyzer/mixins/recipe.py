@@ -76,6 +76,8 @@ class RecipeMixin:
         try:
             data = read_recipe(path)
             name = str(data.get('library_metadata', {}).get('name') or Path(path).stem)
+            if data.get('recipe_type') == 'SurfaceAnalyzerFeatureWorkflowRecipe':
+                return self.open_feature_workflow(data, path)
             if data.get('recipe_type') == 'SurfaceAnalyzerCompositeRecipe':
                 started=self.open_composite_run(data)
                 if started:
@@ -97,6 +99,62 @@ class RecipeMixin:
         except Exception as exc:
             QMessageBox.critical(self, 'Recipe 加载失败', str(exc))
             return False
+
+    def _feature_workflow_module(self):
+        module = next((m for m in self._extension_modules if m.key == 'generic-plane-fit'), None)
+        if module is None or not hasattr(module, 'workflow_recipe'):
+            raise ValueError('请安装支持流程 Recipe 的通用三维拟合拓展包。')
+        return module
+
+    def save_feature_workflow(self):
+        from PyQt6.QtWidgets import QInputDialog
+        try:
+            data = self._feature_workflow_module().workflow_recipe()
+            name, ok = QInputDialog.getText(self, '保存当前三维拟合流程',
+                '流程名称（保存特征定义、输入处理、坐标系和转换目标，不包含测点）：')
+            if not ok or not name.strip(): return
+            path = self._recipe_library().save(data, name.strip())
+            self._show_status('三维拟合流程已保存；在 Recipe 管理中双击运行：'+path.name, 8000)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, '流程保存失败', str(exc))
+
+    def open_feature_workflow(self, data, recipe_path=None):
+        from ..feature_workflow import validate
+        from ..feature_workflow_dialog import WorkflowInputsDialog
+        from ..composite_runner import process_group, load_snapshot
+        from ..dialog_paths import dialog_initial_path, remember_dialog_path
+        from PyQt6.QtCore import QTimer
+        from datetime import datetime
+        validate(data)
+        module = self._feature_workflow_module()
+        paths = [entry.path for entry in getattr(self, '_workspace_files', []) if entry.path.is_file()]
+        current = self.import_info.get('source_path')
+        if current and Path(current).is_file() and Path(current) not in paths: paths.append(Path(current))
+        dialog = WorkflowInputsDialog(data, paths, self)
+        if not dialog.auto_bound and dialog.exec() != QDialog.DialogCode.Accepted: return False
+        files = dialog.bindings()
+        directory = QFileDialog.getExistingDirectory(self, '选择三维流程输出目录', dialog_initial_path('export'))
+        if not directory: return False
+        remember_dialog_path('export', directory, directory=True)
+        output = Path(tempfile.mkdtemp(prefix='3D_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'_', dir=directory))
+        def work(progress, cancelled):
+            result = process_group(data, files, output, progress, cancelled,
+                                   worker='feature_workflow', idle_timeout=120)
+            progress(98, '加载本次拟合结果')
+            payload = load_snapshot(output)
+            payload['angle_unit'] = data['angle_unit']
+            return result, payload
+        def accept(value):
+            result, payload = value
+            module.apply_workflow_result(payload)
+            if recipe_path:
+                try: self._recipe_library().mark_used(recipe_path)
+                except (OSError,ValueError): pass
+            self._show_status('三维流程完成，报告和转换点集：'+str(output), 15000)
+        # Let the existing Recipe library modal close before the task starts.
+        QTimer.singleShot(0, lambda: self._run_background_task('运行三维拟合流程', work, accept,
+            on_error=lambda exc: QMessageBox.critical(self, '三维流程失败', str(exc)+'\n运行记录：'+str(output))))
+        return True
 
     def _current_recipe_dict(self):
         """导出当前界面参数，不包含测量数据本身。"""
@@ -207,6 +265,9 @@ class RecipeMixin:
                 recipe = json.load(f)
             from ..recipe_library import validate_recipe
             validate_recipe(recipe)
+            if recipe.get('recipe_type') == 'SurfaceAnalyzerFeatureWorkflowRecipe':
+                self.open_feature_workflow(recipe, path)
+                return
             if recipe.get('recipe_type') == 'SurfaceAnalyzerCompositeRecipe':
                 self.open_composite_run(recipe)
                 return
@@ -311,6 +372,8 @@ class RecipeMixin:
 
     def apply_recipe(self, recipe, path_hint='', remap_current_data=True, show_message=True, *, file_workspace=False, restore_cached=False):
         """将Recipe写入UI；若尚未载入数据，列映射名称会暂存，下一次载入文件后自动匹配。"""
+        if recipe.get('recipe_type') == 'SurfaceAnalyzerFeatureWorkflowRecipe':
+            raise ValueError('三维拟合流程请在 Recipe 管理中双击运行，不能作为单层参数应用。')
         if recipe.get('recipe_type') == 'SurfaceAnalyzerCompositeRecipe':
             raise ValueError('组合 Recipe 必须通过按角色选文件的运行入口执行，不能作为单层参数应用')
         try:
