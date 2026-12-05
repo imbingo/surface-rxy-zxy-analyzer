@@ -35,8 +35,10 @@ def test_saved_flow_replays_fresh_files_and_displays_results(workspace,tmp_path)
     add_points(app,w,m,tmp_path,'基准面',np.c_[x,y,.01*x+.02*y+3])
     add_points(app,w,m,tmp_path,'待测面',np.c_[x+1,y+2,.03*x-.01*y+4])
     m.add_coordinate_point('定位中心',[2,3,0])
+    m.workflow.setCurrentIndex(1)
     m.sources[0].setCurrentText('基准面')
     m.origin.setCurrentIndex(m.origin.findData('per_axis'))
+    assert m.pages.height()>=m.pages.currentWidget().sizeHint().height()+8
     for c,key in zip(m.axis_origins,['定位中心','定位中心','基准面']):c.setCurrentIndex(c.findData(key))
     m.build_frame();assert m.frame is not None
     initial_origin=m.frame['origin'].copy()

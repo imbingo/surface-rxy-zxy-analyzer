@@ -713,6 +713,7 @@ class GenericPlaneFitModule:
         self.origin_row.setVisible(self.origin.currentData() == 'custom')
         self.axis_origin_row.setVisible(self.origin.currentData() == 'per_axis')
         self.sync_operands()
+        self.fit_step_height()
         self.render()
         self.host.refresh_module_chrome()
 
@@ -729,6 +730,7 @@ class GenericPlaneFitModule:
             self.frame_note.setText('方向预览（机器坐标）：'+ '；'.join(a+'′ '+np.array2string(v, precision=4) for a,v in zip('XYZ',basis))+'。保存后生效。')
         except (KeyError, ValueError, TypeError) as exc:
             self.frame_note.setText('方向未确定：'+str(exc))
+        self.fit_step_height()
         if render_view:
             self.render()
 
@@ -770,11 +772,16 @@ class GenericPlaneFitModule:
         except ValueError as exc:
             self.message(str(exc))
 
-    def change_step(self, index):
-        self.pages.setCurrentIndex(index)
+    def fit_step_height(self):
+        index = self.pages.currentIndex()
+        self.pages.currentWidget().layout().invalidate()
         base_heights = (120, 265, 245, 140)
         hint = self.pages.currentWidget().sizeHint().height() + 8
         self.pages.setFixedHeight(max(base_heights[index], hint))
+
+    def change_step(self, index):
+        self.pages.setCurrentIndex(index)
+        self.fit_step_height()
         self.render()
 
     def convert_selected(self):
