@@ -356,36 +356,66 @@ def _record_arrays(record, label):
     return x, y, z
 
 
-def reuse_thickness_inputs(records):
-    """Re-express owned thickness input snapshots in the raw two-layer XY frame."""
-    roles = {'two': 'base1', 'three': 'stack', 'up': 'base2'}
-    offsets = {
-        role: np.array([record.get('offset_x', 0.0), record.get('offset_y', 0.0)], dtype=float)
-        if role != 'stack' else np.zeros(2)
-        for role, record in records.items()
-    }
-    if not all(np.isfinite(offset).all() for offset in offsets.values()):
-        raise ValueError('膜厚配准偏移必须为有限的 XY 数值。')
-    inputs = {}
-    for slot, role in roles.items():
-        record = records[role]
-        x, y, z = _record_arrays(record, role)
-        dx, dy = offsets[role] - offsets['base1']
-        inputs[slot] = {
-            **record, 'x': x + dx, 'y': y + dy, 'z': z, 'n': len(z),
-            'offset_x': 0.0, 'offset_y': 0.0,
-            'source_path': record.get('source_path') or (record.get('import_info') or {}).get('source_path', ''),
-            'single_recipe': None,
-            'thickness_input': {
-                'role': role,
-                'source_offset_mm': offsets[role].tolist(),
-                'two_layer_source_offset_mm': offsets['base1'].tolist(),
-                'applied_offset_mm': [float(dx), float(dy)],
-                'registration_mode': 'reference' if role == 'stack' else record.get('registration_mode', 'none'),
-                'source_single_recipe': record.get('single_recipe'),
-            },
-        }
+def _paired_signature(record, tag, check_cancel=lambda: None):
+    import hashlib
+    from surface_analyzer.thickness_correspondence import record_signature
+    digest=hashlib.sha256(record_signature(record,check_cancel).encode())
+    for key in ('stack_indices','source_indices'):
+        digest.update(np.asarray(tag[key],dtype='<i8').tobytes())
+    digest.update(str(tag['id']).encode())
+    return digest.hexdigest()
+
+
+def reuse_thickness_inputs(records, correspondence=None, check_cancel=lambda: None, progress=lambda value,text: None):
+    """Reuse the successful thickness row groups without any new XY matching."""
+    from surface_analyzer.thickness_correspondence import validate
+    rows=validate(records,correspondence,check_cancel,progress)
+    roles={'two':'base1','three':'stack','up':'base2'}
+    reference=records['stack'];stack_rows=rows['stack']
+    x=np.asarray(reference['x'])[stack_rows].copy()
+    y=np.asarray(reference['y'])[stack_rows].copy()
+    inputs={}
+    for i,(slot,role) in enumerate(roles.items()):
+        progress(55+i*15,'整理 '+slot+' 的膜厚已确认点组')
+        check_cancel()
+        record=records[role];index=rows[role]
+        dx,dy=(0.,0.) if role=='stack' else (float(record.get('offset_x',0)),float(record.get('offset_y',0)))
+        tag=dict(id=correspondence['id'],schema_version=1,slot=slot,
+                 stack_indices=stack_rows.copy(),source_indices=index.copy(),
+                 matched_count=len(index),source_count=len(record['z']),
+                 stack_count=len(reference['z']),tolerance_mm=correspondence['tolerance_mm'])
+        inputs[slot]={**record,'x':x.copy(),'y':y.copy(),
+            'z':np.asarray(record['z'])[index].copy(),'n':len(index),
+            'offset_x':0.,'offset_y':0.,'single_recipe':None,
+            '_thickness_correspondence':tag,
+            'source_path':record.get('source_path') or (record.get('import_info') or {}).get('source_path',''),
+            'thickness_input':dict(role=role,source_offset_mm=[dx,dy],
+                two_layer_source_offset_mm=[float(records['base1'].get('offset_x',0)),float(records['base1'].get('offset_y',0))],
+                applied_offset_mm=[dx,dy],reference='膜厚总成坐标',matching_mode='saved_correspondence',
+                correspondence_id=tag['id'],matched_count=len(index),source_count=len(record['z']),
+                registration_mode='reference' if role=='stack' else record.get('registration_mode','none'),
+                source_single_recipe=record.get('single_recipe'))}
+        tag['signature']=_paired_signature(inputs[slot],tag,check_cancel)
     return inputs
+
+
+def _saved_pair_maps(two, three, thickness, check_cancel):
+    """A linked input must remain intact; never fall back to a different matcher."""
+    linked=any(isinstance(record,dict) and record.get('_thickness_correspondence')
+               for record in (two,three,thickness.get('up')))
+    if not linked:return None
+    message='膜厚复用点组已被替换或修改，请重新计算三层膜厚并复用；独立导入请先清空复用输入。'
+    reference=two.get('_thickness_correspondence')
+    if not reference:raise ValueError(message)
+    maps={}
+    for key,record in [('two',two),('three',three),('up',thickness.get('up'))]:
+        if key=='up' and not isinstance(record,dict):continue  # Explicit fixed-thickness mode.
+        tag=record.get('_thickness_correspondence')
+        if not tag or tag.get('id')!=reference.get('id') or tag.get('slot')!=key:raise ValueError(message)
+        if len(record['z'])!=reference.get('matched_count') or not np.array_equal(tag['stack_indices'],reference['stack_indices']):raise ValueError(message)
+        if _paired_signature(record,tag,check_cancel)!=tag.get('signature'):raise ValueError(message)
+        maps[key]=np.arange(len(record['z']),dtype=int)
+    return maps
 
 
 def _record_name(record, fallback):
@@ -464,14 +494,22 @@ def compute_vig_image(
         reports.append(_match_report(label, ref_xy, layer_xy, matched_ref, matched_other))
         ref_indices = ref_indices[row_map[ref_indices] >= 0]
 
-    add_layer_match('three', '三层总厚', three_layer)
+    saved_maps = _saved_pair_maps(two_layer,three_layer,thickness,cancel_check)
+    def add_input_match(key,label,record):
+        if saved_maps is not None and key in saved_maps:
+            maps[key]=saved_maps[key]
+            xy=np.column_stack(_record_arrays(record,label)[:2])
+            reports.append(_match_report(label+'（复用膜厚点组）',ref_xy,xy,np.arange(n_ref),np.arange(n_ref)))
+        else:
+            add_layer_match(key,label,record)
+    add_input_match('three', '三层总厚', three_layer)
     thickness_records = {}
     for key, label in (('up', '电极厚度 up'), ('mid', '电极厚度 mid'),
                        ('low', '电极厚度 low')):
         value = thickness.get(key)
         if isinstance(value, dict):
             thickness_records[key] = value
-            add_layer_match(key, label, value)
+            add_input_match(key, label, value)
 
     if not len(ref_indices):
         raise ValueError('各图层 XY 坐标没有可配对的点，请检查容差和坐标原点')
@@ -572,6 +610,12 @@ def compute_vig_image(
                     'status': 'unmatched',
                     'missing_roles': [key for key, mapping in maps.items() if mapping[i] < 0]}
                    for i in range(n_ref)]
+    if saved_maps is not None:
+        for i,item in enumerate(diagnostics):
+            item['original_stack_index']=int(two_layer['_thickness_correspondence']['stack_indices'][i])
+            item['original_two_index']=int(two_layer['_thickness_correspondence']['source_indices'][i])
+            if isinstance(thickness.get('up'),dict):
+                item['original_up_index']=int(thickness['up']['_thickness_correspondence']['source_indices'][i])
     for j, ref in enumerate(ref_indices):
         diagnostics[int(ref)]['status'] = 'pending' if valid_input[j] else 'invalid_input'
         if not valid_input[j]:
@@ -651,6 +695,8 @@ def compute_vig_image(
         'img_principle_z': results['img_principle_z'].to_numpy(dtype=float)[valid],
         'image': results['image'].to_numpy(dtype=float)[valid],
         'resid_um': plane_info['residuals_m'] * 1e6,
+        'matching_mode': 'thickness_correspondence' if saved_maps is not None else 'mutual_nearest',
+        'thickness_reuse': None if saved_maps is None else {key:value for key,value in two_layer['_thickness_correspondence'].items() if key not in ('stack_indices','source_indices','signature')},
         'plane': plane_payload,
         'n_points': int(valid.sum()),
         'n_errors': int(len(errors)),

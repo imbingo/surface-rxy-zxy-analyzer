@@ -295,7 +295,7 @@ def test_curing_reference_and_effective_origin():
     assert matches_role('3层非束区固化前', 'three_pre', KEYWORDS['three_pre'])
     assert not matches_role('3层非束区固化后', 'three_pre', KEYWORDS['three_pre'])
     assert not matches_role('3层束区外固化前', 'three', KEYWORDS['three'])
-    state = {'done': {'gap3_pre': {}}, 'plans': {}, 'gap_tolerances_mm': {'gap3_pre': .0004}}
+    state = {'done': {'gap3_pre': {'correspondence_version':1}}, 'plans': {}, 'gap_tolerances_mm': {'gap3_pre': .0004}}
     assert not changed_stages(state, {'two'}, {}, .0004, None, False, {})
     raw = {'x': np.array([5., 3.]), 'y': np.array([-1., 2.]), 'z': np.array([7., 8.])}
     shifted = dict(raw)

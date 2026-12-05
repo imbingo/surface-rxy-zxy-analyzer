@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -92,6 +93,15 @@ class VigExtensionModuleTests(unittest.TestCase):
 
     def test_reuse_thickness_inputs_translates_to_two_layer_reference(self):
         module, window = self.module, self.window
+        destination=os.environ.get('VIG_REUSE_QA_SCREENSHOTS')
+        def capture(widget,name):
+            if destination:
+                target=Path(destination);target.mkdir(parents=True,exist_ok=True)
+                self.qt.processEvents();widget.grab().save(str(target/name))
+        if destination:
+            from matplotlib import rcParams
+            rcParams['font.sans-serif']=['Microsoft YaHei','Noto Sans CJK JP','DejaVu Sans']
+            window.resize(1530,960);window.show();window.module_buttons[-1].click();self.qt.processEvents()
         self.assertFalse(module.reuse_registered_inputs())
         self.assertIs(module.slots['two'], self.two_record)
 
@@ -103,6 +113,9 @@ class VigExtensionModuleTests(unittest.TestCase):
         window.data_base2.update(name='upper.csv', z=np.full_like(self.x, self.t_up / 1000),
                                  x=self.x + .4, y=self.y - .3, offset_x=-.4, offset_y=.3,
                                  registration_mode='manual')
+        from threading import Event
+        window.gap_result=window._compute_gap_payload(window.data_stack,window.data_base1,
+            window.data_base2,.01,lambda *a:None,Event())
         previous_mid = module.slots['mid']
         previous_result = object()
         module.result = previous_result
@@ -110,10 +123,17 @@ class VigExtensionModuleTests(unittest.TestCase):
         for button, accepted in (('No', False), ('Yes', True)):
             def choose():
                 dialog = self.qt.activeModalWidget()
+                if button=='Yes':capture(dialog,'reuse-confirmation.png')
                 dialog.button(getattr(QMessageBox.StandardButton, button)).click()
 
             QTimer.singleShot(0, choose)
             self.assertIs(module.reuse_registered_inputs(), accepted)
+            if accepted:
+                deadline=time.monotonic()+30
+                while window._task_thread is not None:
+                    self.assertLess(time.monotonic(),deadline)
+                    self.qt.processEvents();time.sleep(.005)
+                self.qt.processEvents()
             if not accepted:
                 self.assertIs(module.result, previous_result)
                 self.assertIs(module.slots['three'], self.three_record)
@@ -122,9 +142,9 @@ class VigExtensionModuleTests(unittest.TestCase):
         self.assertIs(module.slots['mid'], previous_mid)
         self.assertFalse(module.btn_save_composite.isEnabled())
         for slot in ('two', 'three', 'up'):
-            np.testing.assert_allclose(module.slots[slot]['x'], self.x - .25)
-            np.testing.assert_allclose(module.slots[slot]['y'], self.y + .15)
-        np.testing.assert_allclose(module.slots['up']['thickness_input']['applied_offset_mm'], [-.65, .45])
+            np.testing.assert_allclose(module.slots[slot]['x'], self.x)
+            np.testing.assert_allclose(module.slots[slot]['y'], self.y)
+        np.testing.assert_allclose(module.slots['up']['thickness_input']['applied_offset_mm'], [-.4, .3])
         np.testing.assert_allclose(window.data_base2['x'], self.x + .4)
         window.data_base2['z'][:] = 0
         np.testing.assert_allclose(module.slots['up']['z'], self.t_up / 1000)
@@ -140,6 +160,15 @@ class VigExtensionModuleTests(unittest.TestCase):
         self.assertEqual(payload['input_traces']['up']['thickness_input']['registration_mode'], 'manual')
         module._apply_vig_payload(payload)
         self.assertTrue(any('thickness_input' in line for line in module._export_metadata()))
+        self.assertIn('膜厚有效点 12',module.hint_label.text())
+        self.assertFalse(module.tolerance_spin.isEnabled())
+        capture(window,'reuse-result.png')
+        window._invalidate_gap_result()
+        capture(window,'reuse-invalidated.png')
+        self.assertIsNone(module.result)
+        with patch('PyQt6.QtWidgets.QMessageBox.warning') as warning:
+            self.assertFalse(module.calculate_vig())
+        self.assertIn('重新计算',warning.call_args.args[2])
 
     def test_calculation_confirmation_is_readable_in_both_themes(self):
         def luminance(color):

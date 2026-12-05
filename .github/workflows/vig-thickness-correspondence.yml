@@ -1,0 +1,48 @@
+name: Verify thickness to VIG correspondence reuse
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/vig-thickness-correspondence.yml'
+      - 'surface_analyzer/thickness_correspondence.py'
+      - 'surface_analyzer/mixins/gap.py'
+      - 'surface_analyzer/module_extensions.py'
+      - 'surface_analyzer/vig_automation.py'
+      - 'extensions/vig-image/**'
+      - 'tests/test_thickness_vig_correspondence.py'
+      - 'tests/test_vig_module.py'
+permissions:
+  contents: read
+jobs:
+  windows-reuse:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, automation]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONIOENCODING: utf-8
+      VIG_REUSE_QA_SCREENSHOTS: .qa/vig-reuse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Verify point groups, original optical model and actual UI
+        if: matrix.suite == 'core'
+        run: python -m pytest -q --timeout=180 --timeout-method=thread tests/test_thickness_vig_correspondence.py tests/test_vig_engine.py tests/test_vig_module.py
+      - name: Verify automation, source reports and module compatibility
+        if: matrix.suite == 'automation'
+        run: python -m pytest -q --timeout=240 --timeout-method=thread tests/test_vig_automation.py tests/test_vig_source_reports.py tests/test_module_host.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Thickness-VIG-reuse-Windows-${{ matrix.suite }}
+          path: .qa/**/*.png
+          include-hidden-files: true
+          if-no-files-found: warn

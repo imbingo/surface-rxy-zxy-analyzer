@@ -14,7 +14,7 @@ from .format_extensions import _version
 from .version import APP_VERSION
 
 API_VERSION = 1
-CAPABILITIES = frozenset({'xyz_selection_v1', 'thickness_input_snapshots_v1', 'height_matrix_selection_v1'})
+CAPABILITIES = frozenset({'xyz_selection_v1', 'thickness_input_snapshots_v1', 'height_matrix_selection_v1', 'thickness_correspondence_v1'})
 
 
 def validate_module_object(module, entry):
@@ -204,6 +204,17 @@ class ModuleHost:
         if any(record is None for record in records.values()):
             raise ValueError('请先在膜厚页写入堆叠总成、单片 1 和单片 2。')
         return deepcopy(records)
+
+    def current_thickness_correspondence_id(self):
+        result = getattr(self.__window, 'gap_result', None)
+        return (result or {}).get('correspondence', {}).get('id')
+
+    def current_thickness_matched_input_snapshots(self):
+        result = getattr(self.__window, 'gap_result', None)
+        if not result or not result.get('correspondence'):
+            raise ValueError('请先成功计算三层膜厚，再复用已确认的点对应关系。')
+        records = self.current_thickness_input_snapshots()
+        return dict(records=records, correspondence=deepcopy(result['correspondence']))
 
     def save_composite_recipe(self, module):
         return self.__window.save_composite_recipe(module)

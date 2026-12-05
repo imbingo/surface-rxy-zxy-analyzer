@@ -92,7 +92,7 @@ class VigImageModule:
         note.setWordWrap(True)
         layout.addWidget(note)
         self.btn_reuse_thickness = QPushButton('复用膜厚三层输入与配准')
-        self.btn_reuse_thickness.setToolTip('将膜厚堆叠总成、单片 1、单片 2 分别复制到三层、两层和 t_up。')
+        self.btn_reuse_thickness.setToolTip('需要先成功计算三层膜厚；复用同一组有效点和对应关系，UP 保持逐点计算。')
         self.btn_reuse_thickness.clicked.connect(self.reuse_registered_inputs)
         self.btn_reuse_thickness.setVisible(callable(getattr(self.host, 'current_thickness_input_snapshots', None)))
         layout.addWidget(self.btn_reuse_thickness)
@@ -249,44 +249,67 @@ class VigImageModule:
                 label.setText(f"逐点：{record['name']} ({record['n']:,} 点)")
             if record and (trace := record.get('thickness_input')):
                 dx, dy = trace['applied_offset_mm']
-                label.setText(label.text() + f'\n膜厚配准 · ΔX {dx:+g} / ΔY {dy:+g} mm')
+                if trace.get('matching_mode')=='saved_correspondence':
+                    label.setText(label.text()+f"\n膜厚点组 {trace['matched_count']:,} / 源点 {trace['source_count']:,} · 总成坐标")
+                    if self._stale_thickness_source():label.setText(label.text()+'\n已失效：请重新计算膜厚并复用')
+                else:
+                    label.setText(label.text() + f'\n膜厚配准 · ΔX {dx:+g} / ΔY {dy:+g} mm')
             label.setToolTip(label.text())
 
     def reuse_registered_inputs(self):
-        snapshot = getattr(self.host, 'current_thickness_input_snapshots', None)
-        if not callable(snapshot) or self._task_running:
+        snapshot = getattr(self.host, 'current_thickness_matched_input_snapshots', None)
+        if self._task_running:return False
+        if not callable(snapshot):
+            self.host.status('复用已确认点组需要配套新版主程序，请先更新主程序。')
             return False
         try:
-            inputs = reuse_thickness_inputs(snapshot())
+            saved=snapshot()
         except ValueError as exc:
             self.host.status(str(exc))
             return False
-
-        rows = []
-        for slot, label in (('three', '堆叠总成 → 三层总厚'), ('two', '单片 1 → 两层总厚'),
-                            ('up', '单片 2 → t_up')):
-            record = inputs[slot]
-            dx, dy = record['thickness_input']['applied_offset_mm']
-            rows.append(f"{label}：{record['name']}（{record['n']:,} 点）\n"
-                        f"    相对两层坐标 ΔX {dx:+g} / ΔY {dy:+g} mm")
-        if any(self.slots[key] is not None for key in inputs):
-            rows.append('确认后将替换已有的三层、两层及 t_up 槽。')
-        rows.append('t_mid、t_low 和 VIG 匹配容差沿用当前设置。请确认逐点电极厚度使用两层参考坐标。')
-        dialog = QMessageBox(QMessageBox.Icon.Question, '复用膜厚输入与配准', '',
-                             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                             self.btn_reuse_thickness)
-        dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText('\n'.join(rows))
+        count=saved['correspondence']['matched_count']
+        rows=[f'膜厚已确认 {count:,} 组有效点，将原样复用，不重新按 XY 容差配对。',
+              '输出 XY 与膜厚一致，使用总成坐标。']
+        for role,label in (('stack','三层总厚'),('base1','两层总厚'),('base2','逐点 UP')):
+            record=saved['records'][role]
+            rows.append(f"{label}：{record['name']}（源文件 {len(record['z']):,} 点 → 复用 {count:,} 点）")
+        rows.append('t_mid、t_low 沿用当前设置；UP 使用逐点数据，不会自动改为固定厚度。')
+        dialog = QMessageBox(QMessageBox.Icon.Question,'复用膜厚输入与点对应关系','',
+                             QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,self.btn_reuse_thickness)
+        dialog.setTextFormat(Qt.TextFormat.PlainText);dialog.setText('\n'.join(rows))
         dialog.setDefaultButton(QMessageBox.StandardButton.No)
-        dialog.setStyleSheet('QMessageBox { background-color: palette(window); }'
-                             'QLabel { color: palette(window-text); font-size: 14px; }')
-        if dialog.exec() != QMessageBox.StandardButton.Yes:
-            return False
-        self.slots.update(inputs)
-        self._invalidate_result()
-        self._sync_slot_labels()
-        self.host.status('已复用膜厚三份输入及 XY 配准，可以计算 VIG。')
+        dialog.setStyleSheet('QMessageBox { background-color: palette(window); } QLabel { color: palette(window-text); font-size: 14px; }')
+        if dialog.exec()!=QMessageBox.StandardButton.Yes:return False
+        self._task_running=True;self.on_idle()
+        def work(progress,cancel):
+            def check():
+                if cancel.is_set():raise TaskCancelled()
+            progress(5,'校验膜厚输入与点对应关系')
+            inputs=reuse_thickness_inputs(saved['records'],saved['correspondence'],check,progress)
+            progress(100,f'已整理 {count:,} 组膜厚有效点')
+            return inputs
+        def accept(inputs):
+            self._task_running=False
+            self.slots.update(inputs);self._invalidate_result();self._sync_slot_labels()
+            self.host.status(f'已复用膜厚 {count:,} 组对应点，UP 保持逐点计算。')
+        def error(message):
+            self._task_running=False;self.on_idle();self.host.status(str(message))
+        def cancelled():
+            self._task_running=False;self.on_idle();self.host.status('已取消复用，原输入保持不变。')
+        self.host.run_task('复用膜厚已确认点组',work,accept,on_error=error,on_cancel=cancelled)
         return True
+
+    def on_thickness_inputs_changed(self):
+        if any(r and r.get('_thickness_correspondence') for r in self.slots.values()):
+            self._invalidate_result()
+            self._sync_slot_labels()
+            self.host.status('膜厚输入或配准已变化，请重新计算三层膜厚并复用。')
+
+    def _stale_thickness_source(self):
+        linked=[r['_thickness_correspondence']['id'] for r in self.slots.values()
+                if r and r.get('_thickness_correspondence')]
+        current=getattr(self.host,'current_thickness_correspondence_id',None)
+        return bool(linked and callable(current) and any(key!=current() for key in linked))
 
     def write_slot(self, slot):
         if not self.host.confirm_estimated_metrics(f'写入 VIG {slot} 数据槽'):
@@ -308,6 +331,10 @@ class VigImageModule:
 
     def _invalidate_result(self):
         self.result = None
+        if hasattr(self,'hint_label'):
+            text=('膜厚复用已失效：请重新计算三层膜厚并复用。' if self._stale_thickness_source()
+                  else '输入已更新，请重新计算 VIG 像面。')
+            self.hint_label.setText(text);self.hint_label.setToolTip(text)
         if hasattr(self, 'metric_labels'):
             for key, label in self.metric_labels.items():
                 label.setText('--')
@@ -331,6 +358,9 @@ class VigImageModule:
         return payload
 
     def calculate_vig(self):
+        if self._stale_thickness_source():
+            QMessageBox.warning(None,'膜厚复用已失效','膜厚输入或配准已变化，请重新计算三层膜厚并复用。')
+            return False
         if self.slots['two'] is None or self.slots['three'] is None:
             QMessageBox.warning(None, "数据不足", "请先写入两层总厚和三层总厚数据。")
             return False
@@ -341,7 +371,7 @@ class VigImageModule:
         summary = [
             f"两层：{self.slots['two']['name']}（{self.slots['two']['n']:,} 点）",
             f"三层：{self.slots['three']['name']}（{self.slots['three']['n']:,} 点）",
-            f"容差：{self.tolerance_spin.value():g} mm",
+            ('两层、三层、UP：复用膜厚已确认点组，不重新匹配' if any(r and r.get('_thickness_correspondence') for r in self.slots.values()) else f"容差：{self.tolerance_spin.value():g} mm"),
         ]
         for key in ('up', 'mid', 'low'):
             value = thickness[key]
@@ -422,6 +452,8 @@ class VigImageModule:
         if not self.result:
             return "写入两层、三层数据后开始计算。"
         parts = []
+        reuse=self.result.get('thickness_reuse')
+        if reuse:parts.append(f"膜厚有效点 {reuse['matched_count']:,} → 复用 {self.result['stage_counts']['reference']:,} 点；保持膜厚总成坐标")
         for report in self.result['match_reports']:
             skipped = report['total_ref'] - report['matched']
             parts.append(
@@ -536,16 +568,21 @@ class VigImageModule:
             control.setEnabled(not busy)
         for control in getattr(self, 'clear_buttons', {}).values():
             control.setEnabled(not busy)
-        for control in getattr(self, 'thickness_spins', {}).values():
-            control.setEnabled(not busy)
+        for key,control in getattr(self, 'thickness_spins', {}).items():
+            control.setEnabled(not busy and self.slots[key] is None)
+            control.setToolTip('当前使用逐点厚度；清除此槽后才使用固定值。' if self.slots[key] is not None else '固定电极厚度（µm）')
         if hasattr(self, 'tolerance_spin'):
-            self.tolerance_spin.setEnabled(not busy)
+            linked_pairs=any(r and r.get('_thickness_correspondence') for r in self.slots.values())
+            needs_xy=not linked_pairs or any(self.slots[k] is not None for k in ('mid','low'))
+            self.tolerance_spin.setEnabled(not busy and needs_xy)
+            self.tolerance_spin.setToolTip('膜厚复用点组不受此容差影响；独立输入或额外 mid/low 点云使用此容差。')
+        if hasattr(self,'slot_labels'):self._sync_slot_labels()
         if hasattr(self, 'btn_reuse_thickness'):
             self.btn_reuse_thickness.setEnabled(not busy)
             linked = any(record and record.get('thickness_input') for record in self.slots.values())
             self.btn_save_composite.setEnabled(not busy and not linked)
             self.btn_save_composite.setToolTip(
-                '当前输入包含膜厚配准快照。组合 Recipe 尚不能重放这组偏移。' if linked else '')
+                '当前输入复用膜厚点组；批量执行请使用原膜厚组合 Recipe 与 VIG 自动化。' if linked else '')
         if hasattr(self, 'btn_secondary'):
             self.btn_secondary.setEnabled(not busy and self.result is not None)
         if hasattr(self, 'btn_calculate'):
@@ -564,7 +601,8 @@ class VigImageModule:
             f"# 输入: {payload['inputs']}",
             f"# 结果质量: {(payload.get('metric_quality') or {}).get('warning') or '全量计算'}",
             f"# 电极厚度: {payload['thickness_description']}",
-            f"# XY 匹配容差: {payload['tolerance']:g} mm",
+            f"# XY 匹配容差: {payload['tolerance']:g} mm（膜厚已确认点组不重新使用此容差配对）" if payload.get('thickness_reuse') else f"# XY 匹配容差: {payload['tolerance']:g} mm",
+            f"# 匹配方式: {payload.get('matching_mode','mutual_nearest')}；膜厚点组: {payload.get('thickness_reuse')}",
             f"# 匹配报告: {payload['match_reports']}",
             f"# 阶段点数: {json.dumps(payload.get('stage_counts', {}), ensure_ascii=False)}",
             f"# 点位追溯: {json.dumps(payload.get('diagnostics', []), ensure_ascii=False)}",

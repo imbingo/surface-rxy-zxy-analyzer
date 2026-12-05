@@ -142,7 +142,8 @@ def cache_member(stage, name):
 
 def gap_plan_changed(state, stage, recipe, tolerance_mm):
     return (recipe != state['plans'].get(stage) or
-            (recipe is None and tolerance_mm != state.get('gap_tolerances_mm', {}).get(stage, .001)))
+            (recipe is None and tolerance_mm != state.get('gap_tolerances_mm', {}).get(stage, .001)) or
+            (stage in THREE_STAGES and state['done'].get(stage,{}).get('correspondence_version')!=1))
 
 
 def material_folder(root, code):
@@ -313,12 +314,15 @@ def execute_stage(job, files, output, progress):
         try:
             module = w._vig_composite_module()
             engine = import_module('.engine', type(module).__module__.rpartition('.')[0])
-            inputs = engine.reuse_thickness_inputs(load_snapshot(output))
+            saved = load_snapshot(output)
+            if 'correspondence' not in saved or 'records' not in saved:
+                raise ValueError('三层膜厚快照缺少点对应关系，请重新运行三层膜厚阶段。')
+            inputs = engine.reuse_thickness_inputs(saved['records'], saved['correspondence'])
             config = job['config']
             result = module.compute_snapshot(inputs, config, progress=progress)
             frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':np.asarray(result['image'])*.001,
                                   'VIG_up_um': result['vig_up'], 'VIG_low_um': result['vig_low']})
-            meta = {key:result.get(key) for key in ('plane','n_errors','errors','stage_counts','input_traces')}
+            meta = {key:result.get(key) for key in ('plane','n_errors','errors','stage_counts','input_traces','matching_mode','thickness_reuse')}
             meta.update(config=config, image_unit='mm', coordinate_sign='保留原始 image 符号')
             quality = result.get('metric_quality')
         finally:
@@ -363,7 +367,7 @@ def execute_stage(job, files, output, progress):
             progress(95, '保存三层配准快照')
             for record in records.values():
                 record.pop('_gap_xy_tree',None)
-            save_snapshot(output, records)
+            save_snapshot(output, dict(records=records, correspondence=result['correspondence']))
         frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':result['z'], **result['details']})
         meta['source_recipes']={role:record['single_recipe'] for role,record in zip(roles,records.values())}
         meta.update(metrics=result['plane_metrics'], formula=' − '.join(LABELS[r] for r in roles),
@@ -544,6 +548,8 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                                     partial=bool(quality.get('partial')),
                                     warning=quality.get('warning',''),
                                     dependencies=list(deps), zero_xy=zero_xy, xy_origin_method='scan_bbox_center')
+        if stage in THREE_STAGES:
+            state['done'][stage]['correspondence_version']=1
         if stage in STAGES:
             state.setdefault('gap_tolerances_mm', {})[stage] = gap_tolerance_mm
             metadata = result['details']['metadata']

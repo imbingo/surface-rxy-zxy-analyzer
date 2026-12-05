@@ -114,6 +114,10 @@ class GapAnalysisMixin:
         self._sync_gap_action_state()
         if hasattr(self, '_refresh_judgment'):
             self._refresh_judgment('gap')
+        if old is not None:
+            for module in getattr(self, '_extension_modules', ()):
+                notify=getattr(module, 'on_thickness_inputs_changed', None)
+                if callable(notify):notify()
         if reason:
             self._show_status(f"胶厚结果已失效：{reason}，请重新计算。", 5000)
 
@@ -654,7 +658,15 @@ class GapAnalysisMixin:
                 'base2_z': np.asarray(base2['z'])[idx2[valid]].copy(),
                 'base2_distance': dist2[valid].copy(),
             })
-        progress(93, "正在拟合膜厚结果并计算指标")
+        from ..thickness_correspondence import create
+        progress(93, "保存膜厚有效点对应关系")
+        paired_records = dict(stack=stack, base1=base1)
+        paired_indices = dict(stack=np.flatnonzero(valid), base1=idx1[valid])
+        if base2 is not None:
+            paired_records['base2'] = base2
+            paired_indices['base2'] = idx2[valid]
+        correspondence = create(paired_records, paired_indices, tolerance, check_cancel)
+        progress(95, "正在拟合膜厚结果并计算指标")
         plane_metrics = AnalysisMixin.compute_plane_metrics(sx[valid], sy[valid], gap_z)
         return {
             'x': sx[valid], 'y': sy[valid], 'z': gap_z, 'name': gap_name,
@@ -667,7 +679,7 @@ class GapAnalysisMixin:
                 ('name', 'pipeline', 'filter', 'single_recipe', 'metric_quality', 'import_info')}
                 for key, rec in (('stack', stack), ('base1', base1), ('base2', base2)) if rec is not None},
             'plane_metrics': plane_metrics, 'plane_metric_count': len(gap_z),
-            'details': details,
+            'details': details, 'correspondence': correspondence,
             'reports': reports, 'tolerance': float(tolerance),
             'sampled': any(rec.get('sampled', False) for rec in (stack, base1, base2) if rec),
             'extrema_preserved': all(rec.get('metric_quality', {}).get('extrema_preserved', True)
