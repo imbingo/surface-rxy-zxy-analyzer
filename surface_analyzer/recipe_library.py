@@ -111,7 +111,7 @@ def atomic_json(path, data):
 
 class RecipeLibrary:
     def __init__(self, root=None):
-        self.root = Path(root) if root else Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'SurfaceRxyZxyAnalyzer' / 'recipes'
+        self.root = Path(root) if root else (Path(os.environ['SURFACE_ANALYZER_PROFILE_ROOT']) if os.environ.get('SURFACE_ANALYZER_PROFILE_ROOT') else Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'SurfaceRxyZxyAnalyzer') / 'recipes'
 
     def state(self):
         path = self.root / '.library_state.json'

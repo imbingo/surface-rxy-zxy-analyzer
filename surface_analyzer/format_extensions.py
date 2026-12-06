@@ -17,6 +17,8 @@ API_VERSION = 1
 
 
 def extension_root():
+    if os.environ.get("SURFACE_ANALYZER_PROFILE_ROOT"):
+        return Path(os.environ["SURFACE_ANALYZER_PROFILE_ROOT"]) / "format_extensions"
     base = Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local' / 'share'))
     return base / 'SurfaceRxyZxyAnalyzer' / 'format_extensions'
 

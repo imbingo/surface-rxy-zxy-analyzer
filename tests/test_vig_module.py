@@ -291,7 +291,7 @@ class VigExtensionModuleTests(unittest.TestCase):
             [axis.get_title() for axis in report.axes]
             + [text.get_text() for axis in report.axes for text in axis.texts])
         for expected in (
-                'VIG 像面报告', f'主程序 {self.window.APP_VERSION}', 'vig-image', '1.4.0',
+                'VIG 像面报告', f'主程序 {self.window.APP_VERSION}', 'vig-image', '1.4.1',
                 'two.csv', 'three.csv', 'XY 匹配容差', '匹配摘要',
                 '导出坐标原点 有效扫描点集 XY 中心归零', '结果判定',
                 '参与计算 12 点', 'Rx', 'P97/2', '合格'):

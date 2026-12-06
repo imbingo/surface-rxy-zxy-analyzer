@@ -5,7 +5,9 @@ import sys
 from pathlib import Path
 
 
-APP_VERSION = "V5.1.6"
+APP_VERSION = "V5.1.7"
+RELEASE_CHANNEL = "vig-test"
+DISPLAY_VERSION = APP_VERSION + " VIG测试版"
 SOURCE_BASE_VERSION = "V3.9.3"
 
 

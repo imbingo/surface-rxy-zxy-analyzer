@@ -35,6 +35,10 @@ if icon_png.exists():
 if build_info.exists():
     datas.append((str(build_info), "installer"))
 
+for bundled_file in (project_root / "extensions" / "vig-image").iterdir():
+    if bundled_file.suffix in (".py", ".json"):
+        datas.append((str(bundled_file), "bundled_module_extensions/vig-image"))
+
 hiddenimports = collect_submodules("surface_analyzer") + [
     "matplotlib.backends.backend_qtagg",
     "matplotlib.backends.backend_agg",

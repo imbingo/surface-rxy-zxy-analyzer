@@ -35,6 +35,8 @@ def validate_module_object(module, entry):
 
 
 def module_extension_root():
+    if os.environ.get("SURFACE_ANALYZER_PROFILE_ROOT"):
+        return Path(os.environ["SURFACE_ANALYZER_PROFILE_ROOT"]) / "module_extensions"
     base = Path(os.environ.get('LOCALAPPDATA', Path.home() / '.local' / 'share'))
     return base / 'SurfaceRxyZxyAnalyzer' / 'module_extensions'
 

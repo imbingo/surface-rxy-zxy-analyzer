@@ -4,7 +4,7 @@ from pathlib import Path
 import hashlib
 import re
 
-from PyQt6.QtCore import QSettings
+from .runtime_profile import profile_settings
 
 
 _ORG = "SurfaceRxyZxyAnalyzer"
@@ -18,7 +18,7 @@ _KEYS = {
 def remembered_directory(kind: str) -> Path:
     """Return the last existing directory for an import or export dialog."""
     key = _KEYS[kind]
-    saved = str(QSettings(_ORG, _APP).value(key, '') or '').strip()
+    saved = str(profile_settings(_ORG, _APP).value(key, '') or '').strip()
     directory = Path(saved).expanduser() if saved else Path.home()
     return directory if directory.is_dir() else Path.home()
 
@@ -35,7 +35,7 @@ def remember_dialog_path(kind: str, selected_path: str, directory=False) -> None
     selected = Path(selected_path).expanduser()
     location = selected if directory else selected.parent
     if location.is_dir():
-        QSettings(_ORG, _APP).setValue(_KEYS[kind], str(location.resolve()))
+        profile_settings(_ORG, _APP).setValue(_KEYS[kind], str(location.resolve()))
 
 
 def compact_report_stem(stem,limit=48):

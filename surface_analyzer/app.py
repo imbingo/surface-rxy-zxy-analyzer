@@ -27,6 +27,8 @@ from PyQt6.QtWidgets import (
     QDialog, QDialogButtonBox, QFrame, QSizePolicy, QGraphicsDropShadowEffect,
     QStackedWidget, QSizeGrip, QProgressBar, QMenu, QStyle, QListWidget, QListWidgetItem, QToolButton,
 )
+from .version import DISPLAY_VERSION
+from .runtime_profile import profile_settings
 from PyQt6.QtCore import Qt, QPoint, QPointF, QEvent, QSettings, QThread, QTimer, QSize, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
@@ -100,7 +102,7 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
                 if loaded:
                     family = loaded[0]
             app.setFont(QFont(family, 9))
-        self.setWindowTitle(f"面型及Rxy分析ZXY版 {self.APP_VERSION}")
+        self.setWindowTitle(f"面型及Rxy分析ZXY版 {DISPLAY_VERSION}")
         screen = app.primaryScreen().availableGeometry() if app and app.primaryScreen() else None
         if screen is not None:
             self.resize(min(1860, int(screen.width() * 0.94)), min(980, int(screen.height() * 0.92)))
@@ -158,7 +160,7 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
         self.import_z_unit = 'auto'
         self.pixel_origin_x = 0.0
         self.pixel_origin_y = 0.0
-        self.settings = settings if settings is not None else QSettings("SurfaceRxyZxyAnalyzer", "SurfaceAnalyzer")
+        self.settings = settings if settings is not None else profile_settings("SurfaceRxyZxyAnalyzer", "SurfaceAnalyzer")
         for legacy_start_key in (
                 "import_start_row", "height_matrix_start_row",
                 "matrix_start_row", "data_start_row"):
@@ -495,7 +497,7 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
         icon_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
         dot.setPixmap(QIcon(str(icon_root / 'assets' / 'SurfaceRxyZxyAnalyzer.png')).pixmap(30, 30))
         app_title = QLabel("面型与 Rxy 分析"); app_title.setObjectName("appTitle")
-        ver_pill = QLabel(self.APP_VERSION); ver_pill.setObjectName("verPill")
+        ver_pill = QLabel(DISPLAY_VERSION); ver_pill.setObjectName("verPill")
         self.btn_toggle_parameters = QPushButton()
         bind_icon(self.btn_toggle_parameters, lambda: workspace_icon("sidebar"))
         self.btn_toggle_parameters.setFixedSize(28, 28)

@@ -243,6 +243,8 @@ def _run_gui(input_path: str | None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .runtime_profile import activate
+    activate()
     args = build_parser().parse_args(argv)
     if args.composite_worker:
         from .composite_runner import child_main
