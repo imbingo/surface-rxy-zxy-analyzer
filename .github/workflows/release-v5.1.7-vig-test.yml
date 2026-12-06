@@ -8,7 +8,7 @@ permissions:
   contents: write
 concurrency:
   group: release-v517-vig-test
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   windows-release:
     runs-on: windows-latest

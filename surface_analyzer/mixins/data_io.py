@@ -1012,7 +1012,7 @@ class DataIOMixin:
         if dlg.exec() == QDialog.DialogCode.Accepted:
             old_display_limit = self.display_point_limit
             self.input_layout_mode = str(cb_input_layout.currentData())
-            QSettings("SurfaceRxyZxyAnalyzer", "SurfaceAnalyzer").setValue(
+            self.settings.setValue(
                 "input_layout_mode", self.input_layout_mode)
             self.auto_sample_large_text = chk_auto.isChecked()
             self.large_file_sample_method = str(cb_sample_method.currentData())
