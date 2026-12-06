@@ -165,7 +165,8 @@ def run(extension, output):
                 child=process_group(recipe,files,child_dir,lambda *a:None,threading.Event(),timeout=120)
                 assert child['status']=='success',child
                 frame=pd.read_csv(child_dir/'result.csv',comment='#')
-                assert np.isclose(frame.X_mm.min(),0.) and np.isclose(frame.Y_mm.min(),0.)
+                assert np.isclose(frame.X_mm.min(), -(x.max()-x.min())/2)
+                assert np.isclose(frame.Y_mm.min(), -(y.max()-y.min())/2)
                 saved=load_snapshot(child_dir)
                 np.testing.assert_allclose(saved['result']['image'],original)
                 if hasattr(module, 'reuse_registered_inputs'):
@@ -176,12 +177,21 @@ def run(extension, output):
                                            (window.data_base2, -.4, .3)):
                         record.update(x=record['x'] - dx, y=record['y'] - dy,
                                       offset_x=dx, offset_y=dy, registration_mode='manual')
+                    window.gap_result = window._compute_gap_payload(
+                        window.data_stack, window.data_base1, window.data_base2,
+                        .01, lambda *a: None, threading.Event())
                     def confirm_reuse():
                         dialog = application.activeModalWidget()
                         dialog.button(QMessageBox.StandardButton.Yes).click()
 
                     QTimer.singleShot(0, confirm_reuse)
                     assert module.reuse_registered_inputs()
+                    deadline = time.monotonic() + 45
+                    while window._task_thread is not None and time.monotonic() < deadline:
+                        application.processEvents()
+                        time.sleep(.005)
+                    application.processEvents()
+                    assert window._task_thread is None
                     linked = module.compute_snapshot(module.slots, recipe)
                     np.testing.assert_allclose(linked['image'], original)
                     assert linked['n_points'] == len(original)

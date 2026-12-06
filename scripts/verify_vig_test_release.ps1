@@ -20,6 +20,8 @@ Invoke-Checked $exe @('--check-module-extension',"`"$extension`"",'--output-json
 $check = Get-Content "$qa/extension.json" -Raw | ConvertFrom-Json
 if (!$check.ok -or $check.version -ne '1.4.1' -or $check.app_version -ne 'V5.1.7') { throw 'Installed extension check failed' }
 Invoke-Checked $exe @('--check-v507','--vig-extension',"`"$extension`"",'--output-json',"`"$qa/frozen.json`"")
+$frozen = Get-Content "$qa/frozen.json" -Raw | ConvertFrom-Json
+if (!$frozen.ok -or $frozen.version -ne 'V5.1.7' -or $frozen.source_commit -ne $env:GITHUB_SHA) { throw 'Frozen version/source check failed' }
 $registry = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/{f019f7c6-33bb-4f69-a1a0-516000000017}_is1'
 $uninstall = Resolve-ReleaseUninstaller -InstallRoot $install -UninstallCommand (Get-ItemProperty $registry).UninstallString
 Invoke-Checked $uninstall @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
