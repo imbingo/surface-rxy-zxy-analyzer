@@ -13,6 +13,7 @@ on:
       - 'tests/test_thickness_vig_correspondence.py'
       - 'tests/test_vig_module.py'
       - 'tests/test_vig_engine.py'
+      - 'tests/test_vig_matching_diagnostics.py'
       - 'tests/test_vig_automation.py'
       - 'tests/test_vig_source_reports.py'
 permissions:
@@ -29,6 +30,7 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       PYTHONIOENCODING: utf-8
       VIG_REUSE_QA_SCREENSHOTS: .qa/vig-reuse
+      VIG_MATCH_QA_SCREENSHOTS: .qa/vig-matching
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -38,7 +40,7 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - name: Verify point groups, original optical model and actual UI
         if: matrix.suite == 'core'
-        run: python -m pytest -q --timeout=180 --timeout-method=thread tests/test_thickness_vig_correspondence.py tests/test_vig_engine.py tests/test_vig_module.py
+        run: python -m pytest -q --timeout=180 --timeout-method=thread tests/test_thickness_vig_correspondence.py tests/test_vig_engine.py tests/test_vig_module.py tests/test_vig_matching_diagnostics.py
       - name: Verify automation, source reports and module compatibility
         if: matrix.suite == 'automation'
         run: python -m pytest -q --timeout=240 --timeout-method=thread tests/test_vig_automation.py tests/test_vig_source_reports.py tests/test_module_host.py

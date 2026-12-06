@@ -238,7 +238,8 @@ def child_main(request_path):
     except Exception as exc:
         traceback.print_exc()
         atomic_json(output/'run.json',dict(status='failed',reason=f'失败阶段：{stage}\n{exc}',
-                                          failed_stage=stage,exception_type=type(exc).__name__))
+                                          failed_stage=stage,exception_type=type(exc).__name__,
+                                          matching_diagnostic=getattr(exc,'matching_diagnostic',None)))
         return 1
 
 

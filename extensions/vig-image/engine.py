@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import time
+from copy import deepcopy
 
 import numpy as np
 import pandas as pd
 from scipy.optimize import curve_fit
 from scipy.spatial import cKDTree
+from .matching_diagnostics import input_summary, xy_summary, fixed_summary, VigMatchingError
 
 
 pi = 3.14159
@@ -314,35 +316,47 @@ def process_plane_from_df(df_results):
     }
 
 
+def _match_by_xy_details(ref_xy, other_xy, tol, check=lambda: None):
+    """The existing mutual-nearest rule, with exact aggregate counters."""
+    ref_xy=np.asarray(ref_xy,dtype=float);other_xy=np.asarray(other_xy,dtype=float)
+    if ref_xy.ndim!=2 or ref_xy.shape[1]!=2:raise ValueError('ref_xy 必须是 (N, 2) 坐标数组')
+    if other_xy.ndim!=2 or other_xy.shape[1]!=2:raise ValueError('other_xy 必须是 (N, 2) 坐标数组')
+    tol=float(tol)
+    if not np.isfinite(tol) or tol<=0:raise ValueError('XY 匹配容差必须大于 0')
+    check()
+    ri=np.flatnonzero(np.isfinite(ref_xy).all(axis=1))
+    oi=np.flatnonzero(np.isfinite(other_xy).all(axis=1))
+    stats=dict(mode='mutual_nearest',reference_finite_points=len(ri),other_finite_points=len(oi),
+        within_tolerance_points=0,accepted_points=0,removed_by_mutual=0,nearest_distance_mm=None)
+    if not len(ri) or not len(oi):return np.array([],dtype=int),np.array([],dtype=int),stats
+    reference,other=ref_xy[ri],other_xy[oi]
+    tree_other=cKDTree(other);check();tree_ref=cKDTree(reference);check()
+    distance=np.empty(len(ri));nearest_other=np.empty(len(ri),dtype=int)
+    nearest_ref=np.empty(len(oi),dtype=int)
+    for start in range(0,len(ri),32768):
+        check();stop=min(len(ri),start+32768)
+        distance[start:stop],nearest_other[start:stop]=tree_other.query(reference[start:stop],k=1)
+    for start in range(0,len(oi),32768):
+        check();stop=min(len(oi),start+32768)
+        _,nearest_ref[start:stop]=tree_ref.query(other[start:stop],k=1)
+    within=distance<=tol
+    keep=np.zeros(len(ri),dtype=bool)
+    eligible=np.flatnonzero(within)
+    keep[eligible]=nearest_ref[nearest_other[eligible]]==eligible
+    stats.update(within_tolerance_points=int(within.sum()),accepted_points=int(keep.sum()),
+        removed_by_mutual=int(within.sum()-keep.sum()))
+    finite_distances=distance[np.isfinite(distance)]
+    if len(finite_distances):
+        check()
+        stats['nearest_distance_mm']=dict(min=float(finite_distances.min()),
+            median=float(np.median(finite_distances)),max=float(finite_distances.max()))
+    return ri[keep].astype(int),oi[nearest_other[keep]].astype(int),stats
+
+
 def match_by_xy(ref_xy, other_xy, tol):
     """Return mutual-nearest XY pairs within ``tol`` mm, ordered by reference row."""
-    ref_xy = np.asarray(ref_xy, dtype=float)
-    other_xy = np.asarray(other_xy, dtype=float)
-    if ref_xy.ndim != 2 or ref_xy.shape[1] != 2:
-        raise ValueError('ref_xy 必须是 (N, 2) 坐标数组')
-    if other_xy.ndim != 2 or other_xy.shape[1] != 2:
-        raise ValueError('other_xy 必须是 (N, 2) 坐标数组')
-    tol = float(tol)
-    if not np.isfinite(tol) or tol <= 0:
-        raise ValueError('XY 匹配容差必须大于 0')
-
-    ref_finite = np.isfinite(ref_xy).all(axis=1)
-    other_finite = np.isfinite(other_xy).all(axis=1)
-    ref_indices = np.flatnonzero(ref_finite)
-    other_indices = np.flatnonzero(other_finite)
-    if not len(ref_indices) or not len(other_indices):
-        return np.array([], dtype=int), np.array([], dtype=int)
-
-    ref_valid = ref_xy[ref_indices]
-    other_valid = other_xy[other_indices]
-    dist_ref, nearest_other = cKDTree(other_valid).query(ref_valid, k=1)
-    _, nearest_ref = cKDTree(ref_valid).query(other_valid, k=1)
-    keep = (dist_ref <= tol) & (nearest_ref[nearest_other] == np.arange(len(ref_valid)))
-    matched_ref = ref_indices[np.flatnonzero(keep)]
-    matched_other = other_indices[nearest_other[keep]]
-    order = np.argsort(matched_ref, kind='stable')
-    return matched_ref[order].astype(int), matched_other[order].astype(int)
-
+    ref,other,_=_match_by_xy_details(ref_xy,other_xy,tol)
+    return ref,other
 
 def _record_arrays(record, label):
     try:
@@ -394,7 +408,9 @@ def reuse_thickness_inputs(records, correspondence=None, check_cancel=lambda: No
                 applied_offset_mm=[dx,dy],reference='膜厚总成坐标',matching_mode='saved_correspondence',
                 correspondence_id=tag['id'],matched_count=len(index),source_count=len(record['z']),
                 registration_mode='reference' if role=='stack' else record.get('registration_mode','none'),
-                source_single_recipe=record.get('single_recipe'))}
+                source_single_recipe=record.get('single_recipe'),
+                source_xy_mm=xy_summary(record['x'],record['y'],check_cancel),
+                registered_source_xy_mm=xy_summary(np.asarray(record['x'])+dx,np.asarray(record['y'])+dy,check_cancel))}
         tag['signature']=_paired_signature(inputs[slot],tag,check_cancel)
     return inputs
 
@@ -451,7 +467,7 @@ def _fmt_seconds(seconds):
 
 def compute_vig_image(
         two_layer, three_layer, thickness, tolerance_mm=0.01,
-        progress=None, check_cancel=None) -> dict:
+        progress=None, check_cancel=None, diagnostic_callback=None) -> dict:
     """Match layer points and calculate the VIG image plane.
 
     Slot records use X/Y in mm and total thickness Z in mm. Constant electrode
@@ -482,22 +498,41 @@ def compute_vig_image(
     ref_indices = np.arange(n_ref, dtype=int)
     maps = {}
     reports = []
+    matching_diagnostic=dict(schema_version=1,tolerance_mm=tolerance_mm,coordinate_unit='mm',
+        reference='two',matching_mode='validating',inputs={},steps=[])
+    for key,record in [('two',two_layer),('three',three_layer),*[(k,thickness.get(k)) for k in ('up','mid','low')]]:
+        if isinstance(record,dict):_record_arrays(record,key)
+        matching_diagnostic['inputs'][key]=(input_summary(record,cancel_check) if isinstance(record,dict)
+            else fixed_summary(record))
+    def publish_diagnostic():
+        if diagnostic_callback is not None:diagnostic_callback(deepcopy(matching_diagnostic))
+    publish_diagnostic()
 
     def add_layer_match(key, label, record):
         nonlocal ref_indices
         layer_x, layer_y, _ = _record_arrays(record, label)
         layer_xy = np.column_stack((layer_x, layer_y))
-        matched_ref, matched_other = match_by_xy(ref_xy, layer_xy, tolerance_mm)
+        report(0,"匹配诊断："+label)
+        matched_ref, matched_other,step = _match_by_xy_details(ref_xy, layer_xy, tolerance_mm,cancel_check)
+        step.update(role=key,label=label,common_before=len(ref_indices))
         row_map = np.full(n_ref, -1, dtype=int)
         row_map[matched_ref] = matched_other
         maps[key] = row_map
         reports.append(_match_report(label, ref_xy, layer_xy, matched_ref, matched_other))
         ref_indices = ref_indices[row_map[ref_indices] >= 0]
+        step["common_after"]=len(ref_indices)
+        matching_diagnostic["steps"].append(step)
+        publish_diagnostic()
 
     saved_maps = _saved_pair_maps(two_layer,three_layer,thickness,cancel_check)
+    matching_diagnostic['matching_mode']='thickness_correspondence' if saved_maps is not None else 'mutual_nearest'
+    matching_diagnostic['reference']='膜厚总成点组' if saved_maps is not None else 'two'
     def add_input_match(key,label,record):
         if saved_maps is not None and key in saved_maps:
             maps[key]=saved_maps[key]
+            matching_diagnostic['steps'].append(dict(role=key,label=label,mode='saved_correspondence',
+                accepted_points=n_ref,common_before=len(ref_indices),common_after=len(ref_indices)))
+            publish_diagnostic()
             xy=np.column_stack(_record_arrays(record,label)[:2])
             reports.append(_match_report(label+'（复用膜厚点组）',ref_xy,xy,np.arange(n_ref),np.arange(n_ref)))
         else:
@@ -511,8 +546,17 @@ def compute_vig_image(
             thickness_records[key] = value
             add_input_match(key, label, value)
 
+    matching_diagnostic['common_points']=len(ref_indices)
     if not len(ref_indices):
-        raise ValueError('各图层 XY 坐标没有可配对的点，请检查容差和坐标原点')
+        empty=[step for step in matching_diagnostic['steps'] if not step['accepted_points']]
+        if empty:
+            matching_diagnostic['conclusion']='单层匹配为零：'+ '、'.join(step['label'] for step in empty)
+        else:
+            matching_diagnostic['conclusion']='各层单独有匹配，但共同交集为零；并非 UP 单独没有匹配点。'
+        publish_diagnostic()
+        raise VigMatchingError('各图层 XY 坐标没有可配对的点，请检查容差和坐标原点',matching_diagnostic)
+    matching_diagnostic['conclusion']='匹配阶段已完成；后续无效厚度或光线失败不属于 XY 无匹配。'
+    publish_diagnostic()
 
     cancel_check()
     three_values = three_z[maps['three'][ref_indices]] * 1000.0
@@ -683,6 +727,7 @@ def compute_vig_image(
         'std3': float(plane_info['std3']),
         'p97_half': float(plane_info['p97_half']),
     }
+    matching_diagnostic['result_counts']=dict(physically_valid=int(valid_input.sum()),successful=int(valid.sum()))
     return {
         'x': np.asarray(x[valid_input][valid], dtype=float),
         'y': np.asarray(y[valid_input][valid], dtype=float),
@@ -695,6 +740,7 @@ def compute_vig_image(
         'img_principle_z': results['img_principle_z'].to_numpy(dtype=float)[valid],
         'image': results['image'].to_numpy(dtype=float)[valid],
         'resid_um': plane_info['residuals_m'] * 1e6,
+        'matching_diagnostic':matching_diagnostic,
         'matching_mode': 'thickness_correspondence' if saved_maps is not None else 'mutual_nearest',
         'thickness_reuse': None if saved_maps is None else {key:value for key,value in two_layer['_thickness_correspondence'].items() if key not in ('stack_indices','source_indices','signature')},
         'plane': plane_payload,

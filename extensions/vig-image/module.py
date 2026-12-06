@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +17,7 @@ from mpl_toolkits.axes_grid1 import make_axes_locatable
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
-    QDoubleSpinBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
+    QApplication, QDialog, QDialogButtonBox, QPlainTextEdit, QDoubleSpinBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget, QScrollArea, QLayout,
 )
 
@@ -25,6 +26,7 @@ from surface_analyzer.theme import is_dark
 from surface_analyzer.workers import TaskCancelled
 
 from .engine import compute_vig_image, reuse_thickness_inputs
+from .matching_diagnostics import format_diagnostic
 
 _EXTENSION_MANIFEST = json.loads(
     Path(__file__).with_name('extension.json').read_text(encoding='utf-8'))
@@ -40,6 +42,7 @@ class VigImageModule:
     def __init__(self, host):
         self.host = host
         self.slots = {'two': None, 'three': None, 'up': None, 'mid': None, 'low': None}
+        self.matching_diagnostic = None
         self.result = None
         self._task_running = False
         self.thickness_spins = {}
@@ -331,6 +334,7 @@ class VigImageModule:
 
     def _invalidate_result(self):
         self.result = None
+        self.matching_diagnostic = None
         if hasattr(self,'hint_label'):
             text=('膜厚复用已失效：请重新计算三层膜厚并复用。' if self._stale_thickness_source()
                   else '输入已更新，请重新计算 VIG 像面。')
@@ -390,6 +394,8 @@ class VigImageModule:
         if confirmation.exec() != QMessageBox.StandardButton.Yes:
             return False
         self._task_running = True
+        self.matching_diagnostic = None
+        diagnostic_state={}
         self.on_idle()
 
         def task(progress, cancel_event):
@@ -399,7 +405,8 @@ class VigImageModule:
             payload = compute_vig_image(
                 self.slots['two'], self.slots['three'], thickness,
                 tolerance_mm=self.tolerance_spin.value(),
-                progress=progress, check_cancel=check_cancel)
+                progress=progress, check_cancel=check_cancel,
+                diagnostic_callback=lambda value:diagnostic_state.update(value=value))
             return self._trace_payload(payload, self.slots)
 
         def success(payload):
@@ -408,7 +415,7 @@ class VigImageModule:
 
         def error(message):
             self._task_running = False
-            QMessageBox.critical(None, "VIG 像面计算失败", str(message))
+            self._show_calculation_error(str(message),diagnostic_state.get("value"))
             self.on_idle()
 
         def cancelled():
@@ -419,8 +426,67 @@ class VigImageModule:
         return self.host.run_task(
             "VIG 像面计算", task, success, on_error=error, on_cancel=cancelled)
 
+    def _show_calculation_error(self,message,diagnostic=None):
+        self._invalidate_result()
+        if not diagnostic:
+            QMessageBox.critical(None,'VIG 像面计算失败',message)
+            return
+        self.matching_diagnostic=deepcopy(diagnostic)
+        self.matching_diagnostic['calculation_error']=message.split('\n\n',1)[0]
+        summary=format_diagnostic(self.matching_diagnostic)
+        self.hint_label.setText('计算失败：'+self.matching_diagnostic['calculation_error']+'；可在导出菜单保存匹配诊断摘要。')
+        self.hint_label.setToolTip(summary)
+        self.host.refresh_module_chrome()
+        primary=(self.matching_diagnostic.get('conclusion') if self.matching_diagnostic.get('common_points')==0 else None) or self.matching_diagnostic['calculation_error']
+        dialog=QDialog(self.btn_calculate.window())
+        dialog.setWindowTitle('VIG 像面计算失败')
+        dialog.setSizeGripEnabled(True)
+        layout=QVBoxLayout(dialog)
+        heading=QLabel(primary)
+        heading.setObjectName('stepTitle');heading.setWordWrap(True)
+        heading.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(heading)
+        note=QLabel('下方显示实际匹配统计；可滚动查看坐标范围与位移，或导出本地摘要。')
+        note.setWordWrap(True);layout.addWidget(note)
+        details=QPlainTextEdit()
+        details.setObjectName('vigMatchDiagnosticText')
+        details.setReadOnly(True);details.setPlainText(summary)
+        layout.addWidget(details,1)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.button(QDialogButtonBox.StandardButton.Close).setText('关闭')
+        buttons.rejected.connect(dialog.reject)
+        button=buttons.addButton('导出诊断摘要…',QDialogButtonBox.ButtonRole.ActionRole)
+        button.clicked.connect(self.export_matching_diagnostic)
+        layout.addWidget(buttons)
+        screen=QApplication.primaryScreen()
+        geometry=screen.availableGeometry() if screen else self.btn_calculate.window().geometry()
+        dialog.resize(min(900,max(340,geometry.width()-80)),min(620,max(300,geometry.height()-80)))
+        dialog.exec()
+
+    def export_matching_diagnostic(self):
+        if self.matching_diagnostic is None:return False
+        value=deepcopy(self.matching_diagnostic)
+        value.update(application_version=APP_VERSION,extension_version=_EXTENSION_MANIFEST['version'],
+                     exported_at=datetime.now().isoformat(timespec='seconds'))
+        path=self.host.save_path('导出本地匹配诊断摘要','VIG匹配诊断.json','JSON (*.json)')
+        if not path:return False
+        def work(progress,cancel):
+            if cancel.is_set():raise TaskCancelled()
+            progress(10,'写入匹配诊断摘要（不含逐点坐标）')
+            with tempfile.TemporaryDirectory(dir=Path(path).parent) as folder:
+                target=Path(folder)/'diagnostic.json'
+                target.write_text(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
+                if cancel.is_set():raise TaskCancelled()
+                target.replace(path)
+            progress(100,'诊断摘要已保存到本地')
+        self.host.run_task('导出本地匹配诊断',work,
+            lambda _:self.host.status('匹配诊断摘要已保存：'+str(path)),
+            on_error=lambda message:QMessageBox.critical(None,'诊断导出失败',str(message)))
+        return True
+
     def _apply_vig_payload(self, payload):
         self.result = payload
+        self.matching_diagnostic = deepcopy(payload.get("matching_diagnostic"))
         plane = payload['plane']
         self.metric_labels['n_points'].setText(f"{payload['n_points']:,}")
         self.metric_labels['rx'].setText(f"{plane['rx'] * 1e6:.4f}")
@@ -441,7 +507,7 @@ class VigImageModule:
         self.hint_label.setText(
             (f"⚠ {quality_warning}；" if quality.get('estimated') and quality_warning else '')
             + self._match_summary(include_errors=False))
-        self.hint_label.setToolTip(self._match_summary())
+        self.hint_label.setToolTip(format_diagnostic(self.matching_diagnostic) if self.matching_diagnostic else self._match_summary())
         self._draw_result()
         self._send_result_to_workspace()
         self.on_idle()
@@ -488,6 +554,7 @@ class VigImageModule:
                                      for key in ('rx', 'ry', 'rms', 'std3', 'p97_half')},
                          'input_traces': result.get('input_traces', {}),
                          'stage_counts': result.get('stage_counts', {}),
+                         'matching_diagnostic':result.get('matching_diagnostic'),
                          'n_errors': result.get('n_errors', 0), 'errors': result.get('errors', []),
                          'tolerance': result['tolerance'],
                          'thickness_description': result['thickness_description']},
@@ -549,6 +616,7 @@ class VigImageModule:
         return [
             ("导出 VIG 报告图", self.export_vig_report, ready),
             ("导出 VIG CSV", self.export_vig_csv, ready),
+            ("导出匹配诊断摘要",self.export_matching_diagnostic,self.matching_diagnostic is not None),
         ]
 
     def status_text(self):
@@ -604,6 +672,7 @@ class VigImageModule:
             f"# XY 匹配容差: {payload['tolerance']:g} mm（膜厚已确认点组不重新使用此容差配对）" if payload.get('thickness_reuse') else f"# XY 匹配容差: {payload['tolerance']:g} mm",
             f"# 匹配方式: {payload.get('matching_mode','mutual_nearest')}；膜厚点组: {payload.get('thickness_reuse')}",
             f"# 匹配报告: {payload['match_reports']}",
+            '# 本地匹配诊断摘要: '+json.dumps(payload.get('matching_diagnostic'),ensure_ascii=False),
             f"# 阶段点数: {json.dumps(payload.get('stage_counts', {}), ensure_ascii=False)}",
             f"# 点位追溯: {json.dumps(payload.get('diagnostics', []), ensure_ascii=False)}",
             f"# 失败点数: {payload.get('n_errors', 0)}",

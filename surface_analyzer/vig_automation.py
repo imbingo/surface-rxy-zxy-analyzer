@@ -322,7 +322,7 @@ def execute_stage(job, files, output, progress):
             result = module.compute_snapshot(inputs, config, progress=progress)
             frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':np.asarray(result['image'])*.001,
                                   'VIG_up_um': result['vig_up'], 'VIG_low_um': result['vig_low']})
-            meta = {key:result.get(key) for key in ('plane','n_errors','errors','stage_counts','input_traces','matching_mode','thickness_reuse')}
+            meta = {key:result.get(key) for key in ('plane','n_errors','errors','stage_counts','input_traces','matching_mode','thickness_reuse','matching_diagnostic')}
             meta.update(config=config, image_unit='mm', coordinate_sign='保留原始 image 符号')
             quality = result.get('metric_quality')
         finally:
@@ -520,8 +520,26 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                    readers={k:entries[k].reader for k in deps},config=config, dependencies=deps,
                    zero_xy=zero_xy, angle_recipes=angle_recipes)
         progress(10, '启动独立计算进程')
-        result = process_group(job,files,run,lambda value,message:progress(10+int(value*.84),message),
-                               cancel,worker='vig_automation',idle_timeout=300)
+        try:
+            result = process_group(job,files,run,lambda value,message:progress(10+int(value*.84),message),
+                                   cancel,worker='vig_automation',idle_timeout=300)
+        except Exception:
+            report_path=run/'run.json'
+            if report_path.exists():
+                failure=json.loads(report_path.read_text(encoding='utf-8'))
+                diagnostic=failure.get('matching_diagnostic')
+                if diagnostic:
+                    diagnostic=deepcopy(diagnostic)
+                    diagnostic['calculation_error']=str(failure.get('reason','')).split('\n\n',1)[0]
+                    # Keep bounded diagnostics after the temporary worker directory is removed.
+                    from .recipe_library import atomic_json
+                    destination=target.parent/('VIG匹配诊断_'+stage+'_'+uuid.uuid4().hex[:8]+'.json')
+                    try:
+                        atomic_json(destination,diagnostic)
+                        progress(95,'匹配诊断已保存到本地：'+str(destination))
+                    except OSError as error:
+                        progress(95,'匹配诊断未能保存：'+str(error))
+            raise
         if stage in ANGLE_STAGES:
             state['done'][stage] = dict(estimated=False, partial=False, warning='',
                                        angles=result['angles'], fits=result['fits'],source_recipes=result.get('source_recipes',{}),
