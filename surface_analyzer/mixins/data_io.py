@@ -1376,6 +1376,19 @@ class DataIOMixin:
             return np.nan
 
     @classmethod
+    def _looks_like_section_title_row(cls, tokens, sep, ncols):
+        """Return True for mid-body CMM section headings, repeated headers, or divider lines."""
+        non_empty = [str(t).strip() for t in tokens if str(t).strip()]
+        if not non_empty:
+            return True
+        if cls._looks_like_point_record_row(non_empty):
+            return False
+        if len(non_empty) == int(ncols) and cls._header_candidate_info(non_empty, sep) is not None:
+            return True
+        numeric_count = sum(1 for t in non_empty if np.isfinite(cls._token_to_float(t)))
+        return numeric_count < 3
+
+    @classmethod
     def _detect_text_layout(cls, path, enc, max_scan_lines=50000, start_line_no=0,
                             layout_mode='point_table', matrix_metadata=None,
                             progress=None, cancel_event=None, forced_sep=None):
@@ -1419,8 +1432,27 @@ class DataIOMixin:
                 pool.append(item)
             if not pool:
                 return None
-            selected = max(pool, key=score)
+            selected = dict(max(pool, key=score))
             selected['candidate_count'] = len(pool)
+            if layout_mode == 'point_table':
+                matching = [
+                    item for item in pool
+                    if item.get('sep') == selected.get('sep')
+                    and item.get('ncols') == selected.get('ncols')
+                    and item.get('numeric_mask') == selected.get('numeric_mask')
+                ]
+                selected['section_count'] = len(matching)
+                if len(matching) > 1:
+                    earliest = min(matching, key=lambda item: int(item['data_line_no']))
+                    if int(earliest['data_line_no']) < int(selected['data_line_no']):
+                        selected['data_line_no'] = earliest['data_line_no']
+                        selected['first_numeric_line'] = earliest['first_numeric_line']
+                        if earliest.get('header_tokens') is not None:
+                            for key in (
+                                'header_tokens', 'header_line_no', 'header_sep',
+                                'header_confidence', 'header_mapping', 'header_unit_hints',
+                            ):
+                                selected[key] = earliest.get(key)
             return selected
 
         with open(path, 'r', encoding=enc, errors='strict') as fh:
@@ -1558,6 +1590,7 @@ class DataIOMixin:
                             'has_finite_values': (layout_mode != 'height_matrix' or
                                                   any(np.isfinite(cls._token_to_float(t)) for t in tokens)),
                             'blank_origin_explicit': bool(start_line_no > 0 and line_no == start_line_no),
+                            'numeric_mask': tuple(bool(np.isfinite(cls._token_to_float(t))) for t in tokens),
                             'last_line_no': line_no,
                         }
                     else:
@@ -1582,7 +1615,11 @@ class DataIOMixin:
                 candidate = cls._header_candidate_info(tokens, sep)
                 if candidate:
                     candidate['line_no'] = line_no
-                header_candidate = candidate
+                    header_candidate = candidate
+                elif not (layout_mode == 'point_table'
+                          and header_candidate is not None
+                          and header_candidate.get('confidence') == 'semantic'):
+                    header_candidate = None
         finish_run(run['last_line_no'] + 1 if run is not None else None)
         selected = best_candidate()
         if selected is None and layout_mode == 'height_matrix' and ambiguous_whitespace_matrix:
@@ -2973,9 +3010,11 @@ class DataIOMixin:
         """Read one detected logical point table without requiring auxiliary fields to be numeric."""
         rows = []
         bad_rows = 0
+        section_header_rows_skipped = 0
         consecutive_failures = 0
         checked_records = 0
         consumed_bytes = 0
+        layout_mode = getattr(self, 'input_layout_mode', 'point_table')
         file_size = max(1, Path(path).stat().st_size)
         with open(path, 'r', encoding=enc, errors='ignore') as handle:
             for line_no, line in enumerate(handle):
@@ -2986,8 +3025,11 @@ class DataIOMixin:
                 text = line.strip().lstrip('\ufeff')
                 if not text or text.startswith('#'):
                     continue
-                checked_records += 1
                 tokens = self._trim_trailing_empty_tokens(self._split_text_line(text, sep))
+                if layout_mode == 'point_table' and self._looks_like_section_title_row(tokens, sep, ncols):
+                    section_header_rows_skipped += 1
+                    continue
+                checked_records += 1
                 if len(tokens) > int(ncols):
                     bad_rows += 1
                     consecutive_failures += 1
@@ -2997,8 +3039,7 @@ class DataIOMixin:
                 if len(tokens) < int(ncols):
                     tokens.extend([''] * (int(ncols) - len(tokens)))
                 valid_record = self._looks_like_point_record_row(tokens)
-                if (not valid_record and
-                        getattr(self, 'input_layout_mode', 'point_table') == 'pixel_xy'):
+                if not valid_record and layout_mode == 'pixel_xy':
                     valid_record = self._looks_like_pixel_record_row(tokens)
                 if not valid_record:
                     bad_rows += 1
@@ -3016,6 +3057,7 @@ class DataIOMixin:
         if not rows:
             raise ValueError("未读取到与已识别数据区匹配的点记录。")
         self.import_info['bad_rows'] = int(bad_rows)
+        self.import_info['section_header_rows_skipped'] = int(section_header_rows_skipped)
         self.import_info['parser_engine'] = 'robust_line_parser'
         self.import_info['parser_integrity_checked'] = False
         self.import_info['parser_integrity_status'] = 'not_applicable'
@@ -3049,6 +3091,7 @@ class DataIOMixin:
         targets = ({0, expected_rows - 1, expected_rows // 4,
                     expected_rows // 2, (3 * expected_rows) // 4}
                    if expected_rows else set())
+        check_section_titles = getattr(self, 'input_layout_mode', 'point_table') == 'point_table'
         logical_row = 0
         with open(path, 'r', encoding=enc, errors='ignore') as handle:
             for line_no, line in enumerate(handle):
@@ -3063,6 +3106,10 @@ class DataIOMixin:
                 except Exception as exc:
                     reason = str(exc) if str(exc) else 'field_count_mismatch'
                     return False, reason
+                if (check_section_titles
+                        and (text[0] not in '0123456789+-.' or '' in tokens)
+                        and self._looks_like_section_title_row(tokens, sep, ncols)):
+                    return False, 'section_header_detected'
                 if logical_row >= expected_rows:
                     return False, 'field_count_mismatch'
                 if logical_row in targets:
@@ -3135,6 +3182,7 @@ class DataIOMixin:
             if not integrity_ok:
                 raise ValueError(integrity_status)
             self.import_info['bad_rows'] = 0
+            self.import_info['section_header_rows_skipped'] = 0
             self.import_info['parser_engine'] = 'pandas_c'
             self.import_info['parser_integrity_status'] = 'passed'
             self.import_info['parser_fast_fallback'] = ''
@@ -3148,7 +3196,7 @@ class DataIOMixin:
         except Exception as exc:
             reason = str(exc) if str(exc) in {
                 'column_integrity_mismatch', 'field_count_mismatch',
-                'quote_mismatch'} else type(exc).__name__
+                'quote_mismatch', 'section_header_detected'} else type(exc).__name__
             self.import_info['parser_fast_fallback'] = reason
             frame = self._read_full_delimited_text_robust(
                 path, enc, sep, ncols, column_names, data_line_no,
@@ -3941,18 +3989,17 @@ class DataIOMixin:
         return frame
 
     def _read_multi_column_excel(self, path, raw):
-        """Read Excel point tables with optional metadata, comments and blank rows."""
-        best = None
+        """Read Excel point tables with optional metadata, comments, blank rows and section titles."""
+        candidates = []
         run = None
         header_candidate = None
         scan_start = self._configured_start_line(self.input_layout_mode)
 
         def finish_run():
-            nonlocal best, run
+            nonlocal run
             if run is not None and len(run['rows']) >= 1:
                 score = len(run['rows']) * run['ncols']
-                if best is None or score > best['score']:
-                    best = dict(run, score=score)
+                candidates.append(dict(run, score=score))
             run = None
 
         for row_index in range(scan_start, len(raw)):
@@ -3986,6 +4033,7 @@ class DataIOMixin:
                         'ncols': len(tokens),
                         'rows': [tokens],
                         'header': selected_header,
+                        'numeric_mask': tuple(bool(np.isfinite(self._token_to_float(t))) for t in tokens),
                     }
                 else:
                     run['rows'].append(tokens)
@@ -3996,20 +4044,43 @@ class DataIOMixin:
             possible = self._header_candidate_info(tokens, 'excel')
             if possible:
                 possible['line_no'] = row_index
-            header_candidate = possible
+                header_candidate = possible
+            elif not (header_candidate is not None and header_candidate.get('confidence') == 'semantic'):
+                header_candidate = None
         finish_run()
 
-        if best is None:
+        if not candidates:
             raise ValueError("Excel中未找到有效的XYZ点表数据行（每行至少三个数值字段）。")
+        best = dict(max(candidates, key=lambda item: item['score']))
+        matching = [
+            item for item in candidates
+            if item['ncols'] == best['ncols']
+            and item.get('numeric_mask') == best.get('numeric_mask')
+        ]
+        if len(matching) > 1:
+            earliest = min(matching, key=lambda item: item['start'])
+            if earliest['start'] < best['start']:
+                best['start'] = earliest['start']
+                if earliest.get('header') is not None:
+                    best['header'] = earliest['header']
         header_info = best.get('header')
         columns = (list(header_info['tokens']) if header_info else
                    [f'Col{i+1}' for i in range(best['ncols'])])
         table_rows = []
+        section_header_rows_skipped = 0
         for row_index in range(best['start'], len(raw)):
-            values = raw.iloc[row_index].tolist()[:best['ncols']]
-            tokens = ['' if pd.isna(value) else str(value).strip() for value in values]
-            if not any(tokens):
+            raw_values = raw.iloc[row_index].tolist()
+            trimmed = self._trim_trailing_empty_tokens(
+                ['' if pd.isna(value) else str(value).strip() for value in raw_values])
+            if not trimmed or not any(trimmed):
                 continue
+            if str(trimmed[0]).strip().startswith('#'):
+                section_header_rows_skipped += 1
+                continue
+            if self._looks_like_section_title_row(trimmed, 'excel', best['ncols']):
+                section_header_rows_skipped += 1
+                continue
+            tokens = trimmed[:best['ncols']]
             if len(tokens) < best['ncols']:
                 tokens.extend([''] * (best['ncols'] - len(tokens)))
             table_rows.append(tokens)
@@ -4023,6 +4094,9 @@ class DataIOMixin:
             items = [str(value).strip() for value in values if not pd.isna(value) and str(value).strip()]
             if items:
                 metadata[f'HeaderLine{row_index + 1}'] = ' | '.join(items)
+        note_text = f"Excel数据区第 {best['start'] + 1} 行开始 | 表头 {header_info['confidence'] if header_info else 'generated'}"
+        if section_header_rows_skipped:
+            note_text += f" | 跳过分段标题 {section_header_rows_skipped} 行"
         self.import_info.update({
             'strategy': 'Excel点表数据区读取',
             'source_format': 'Excel XYZ点表',
@@ -4030,6 +4104,7 @@ class DataIOMixin:
             'sample_method_key': 'full',
             'extrema_preserved': True,
             'import_rows': len(frame),
+            'section_header_rows_skipped': int(section_header_rows_skipped),
             'header_source_line': (header_row + 1) if header_row is not None else None,
             'header_confidence': header_info['confidence'] if header_info else 'generated',
             'header_source': 'excel_multi_column',
@@ -4037,7 +4112,7 @@ class DataIOMixin:
             'header_unit_hints': dict(header_info.get('unit_hints', {})) if header_info else {},
             'metadata': metadata,
             'preamble_rows_skipped': int(best['start']),
-            'notes': f"Excel数据区第 {best['start'] + 1} 行开始 | 表头 {header_info['confidence'] if header_info else 'generated'}",
+            'notes': note_text,
         })
         self.last_import_note = (
             f"Excel点表从第 {best['start'] + 1} 行开始；"
@@ -4595,6 +4670,9 @@ class DataIOMixin:
                 self.import_info['header_unit_hints'] = dict(layout.get('header_unit_hints', {}))
                 if text_metadata:
                     self.import_info['notes'] += f" | 前置参数 {len(text_metadata)} 项"
+                skipped_sections = int(self.import_info.get('section_header_rows_skipped', 0) or 0)
+                if skipped_sections > 0:
+                    self.import_info['notes'] += f" | 跳过分段标题 {skipped_sections} 行"
             else:
                 if layout_mode == 'height_matrix':
                     if isinstance(last_err, ValueError) and "无法唯一确定 Z Matrix 列宽" in str(last_err):

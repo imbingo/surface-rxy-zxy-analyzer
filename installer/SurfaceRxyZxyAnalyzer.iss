@@ -2,10 +2,10 @@
   #define AppVersion "5.1.7"
 #endif
 
-#define AppName "面型及Rxy分析工具 VIG测试版"
+#define AppName "面型及Rxy分析工具"
 #define AppPublisher "GCT"
 #define AppExeName "SurfaceRxyZxyAnalyzer.exe"
-#define AppIdValue "{{f019f7c6-33bb-4f69-a1a0-516000000017}"
+#define AppIdValue "{{052d48fd-7fab-45bc-b78d-1efd35e50075}"
 
 [Setup]
 AppId={#AppIdValue}
@@ -13,7 +13,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} V{#AppVersion}
 AppPublisher={#AppPublisher}
-DefaultDirName={localappdata}\SurfaceRxyZxyAnalyzerVIGTest\App
+DefaultDirName={autopf}\Surface Rxy ZXY Analyzer
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 OutputDir=..\release
@@ -24,7 +24,7 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog commandline
 CloseApplications=force
 RestartApplications=no

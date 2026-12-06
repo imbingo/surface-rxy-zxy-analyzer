@@ -3,11 +3,11 @@
 #endif
 
 [Setup]
-AppId={{6a49d3e2-d80d-46e0-b8b5-516000000017}
-AppName=Surface Analyzer VIG Test Image Extension
+AppId={{D28E59E8-5016-4D72-9A9C-77A76BE55A12}
+AppName=Surface Analyzer VIG Image Extension
 AppVersion={#ExtensionVersion}
 AppPublisher=GCT
-DefaultDirName={localappdata}\SurfaceRxyZxyAnalyzerVIGTest\module_extensions\vig-image
+DefaultDirName={localappdata}\SurfaceRxyZxyAnalyzer\module_extensions\vig-image
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -16,7 +16,7 @@ OutputBaseFilename=SurfaceAnalyzer_VigImageExtension_Setup_V{#ExtensionVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayName=Surface Analyzer VIG Test Image Extension
+UninstallDisplayName=Surface Analyzer VIG Image Extension
 
 [Files]
 Source: "..\extensions\vig-image\extension.json"; DestDir: "{app}"; Flags: ignoreversion
@@ -27,4 +27,4 @@ Source: "..\extensions\vig-image\module.py"; DestDir: "{app}"; Flags: ignorevers
 Source: "..\extensions\vig-image\matching_diagnostics.py"; DestDir: "{app}"; Flags: ignoreversion
 
 [Messages]
-WelcomeLabel2=Installs VIG image-plane analysis for Surface Analyzer V5.1.7 VIG Test.%n%nInstall the main application first. Close and restart Surface Analyzer after installing this extension.
+WelcomeLabel2=Installs VIG image-plane analysis for Surface Analyzer V5.1.7 or later.%n%nInstall the main application first. Close and restart Surface Analyzer after installing this extension.

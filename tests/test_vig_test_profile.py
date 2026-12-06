@@ -10,13 +10,15 @@ def test_cli_profile_isolates_settings_recipes_and_bundles_vig(tmp_path):
 import json
 from pathlib import Path
 from PyQt6.QtCore import QSettings
-from surface_analyzer.runtime_profile import activate, profile_settings
+import surface_analyzer.runtime_profile as rp
 from surface_analyzer.module_extensions import module_extension_root
 from surface_analyzer.format_extensions import extension_root
 from surface_analyzer.recipe_library import RecipeLibrary
-root=activate()
-assert activate()==root
-settings=profile_settings('SurfaceRxyZxyAnalyzer','SurfaceAnalyzer')
+assert rp.activate() is None
+rp.RELEASE_CHANNEL = 'vig-test'
+root=rp.activate()
+assert rp.activate()==root
+settings=rp.profile_settings('SurfaceRxyZxyAnalyzer','SurfaceAnalyzer')
 settings.setValue('profile_test', 1)
 settings.sync()
 assert Path(settings.fileName()).is_relative_to(root)

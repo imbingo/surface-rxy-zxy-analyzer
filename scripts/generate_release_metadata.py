@@ -104,7 +104,7 @@ def write_manifest(path: Path, artifact: Path, version: str) -> None:
     payload = {
         "schema_version": 1,
         "product": PRODUCT_ID,
-        "channel": "vig-test",
+        "channel": "stable",
         "version": version,
         "artifact": artifact.name,
         "artifact_type": "full_installer",
