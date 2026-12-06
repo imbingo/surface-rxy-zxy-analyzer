@@ -1,0 +1,41 @@
+name: Audit VIG test release assets
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audit-vig-test-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Remove unrelated historical release note
+        run: gh release delete-asset v5.1.7-vig-test.1 RELEASE_NOTES_V4.5.1.md --yes
+      - name: Verify published artifacts and stable release
+        run: |
+          mkdir audit
+          gh release download v5.1.7-vig-test.1 --dir audit --pattern '*.exe' --pattern '*.zip' --pattern '*.sha256' --pattern 'update_manifest.json'
+          cd audit
+          sha256sum --check *.sha256
+          gh api repos/$GH_REPO/releases/tags/v5.1.7-vig-test.1 > release.json
+          gh api repos/$GH_REPO/releases/latest > latest.json
+          python - <<'PY'
+          import json
+          release=json.load(open('release.json'))
+          latest=json.load(open('latest.json'))
+          manifest=json.load(open('update_manifest.json'))
+          assert release['name']=='V5.1.7 VIG测试版' and release['prerelease'] and not release['draft']
+          assert latest['tag_name']=='v5.1.6'
+          assert manifest['version'].lstrip('Vv')=='5.1.7' and manifest['channel']=='vig-test'
+          assert len(release['assets'])==7
+          print('Published VIG test release: all three downloads verified; stable release preserved.')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: V5.1.7-VIG-test-published-asset-audit
+          path: audit/*.json
