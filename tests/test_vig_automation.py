@@ -61,7 +61,8 @@ def test_multiday_stage_checkpoints(tmp_path,monkeypatch):
     assert entries[i].role=='vig' and len(entries)==8
     with zipfile.ZipFile(target) as archive:
         reports = [name for name in archive.namelist() if name.startswith('reports/')]
-        assert len(reports) == 8
+        assert len(reports) == 9
+        assert any(name.startswith('reports/vig/') and name.endswith('_专属报告.png') for name in reports)
         for report in reports:
             with archive.open(report) as image:
                 assert image.read(8) == b'\x89PNG\r\n\x1a\n'
@@ -147,6 +148,7 @@ def test_dialog_stop_resume_conflict_and_complete(tmp_path,monkeypatch):
             assert selector.findData('saved') == -1
         assert d.gap_tolerance.value()==pytest.approx(.4)
         d.gap_tolerance.setValue(.6)
+        d.watch_mode.setChecked(True)
         d.root.setText(str(root))
         d.code.setText('A017')
         d.start.click()
@@ -224,7 +226,7 @@ def test_four_layer_uses_independent_fits_on_different_grids(tmp_path):
     target = group_path(folder)
     state = read_state(target)
     result = state['done']['gap4']
-    assert KEYWORDS['sheet4'] == 'MSD束区'
+    assert KEYWORDS['sheet4'] == 'MSD 束区'
     assert result['angles'] == pytest.approx({'rx_urad': 10., 'ry_urad': -11.}, abs=1e-6)
     for role, (_, _, nx, ny) in expected_inputs.items():
         assert result['fits'][role]['points'] == nx * ny

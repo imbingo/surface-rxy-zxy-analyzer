@@ -70,9 +70,24 @@ class CompositeMixin:
 
     def open_vig_automation(self):
         from ..vig_automation_dialog import VigAutomationDialog
+        dialog = getattr(self, '_vig_automation_dialog', None)
+        if dialog is not None:
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+            return dialog
         dialog = VigAutomationDialog(self)
-        dialog.exec()
-        dialog.deleteLater()
+        dialog.setModal(False)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._vig_automation_dialog = dialog
+        dialog.destroyed.connect(
+            lambda *_: setattr(self, '_vig_automation_dialog', None)
+            if getattr(self, '_vig_automation_dialog', None) is dialog else None
+        )
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
 
     def scan_layer_folder(self, module):
         from PyQt6.QtWidgets import QFileDialog

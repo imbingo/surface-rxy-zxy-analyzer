@@ -1,5 +1,6 @@
-"""Monitor a single material directory until stopped or all checkpoints are saved."""
+"""VIG automation dialog: default single-shot multi-material batch run + optional watch mode."""
 from copy import deepcopy
+from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -7,37 +8,81 @@ from time import monotonic
 
 from PyQt6.QtCore import QLockFile, QTimer, QUrl, Qt
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
-    QHeaderView, QMessageBox, QPlainTextEdit, QProgressBar, QTabWidget, QWidget,
-    QSplitter, QScrollArea, QSizePolicy, QAbstractItemView, QFrame)
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
-from .file_workspace import fingerprint, read_group
 from .composite_recipe import supported_suffixes, validate_single_snapshot
+from .file_workspace import fingerprint, read_group
 from .recipe_library import read_recipe
-from .vig_automation import (KEYWORDS, LABELS, STAGES, ANGLE_ROLES, candidates, checkpoint, group_path,
-                             material_folder, read_state, thickness_recipe, DEFAULT_GAP_TOLERANCE_UM,
-                             VIG_STAGES, ANGLE_STAGES, stage_dependencies, changed_stages, matches_role, reports_current,
-                             keyword_terms)
-
+from .vig_automation import (
+    ANGLE_ROLES,
+    ANGLE_STAGES,
+    DEFAULT_GAP_TOLERANCE_UM,
+    KEYWORDS,
+    LABELS,
+    STAGES,
+    VIG_STAGES,
+    candidates,
+    changed_stages,
+    checkpoint,
+    group_path,
+    keyword_terms,
+    matches_role,
+    material_folder,
+    parse_material_codes,
+    read_state,
+    recent_material_dirs,
+    reports_current,
+    resolve_candidate,
+    stage_dependencies,
+    thickness_recipe,
+)
 
 
 class StatusText(QPlainTextEdit):
     """Bound status content to its own viewport, without resizing the dialog."""
+
     def __init__(self, text='', parent=None):
         super().__init__(parent)
         self.setReadOnly(True)
         self.setTabChangesFocus(True)
-        self.setMaximumBlockCount(128)
+        self.setMaximumBlockCount(256)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(0,0)
+        self.setMinimumSize(0, 0)
         self.setText(text)
 
     def setText(self, text):
-        if text==self.toPlainText():
+        if text == self.toPlainText():
             return
-        scrollbar=self.verticalScrollBar()
-        position=scrollbar.value()
+        scrollbar = self.verticalScrollBar()
+        position = scrollbar.value()
         self.setPlainText(text)
         scrollbar.setValue(position)
 
@@ -110,53 +155,77 @@ class VigAutomationDialog(QDialog):
         self.owner = owner
         self.settings = owner.settings
         self.setWindowTitle('VIG自动化')
-        self.setMinimumSize(760,560)
-        available=self.screen().availableGeometry()
-        self.resize(min(1100,max(760,available.width()-60)),
-                    min(720,max(560,available.height()-70)))
+        self.setMinimumSize(760, 560)
+        available = self.screen().availableGeometry()
+        self.resize(
+            min(1100, max(760, available.width() - 60)),
+            min(720, max(560, available.height() - 70)),
+        )
         self.timer = QTimer(self)
         self.timer.setInterval(2000)
         self.timer.timeout.connect(self.scan)
         self.folder = self.lock = None
         self.busy = False
+        self.running = False
         self.stamps = {}
         self.choices = {}
-        self.keywords = {k:self.settings.value('vig_auto/keyword_'+k,v) for k,v in KEYWORDS.items()}
+        self.failed_stages = {}
+        self.material_queue = []
+        self.material_index = 0
+        self.material_summaries = []
+        self._missing_recipes = {}
+        self.keywords = {k: self.settings.value('vig_auto/keyword_' + k, v) for k, v in KEYWORDS.items()}
+
         layout = QVBoxLayout(self)
         form = QFormLayout()
         layout.addLayout(form)
+
         root_row = QHBoxLayout()
-        self.root = QLineEdit(self.settings.value('vig_auto/root',''))
+        self.root = QLineEdit(self.settings.value('vig_auto/root', ''))
         browse = self.browse = QPushButton('浏览…')
         browse.clicked.connect(self.pick_root)
         root_row.addWidget(self.root)
         root_row.addWidget(browse)
-        form.addRow('监控目录',root_row)
-        self.code = QLineEdit(self.settings.value('vig_auto/code',''))
-        form.addRow('物料编码',self.code)
-        self.sections=QTabWidget()
-        layout.addWidget(self.sections,1)
-        run_page=QWidget()
-        run_layout=QVBoxLayout(run_page)
-        run_layout.setContentsMargins(0,8,0,0)
-        self.sections.addTab(run_page,'文件匹配与进度')
-        settings_scroll=QScrollArea()
+        form.addRow('监控目录', root_row)
+
+        code_row = QHBoxLayout()
+        self.code = QLineEdit(self.settings.value('vig_auto/code', ''))
+        self.code.setPlaceholderText('单个或多个物料编码（逗号分隔，如 A017, A018）')
+        self.pick_recent_btn = QPushButton('选择最近物料…')
+        self.pick_recent_btn.setToolTip('仅列出监控目录下最近修改的子目录供勾选，不遍历历史目录')
+        self.pick_recent_btn.clicked.connect(self.pick_recent_materials)
+        code_row.addWidget(self.code, 1)
+        code_row.addWidget(self.pick_recent_btn)
+        form.addRow('物料编码', code_row)
+
+        self.sections = QTabWidget()
+        layout.addWidget(self.sections, 1)
+
+        run_page = QWidget()
+        run_layout = QVBoxLayout(run_page)
+        run_layout.setContentsMargins(0, 8, 0, 0)
+        self.sections.addTab(run_page, '文件匹配与进度')
+
+        settings_scroll = QScrollArea()
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        settings_page=QWidget()
-        settings_form=QFormLayout(settings_page)
+        settings_page = QWidget()
+        settings_form = QFormLayout(settings_page)
         settings_scroll.setWidget(settings_page)
-        self.sections.addTab(settings_scroll,'扫描设置')
+        self.sections.addTab(settings_scroll, '扫描设置')
+
+        # --- Recipe selectors (persisted to QSettings with missing-file protection) ---
         self.recipes = {}
         self.recipe_browse_buttons = []
         library = owner._recipe_library()
-        recipes,_ = library.entries()
+        recipes, _ = library.entries()
         self.angle_selectors = {}
         recipe_tabs = QTabWidget()
         settings_form.addRow(recipe_tabs)
         for title, selectors, roles, is_angle in (
-                ('两层 / 三层膜厚', self.recipes, STAGES, False),
-                ('四层膜厚 Rx/Ry', self.angle_selectors, ANGLE_ROLES, True)):
+            ('两层 / 三层膜厚', self.recipes, STAGES, False),
+            ('四层膜厚 Rx/Ry', self.angle_selectors, ANGLE_ROLES, True),
+        ):
             page = QWidget()
             recipe_form = QFormLayout(page)
             recipe_tabs.addTab(page, title)
@@ -169,56 +238,147 @@ class VigAutomationDialog(QDialog):
                         combo.addItem(entry['name'], str(entry['path']))
                 combo.setMinimumContentsLength(16)
                 combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                self._restore_recipe_selection(combo, role, is_angle)
+                combo.currentIndexChanged.connect(
+                    lambda _idx, r=role, c=combo, a=is_angle: self._persist_recipe_selection(r, c, a)
+                )
                 selectors[role] = combo
                 browse_recipe = QPushButton('打开 Recipe…')
                 browse_recipe.clicked.connect(
-                    lambda checked=False, selector=combo, angle=is_angle: self.open_recipe_file(selector, angle))
+                    lambda checked=False, selector=combo, angle=is_angle: self.open_recipe_file(selector, angle)
+                )
                 self.recipe_browse_buttons.append(browse_recipe)
                 recipe_row = QHBoxLayout()
                 recipe_row.addWidget(combo, 1)
                 recipe_row.addWidget(browse_recipe)
                 recipe_form.addRow(LABELS[role], recipe_row)
+
+        # --- VIG electrode & tolerance settings (co-located inside dialog, persisted) ---
+        default_mid, default_low, default_tol = self._default_vig_values()
+        vig_row = QHBoxLayout()
+        self.vig_mid_um = QDoubleSpinBox()
+        self.vig_mid_um.setDecimals(3)
+        self.vig_mid_um.setRange(0.0, 100000.0)
+        self.vig_mid_um.setSuffix(' µm')
+        self.vig_mid_um.setValue(self.settings.value('vig_auto/vig_mid_um', default_mid, type=float))
+        self.vig_low_um = QDoubleSpinBox()
+        self.vig_low_um.setDecimals(3)
+        self.vig_low_um.setRange(0.0, 100000.0)
+        self.vig_low_um.setSuffix(' µm')
+        self.vig_low_um.setValue(self.settings.value('vig_auto/vig_low_um', default_low, type=float))
+        self.vig_tol_mm = QDoubleSpinBox()
+        self.vig_tol_mm.setDecimals(4)
+        self.vig_tol_mm.setRange(0.0001, 100.0)
+        self.vig_tol_mm.setSingleStep(0.005)
+        self.vig_tol_mm.setSuffix(' mm')
+        self.vig_tol_mm.setValue(self.settings.value('vig_auto/vig_tol_mm', default_tol, type=float))
+        vig_row.addWidget(QLabel('mid'))
+        vig_row.addWidget(self.vig_mid_um)
+        vig_row.addWidget(QLabel('low'))
+        vig_row.addWidget(self.vig_low_um)
+        vig_row.addWidget(QLabel('XY 容差'))
+        vig_row.addWidget(self.vig_tol_mm)
+        settings_form.addRow('VIG 固定厚度与容差', vig_row)
+
+        # --- Direct-mode import settings (explicit & persisted, no silent single-layer leakage) ---
+        direct_row = QHBoxLayout()
+        self.direct_x_unit = QComboBox()
+        self.direct_y_unit = QComboBox()
+        self.direct_z_unit = QComboBox()
+        for combo, axis in ((self.direct_x_unit, 'x'), (self.direct_y_unit, 'y'), (self.direct_z_unit, 'z')):
+            for unit in ('mm', 'µm', 'nm'):
+                combo.addItem(unit, unit)
+            saved_unit = str(self.settings.value(f'vig_auto/direct_{axis}_unit', 'mm') or 'mm')
+            idx = combo.findData(saved_unit)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        self.direct_delimiter = QComboBox()
+        for label, val in (('自动', ''), ('逗号 (,)', ','), ('制表符', '\t'), ('空格', ' ')):
+            self.direct_delimiter.addItem(label, val)
+        saved_delim = str(self.settings.value('vig_auto/direct_delimiter', '') or '')
+        didx = self.direct_delimiter.findData(saved_delim)
+        if didx >= 0:
+            self.direct_delimiter.setCurrentIndex(didx)
+        self.direct_encoding = QComboBox()
+        for label, val in (('自动', ''), ('UTF-8', 'utf-8'), ('UTF-8-SIG', 'utf-8-sig'), ('GBK', 'gbk')):
+            self.direct_encoding.addItem(label, val)
+        saved_enc = str(self.settings.value('vig_auto/direct_encoding', '') or '')
+        eidx = self.direct_encoding.findData(saved_enc)
+        if eidx >= 0:
+            self.direct_encoding.setCurrentIndex(eidx)
+        direct_row.addWidget(QLabel('X'))
+        direct_row.addWidget(self.direct_x_unit)
+        direct_row.addWidget(QLabel('Y'))
+        direct_row.addWidget(self.direct_y_unit)
+        direct_row.addWidget(QLabel('Z'))
+        direct_row.addWidget(self.direct_z_unit)
+        direct_row.addWidget(QLabel('分隔符'))
+        direct_row.addWidget(self.direct_delimiter)
+        direct_row.addWidget(QLabel('编码'))
+        direct_row.addWidget(self.direct_encoding)
+        settings_form.addRow('直接模式导入设置', direct_row)
+
         self.zero_xy = QCheckBox('各层有效扫描点集 XY 中心归零')
         self.zero_xy.setChecked(self.settings.value('vig_auto/zero_xy', False, type=bool))
         self.zero_xy.setToolTip('列映射后按完整有效扫描点集的 XY 包围盒中心归零，再应用 Recipe ROI、删点和滤波。')
         settings_form.addRow(self.zero_xy)
+
         self.gap_tolerance = QDoubleSpinBox()
         self.gap_tolerance.setDecimals(3)
-        self.gap_tolerance.setRange(.001, 10000)
-        self.gap_tolerance.setSingleStep(.1)
+        self.gap_tolerance.setRange(0.001, 10000)
+        self.gap_tolerance.setSingleStep(0.1)
         self.gap_tolerance.setSuffix(' µm')
-        self.gap_tolerance.setValue(self.settings.value(
-            'vig_auto/gap_tolerance_um', DEFAULT_GAP_TOLERANCE_UM, type=float))
+        self.gap_tolerance.setValue(
+            self.settings.value('vig_auto/gap_tolerance_um', DEFAULT_GAP_TOLERANCE_UM, type=float)
+        )
         settings_form.addRow('膜厚 XY 匹配容差（直接相减）', self.gap_tolerance)
+
+        self.candidate_policy = QComboBox()
+        self.candidate_policy.addItem('人工确认（默认）', 'ask')
+        self.candidate_policy.addItem('自动选最新修改时间', 'latest')
+        self.candidate_policy.addItem('优先匹配含「复测」（否则最新）', 'retest')
+        saved_policy = str(self.settings.value('vig_auto/candidate_policy', 'ask') or 'ask')
+        pidx = self.candidate_policy.findData(saved_policy)
+        if pidx >= 0:
+            self.candidate_policy.setCurrentIndex(pidx)
+        settings_form.addRow('多候选文件策略', self.candidate_policy)
+
+        self.watch_mode = QCheckBox('持续监控模式（每 2 秒自动轮询新文件；默认关闭即单次集中算）')
+        self.watch_mode.setChecked(self.settings.value('vig_auto/watch_mode', False, type=bool))
+        settings_form.addRow('运行模式', self.watch_mode)
+
         self.rules = QPushButton('配置关键词…')
         self.rules.clicked.connect(self.edit_keywords)
-        self.start = QPushButton('执行数据扫描')
-        self.start.clicked.connect(self.toggle)
-        settings_form.addRow('文件角色识别',self.rules)
-        self.splitter=QSplitter(Qt.Orientation.Horizontal)
+        settings_form.addRow('文件角色识别', self.rules)
+
+        # --- Run Page (File Matching + Stage Progress) ---
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
-        run_layout.addWidget(self.splitter,1)
-        files=QWidget()
+        run_layout.addWidget(self.splitter, 1)
+
+        files = QWidget()
         files.setMinimumWidth(350)
-        files_layout=QVBoxLayout(files)
-        files_layout.setContentsMargins(0,0,8,0)
+        files_layout = QVBoxLayout(files)
+        files_layout.setContentsMargins(0, 0, 8, 0)
         files_layout.addWidget(QLabel('文件匹配 · 束区内 / 束区外'))
         self.splitter.addWidget(files)
-        stages=QWidget()
+
+        stages = QWidget()
         stages.setMinimumWidth(220)
-        stages_layout=QVBoxLayout(stages)
-        stages_layout.setContentsMargins(8,0,0,0)
+        stages_layout = QVBoxLayout(stages)
+        stages_layout.setContentsMargins(8, 0, 0, 0)
         stages_layout.addWidget(QLabel('阶段进度'))
         self.splitter.addWidget(stages)
-        self.splitter.setStretchFactor(0,3)
-        self.splitter.setStretchFactor(1,2)
-        self.splitter.setSizes([660,360])
-        self.table = QTableWidget(len(KEYWORDS),3)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 2)
+        self.splitter.setSizes([660, 360])
+
+        self.table = QTableWidget(len(KEYWORDS), 3)
         self.table.setAccessibleName('VIG文件匹配列表')
-        self.table.setHorizontalHeaderLabels(['文件角色','匹配文件','状态'])
-        self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setHorizontalHeaderLabels(['文件角色', '匹配文件', '状态'])
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setMinimumHeight(230)
         self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
@@ -228,40 +388,152 @@ class VigAutomationDialog(QDialog):
         self.table.verticalHeader().setDefaultSectionSize(29)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
-        for i,k in enumerate(KEYWORDS):
-            self.table.setItem(i,0,QTableWidgetItem(LABELS[k]))
-            self.table.setItem(i,1,QTableWidgetItem('尚未扫描'))
-            self.table.setItem(i,2,QTableWidgetItem('等待扫描'))
-        files_layout.addWidget(self.table,1)
+        for i, k in enumerate(KEYWORDS):
+            self.table.setItem(i, 0, QTableWidgetItem(LABELS[k]))
+            self.table.setItem(i, 1, QTableWidgetItem('尚未扫描'))
+            self.table.setItem(i, 2, QTableWidgetItem('等待扫描'))
+        files_layout.addWidget(self.table, 1)
+
         self.vig_label = QLabel()
         self.vig_label.setWordWrap(True)
-        self.vig_label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        self.vig_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.vig_label.setMaximumHeight(72)
         stages_layout.addWidget(self.vig_label)
-        self.progress = StatusText('开始扫描后，显示各阶段的缺失文件、计算状态和结果。\n\n同一区域所需文件齐全即可先计算，不必等待全部文件。')
+
+        self.progress = StatusText(
+            '点击「开始计算」后，将自动扫描并集中算完当前物料所有已到齐的可算阶段。\n\n'
+            '如需持续监听新文件，可在「扫描设置」中勾选持续监控模式。'
+        )
         self.progress.setAccessibleName('VIG阶段进度')
-        stages_layout.addWidget(self.progress,1)
-        self.notice = StatusText('扫描本物料目录及各级子目录，自动跳过「分析结果」。')
+        stages_layout.addWidget(self.progress, 1)
+
+        self.notice = StatusText('扫描所选物料目录及各级子目录，自动跳过「分析结果」。')
         self.notice.setAccessibleName('VIG扫描状态')
         self.notice.setFixedHeight(54)
         self.notice.setFrameShape(QFrame.Shape.NoFrame)
         layout.addWidget(self.notice)
+
         actions = QHBoxLayout()
         self.view = QPushButton('查看两层膜厚')
         self.view.clicked.connect(self.view_gap)
         self.view.setEnabled(False)
+        self.open_workspace = QPushButton('打开完整工作组')
+        self.open_workspace.clicked.connect(self.open_full_workspace)
+        self.open_workspace.setEnabled(False)
         self.open_output = QPushButton('打开结果目录')
-        self.open_output.clicked.connect(lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(group_path(self.folder).parent))))
+        self.open_output.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(group_path(self.folder).parent)))
+        )
         self.open_output.setEnabled(False)
-        actions.addWidget(self.view)
-        actions.addWidget(self.open_output)
-        actions.addStretch()
+        self.retry_failed = QPushButton('重试失败阶段')
+        self.retry_failed.clicked.connect(self.retry_failed_stages)
+        self.retry_failed.setEnabled(False)
+        self.start = QPushButton('开始计算')
         self.start.setObjectName('accentBtn')
+        self.start.clicked.connect(self.toggle)
+
+        actions.addWidget(self.view)
+        actions.addWidget(self.open_workspace)
+        actions.addWidget(self.open_output)
+        actions.addWidget(self.retry_failed)
+        actions.addStretch()
         actions.addWidget(self.start)
         layout.addLayout(actions)
 
+        if self._missing_recipes:
+            missing_names = '、'.join(LABELS[r] for r in self._missing_recipes)
+            self.notice.setText(
+                f'注意：已保存的 Recipe 路径失效（{missing_names}），请在「扫描设置」中重新选择或手动切回直接模式。'
+            )
+
+    def _recipe_setting_key(self, role, is_angle):
+        return f'vig_auto/{"angle_recipe" if is_angle else "recipe"}_{role}'
+
+    def _restore_recipe_selection(self, combo, role, is_angle):
+        saved = str(self.settings.value(self._recipe_setting_key(role, is_angle), '') or '').strip()
+        if not saved:
+            return
+        idx = combo.findData(saved)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+            return
+        path = Path(saved)
+        if path.is_file():
+            try:
+                recipe = read_recipe(str(path))
+                (validate_single_snapshot if is_angle else thickness_recipe)(recipe)
+                combo.addItem(recipe['name'], str(path))
+                combo.setCurrentIndex(combo.count() - 1)
+                return
+            except (OSError, ValueError):
+                pass
+        # Never silently fall back to direct mode when a previously saved Recipe path is missing/invalid.
+        self._missing_recipes[role] = saved
+        combo.addItem(f'⚠ 失效 Recipe：{path.name}', saved)
+        combo.setCurrentIndex(combo.count() - 1)
+
+    def _persist_recipe_selection(self, role, combo, is_angle):
+        value = combo.currentData() or ''
+        self.settings.setValue(self._recipe_setting_key(role, is_angle), str(value))
+        if not value or (Path(str(value)).is_file() and role in self._missing_recipes):
+            self._missing_recipes.pop(role, None)
+
+    def _default_vig_values(self):
+        try:
+            module = self.owner._vig_composite_module()
+            return (
+                float(module.thickness_spins['mid'].value()),
+                float(module.thickness_spins['low'].value()),
+                float(module.tolerance_spin.value()),
+            )
+        except Exception:
+            return 150.0, 150.0, 0.01
+
+    def _build_direct_reader(self):
+        units = {
+            'x_unit': str(self.direct_x_unit.currentData() or 'mm'),
+            'y_unit': str(self.direct_y_unit.currentData() or 'mm'),
+            'z_unit': str(self.direct_z_unit.currentData() or 'mm'),
+        }
+        input_cfg = {}
+        delim = str(self.direct_delimiter.currentData() or '')
+        enc = str(self.direct_encoding.currentData() or '')
+        if delim:
+            input_cfg['delimiter'] = delim
+        if enc:
+            input_cfg['encoding'] = enc
+        return {
+            'input': input_cfg,
+            'units': units,
+            'large_file': {'auto_sample': False, 'mode': 'full'},
+        }
+
+    def _settings_controls(self):
+        return (
+            self.browse,
+            self.pick_recent_btn,
+            self.rules,
+            self.gap_tolerance,
+            self.zero_xy,
+            self.watch_mode,
+            self.candidate_policy,
+            self.vig_mid_um,
+            self.vig_low_um,
+            self.vig_tol_mm,
+            self.direct_x_unit,
+            self.direct_y_unit,
+            self.direct_z_unit,
+            self.direct_delimiter,
+            self.direct_encoding,
+            *self.recipes.values(),
+            *self.angle_selectors.values(),
+            *self.recipe_browse_buttons,
+        )
+
     def open_recipe_file(self, selector, angle=False):
-        path, _ = QFileDialog.getOpenFileName(self, '打开单层 Recipe' if angle else '打开膜厚组合 Recipe', '', 'Recipe (*.json)')
+        path, _ = QFileDialog.getOpenFileName(
+            self, '打开单层 Recipe' if angle else '打开膜厚组合 Recipe', '', 'Recipe (*.json)'
+        )
         if not path:
             return
         try:
@@ -277,150 +549,283 @@ class VigAutomationDialog(QDialog):
         selector.setCurrentIndex(index)
 
     def pick_root(self):
-        value = QFileDialog.getExistingDirectory(self,'选择监控目录',self.root.text())
+        value = QFileDialog.getExistingDirectory(self, '选择监控目录', self.root.text())
         if value:
             self.root.setText(value)
+
+    def pick_recent_materials(self):
+        root = self.root.text().strip()
+        if not root or not Path(root).is_dir():
+            QMessageBox.information(self, '选择最近物料', '请先选择有效的监控目录。')
+            return
+        recent = recent_material_dirs(root, limit=15)
+        if not recent:
+            QMessageBox.information(self, '选择最近物料', '监控目录下暂未发现物料子目录。')
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle('选择最近在制物料（仅列最近修改的 15 个目录）')
+        dlg.resize(420, 380)
+        vbox = QVBoxLayout(dlg)
+        vbox.addWidget(QLabel('勾选本次需要集中计算的物料目录（不会扫描未勾选的历史目录）：'))
+        lst = QListWidget()
+        existing = set(parse_material_codes(self.code.text()))
+        for name, mtime in recent:
+            ts = datetime.fromtimestamp(mtime).strftime('%Y-%m-%d %H:%M')
+            item = QListWidgetItem(f'{name}   （更新于 {ts}）')
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if name in existing else Qt.CheckState.Unchecked)
+            lst.addItem(item)
+        vbox.addWidget(lst, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        vbox.addWidget(buttons)
+        if dlg.exec():
+            chosen = [
+                lst.item(i).data(Qt.ItemDataRole.UserRole)
+                for i in range(lst.count())
+                if lst.item(i).checkState() == Qt.CheckState.Checked
+            ]
+            if chosen:
+                self.code.setText(', '.join(chosen))
 
     def edit_keywords(self):
         dlg = QDialog(self)
         dlg.setWindowTitle('文件名关键词')
         form = QFormLayout(dlg)
-        note = QLabel('多个关键词用空格分隔，文件名须同时包含，顺序不限。\n'
-                      '例如：mid 束区，可匹配“束区_0050_mid测试.csv”。\n'
-                      '不区分英文大小写；* 等符号按普通字符匹配。原有束区／非束区排除规则保留。')
+        note = QLabel(
+            '多个关键词用空格分隔，文件名须同时包含，顺序不限。\n'
+            '例如：mid 束区，可匹配“束区_0050_mid测试.csv”。\n'
+            '不区分英文大小写；束区外角色自动同时兼容“非束区”和“束区外”。'
+        )
         note.setWordWrap(True)
         form.addRow(note)
-        fields = {k:QLineEdit(v) for k,v in self.keywords.items()}
+        fields = {k: QLineEdit(v) for k, v in self.keywords.items()}
         for role, field in fields.items():
-            form.addRow(LABELS[role],field)
+            form.addRow(LABELS[role], field)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         form.addRow(buttons)
         if dlg.exec():
-            values = {k:v.text().strip() for k,v in fields.items()}
-            if not all(keyword_terms(v) for v in values.values()) or len({keyword_terms(v) for v in values.values()}) != len(values):
-                QMessageBox.warning(self,'关键词','请为各角色填写非空且不同的关键词组合；仅调整词序、空格或大小写不算不同。')
+            values = {k: v.text().strip() for k, v in fields.items()}
+            if (
+                not all(keyword_terms(v) for v in values.values())
+                or len({keyword_terms(v) for v in values.values()}) != len(values)
+            ):
+                QMessageBox.warning(
+                    self, '关键词', '请为各角色填写非空且不同的关键词组合；仅调整词序、空格或大小写不算不同。'
+                )
                 return
             self.keywords = values
-            for k,v in values.items():
-                self.settings.setValue('vig_auto/keyword_'+k,v)
+            for k, v in values.items():
+                self.settings.setValue('vig_auto/keyword_' + k, v)
+
+    def _validate_and_load_settings(self):
+        root = self.root.text().strip()
+        if not root or not Path(root).is_dir():
+            raise ValueError('请选择已有监控目录。')
+        codes = parse_material_codes(self.code.text())
+        if not codes:
+            raise ValueError('请输入至少一个物料编码，或点击「选择最近物料…」。')
+        folders = [material_folder(Path(root).resolve(), code) for code in codes]
+
+        self.gap_tolerance_mm = self.gap_tolerance.value() / 1000.0
+        self.settings.setValue('vig_auto/gap_tolerance_um', self.gap_tolerance.value())
+
+        self.plans = {}
+        for stage, box in self.recipes.items():
+            value = box.currentData()
+            self.settings.setValue(self._recipe_setting_key(stage, False), str(value or ''))
+            if value:
+                if not Path(str(value)).is_file():
+                    raise ValueError(
+                        f'{LABELS[stage]} 所选 Recipe 文件已失效：{value}\n'
+                        '请重新选择有效 Recipe，或显式切换为「直接相减」后再运行。'
+                    )
+                self.plans[stage] = thickness_recipe(read_recipe(str(value)))
+            else:
+                self.plans[stage] = None
+
+        self.angle_recipes = {}
+        for role, box in self.angle_selectors.items():
+            value = box.currentData()
+            self.settings.setValue(self._recipe_setting_key(role, True), str(value or ''))
+            if value:
+                if not Path(str(value)).is_file():
+                    raise ValueError(
+                        f'{LABELS[role]} 所选单层 Recipe 文件已失效：{value}\n'
+                        '请重新选择有效 Recipe，或显式切换为「直接拟合」后再运行。'
+                    )
+                recipe = read_recipe(str(value))
+                validate_single_snapshot(recipe)
+                self.angle_recipes[role] = recipe
+
+        self.normalize_xy = self.zero_xy.isChecked()
+        self.settings.setValue('vig_auto/zero_xy', self.normalize_xy)
+
+        for axis, combo in (('x', self.direct_x_unit), ('y', self.direct_y_unit), ('z', self.direct_z_unit)):
+            self.settings.setValue(f'vig_auto/direct_{axis}_unit', str(combo.currentData() or 'mm'))
+        self.settings.setValue('vig_auto/direct_delimiter', str(self.direct_delimiter.currentData() or ''))
+        self.settings.setValue('vig_auto/direct_encoding', str(self.direct_encoding.currentData() or ''))
+        self.reader = self._build_direct_reader()
+
+        self.settings.setValue('vig_auto/vig_mid_um', self.vig_mid_um.value())
+        self.settings.setValue('vig_auto/vig_low_um', self.vig_low_um.value())
+        self.settings.setValue('vig_auto/vig_tol_mm', self.vig_tol_mm.value())
+        self.settings.setValue('vig_auto/candidate_policy', str(self.candidate_policy.currentData() or 'ask'))
+        self.settings.setValue('vig_auto/watch_mode', self.watch_mode.isChecked())
+
+        self.vig_config = None
+        try:
+            self.owner._vig_composite_module()
+            self.vig_config = {
+                'electrodes': {
+                    'up': {'mode': 'file'},
+                    'mid': {'mode': 'fixed', 'value_um': float(self.vig_mid_um.value())},
+                    'low': {'mode': 'fixed', 'value_um': float(self.vig_low_um.value())},
+                },
+                'calculation': {'tolerance_mm': float(self.vig_tol_mm.value())},
+            }
+        except ValueError as exc:
+            self.vig_label.setText(f'VIG 不可用：{exc}（膜厚阶段可先计算）')
+
+        if self.vig_config:
+            values = self.vig_config['electrodes']
+            self.vig_label.setText(
+                f"VIG 复用三层配准 · up 逐点 · mid {values['mid']['value_um']:g} µm"
+                f" · low {values['low']['value_um']:g} µm"
+                f" · XY 容差 {self.vig_config['calculation']['tolerance_mm']:g} mm"
+            )
+
+        self.settings.setValue('vig_auto/root', root)
+        self.settings.setValue('vig_auto/code', ', '.join(codes))
+        return folders
 
     def toggle(self):
-        if self.timer.isActive():
+        if self.running or self.timer.isActive():
             self.stop()
             return
         try:
-            root = self.root.text().strip()
-            if not root or not Path(root).is_dir():
-                raise ValueError('请选择已有监控目录。')
-            self.folder = material_folder(Path(root).resolve(),self.code.text().strip())
-            self.gap_tolerance_mm = self.gap_tolerance.value() / 1000
-            self.settings.setValue('vig_auto/gap_tolerance_um', self.gap_tolerance.value())
-            self.plans = {}
-            for stage,box in self.recipes.items():
-                value = box.currentData()
-                self.plans[stage] = thickness_recipe(read_recipe(value)) if value else None
-            self.angle_recipes = {}
-            for role, box in self.angle_selectors.items():
-                if path := box.currentData():
-                    recipe = read_recipe(path)
-                    validate_single_snapshot(recipe)
-                    self.angle_recipes[role] = recipe
-            self.normalize_xy = self.zero_xy.isChecked()
-            self.settings.setValue('vig_auto/zero_xy', self.normalize_xy)
-            current = self.owner._current_recipe_dict()
-            self.reader = {k:deepcopy(current[k]) for k in ('units','input','large_file')}
-            self.reader['large_file'].update(auto_sample=False,mode='full')
-            self.vig_config = None
-            try:
-                module = self.owner._vig_composite_module()
-                self.vig_config = {'electrodes':{'up':{'mode':'file'}, **{k:{'mode':'fixed',
-                    'value_um':module.thickness_spins[k].value()} for k in ('mid','low')}},
-                    'calculation':{'tolerance_mm':module.tolerance_spin.value()}}
-                if any(module.slots.get(k) is not None for k in ('mid','low')):
-                    self.vig_config = None
-            except ValueError:
-                pass
-            if self.vig_config:
-                values = self.vig_config['electrodes']
-                self.vig_label.setText(f"VIG 复用三层配准 · up 逐点 · mid {values['mid']['value_um']:g} µm"
-                                       f" · low {values['low']['value_um']:g} µm"
-                                       f" · XY 容差 {self.vig_config['calculation']['tolerance_mm']:g} mm")
-            else:
-                self.vig_label.setText('VIG 待配置：需要 VIG 扩展及 mid、low 固定厚度。膜厚可先计算。')
-            self.settings.setValue('vig_auto/root',root)
-            self.settings.setValue('vig_auto/code',self.folder.name)
+            folders = self._validate_and_load_settings()
+            self.material_queue = folders
+            self.material_index = 0
+            self.material_summaries = []
+            self.folder = self.material_queue[0]
+            self.failed_stages.clear()
             self.stamps.clear()
             self.choices.clear()
+            self.running = True
             self.view.setEnabled(False)
+            self.open_workspace.setEnabled(False)
             self.open_output.setEnabled(False)
+            self.retry_failed.setEnabled(False)
             self.progress.clear()
-            self.root.setToolTip(root)
+            self.root.setToolTip(self.root.text().strip())
             self.root.setReadOnly(True)
             self.code.setReadOnly(True)
-            for control in (self.browse,self.rules,self.gap_tolerance,self.zero_xy,*self.recipes.values(),*self.angle_selectors.values(),*self.recipe_browse_buttons):
+            for control in self._settings_controls():
                 control.setEnabled(False)
-            self.start.setText('结束本次扫描')
+            self.start.setText('结束本次扫描' if self.watch_mode.isChecked() else '停止计算')
             self.sections.setCurrentIndex(0)
-            self.timer.start()
+            if self.watch_mode.isChecked():
+                self.timer.start()
             self.scan()
-        except (ValueError,OSError) as exc:
+        except (ValueError, OSError) as exc:
             self.notice.setText(str(exc))
+
+    def retry_failed_stages(self):
+        if not self.failed_stages or self.busy:
+            return
+        self.failed_stages.clear()
+        self.retry_failed.setEnabled(False)
+        if not self.running:
+            self.toggle()
+        else:
+            self.scan()
+
+    def _release_lock(self):
+        if self.lock is not None:
+            self.lock.unlock()
+            self.lock = None
 
     def stop(self):
         self.timer.stop()
+        self.running = False
         if self.busy:
             self.start.setEnabled(False)
             self.owner._cancel_background_task()
             return
-        if self.lock:
-            self.lock.unlock()
-            self.lock = None
-        for control in (self.root,self.code,self.browse,self.rules,self.gap_tolerance,self.zero_xy,*self.recipes.values(),*self.angle_selectors.values(),*self.recipe_browse_buttons):
+        self._release_lock()
+        for control in (self.root, self.code, *self._settings_controls()):
             control.setEnabled(True)
         self.root.setReadOnly(False)
         self.code.setReadOnly(False)
         self.start.setEnabled(True)
-        self.start.setText('执行数据扫描')
+        self.start.setText('开始计算')
+        self.retry_failed.setEnabled(bool(self.failed_stages))
 
     def reject(self):
         self.stop()
         if not self.busy:
             super().reject()
 
+    def _advance_material_or_finish(self, current_summary):
+        self.material_summaries.append(current_summary)
+        self._release_lock()
+        self.stamps.clear()
+        self.choices.clear()
+        if self.material_index + 1 < len(self.material_queue):
+            self.material_index += 1
+            self.folder = self.material_queue[self.material_index]
+            QTimer.singleShot(0, self.scan)
+            return
+        summary_text = ' | '.join(self.material_summaries)
+        self.notice.setText(f'本轮集中计算结束：{summary_text}')
+        self.stop()
+
     def scan(self):
-        if self.busy or self.owner._workspace_busy():
+        if self.busy or self.owner._workspace_busy() or (not self.running and not self.timer.isActive()):
             return
         try:
             if not self.folder.is_dir():
-                self.notice.setText('等待物料目录 '+str(self.folder))
+                if not self.watch_mode.isChecked():
+                    self._advance_material_or_finish(f'{self.folder.name}：目录不存在')
+                    return
+                self.notice.setText('等待物料目录 ' + str(self.folder))
                 return
             if self.lock is None:
-                lock = QLockFile(str(self.folder/'.vig-automation.lock'))
+                lock = QLockFile(str(self.folder / '.vig-automation.lock'))
                 lock.setStaleLockTime(0)
                 if not lock.tryLock(0):
-                    raise ValueError('该物料正在另一窗口或进程中处理。')
+                    raise ValueError(f'{self.folder.name}：该物料正在另一窗口或进程中处理。')
                 self.lock = lock
             self.scan_locked()
-        except (ValueError,OSError,KeyError) as exc:
+        except (ValueError, OSError, KeyError) as exc:
+            if not self.watch_mode.isChecked() and len(self.material_queue) > 1:
+                self._advance_material_or_finish(f'{self.folder.name} 失败：{exc}')
+                return
             self.stop()
             self.notice.setText(str(exc))
 
     def scan_locked(self):
         target = group_path(self.folder)
         state = read_state(target)
-        found = candidates(self.folder,self.keywords)
+        found = candidates(self.folder, self.keywords)
         plans = self.plans
+        policy = str(self.candidate_policy.currentData() or 'ask')
+        watch = self.watch_mode.isChecked()
         selected = {}
         changed = set()
         used = {}
         new_stamps = {}
         waiting = {}
         available = {role for role, paths in found.items() if paths}
-        for row,role in enumerate(KEYWORDS):
+
+        for row, role in enumerate(KEYWORDS):
             old = state['sources'].get(role)
-            archived = old.get('relative',old['name']) if old else None
+            archived = old.get('relative', old['name']) if old else None
             if archived and not matches_role(Path(archived).stem, role, self.keywords[role]):
                 old = archived = None
             if old:
@@ -430,167 +835,272 @@ class VigAutomationDialog(QDialog):
             for path in found[role]:
                 stamp = fingerprint(path)
                 new_stamps[path] = stamp
-                stable &= self.stamps.get(path)==stamp and stamp[0]>0
+                if watch:
+                    stable &= self.stamps.get(path) == stamp and stamp[0] > 0
+                else:
+                    stable &= stamp[0] > 0
                 relative = path.relative_to(self.folder).as_posix()
-                if old and relative==archived and list(stamp)==old['stamp']:
+                if old and relative == archived and list(stamp) == old['stamp']:
                     continue
-                options[relative] = (path,stamp)
+                options[relative] = (path, stamp)
             if old:
-                options['已归档 · '+archived] = None
-            key = (role,tuple((name,str(value)) for name,value in options.items()))
-            # Remember the operator's choice for exactly this set of file revisions.
-            # Any new or modified candidate requires another explicit choice.
-            signature = [(p.relative_to(self.folder).as_posix(),new_stamps[p]) for p in found[role]]
-            choice_id = sha256(json.dumps([str(self.folder),role,signature]).encode()).hexdigest()
-            chosen = next(iter(options),None)
-            if len(options)>1:
-                confirmed = self.settings.value('vig_auto/choices/'+choice_id,'')
+                options['已归档 · ' + archived] = None
+            key = (role, tuple((name, str(value)) for name, value in options.items()))
+            signature = [(p.relative_to(self.folder).as_posix(), new_stamps[p]) for p in found[role]]
+            choice_id = sha256(json.dumps([str(self.folder), role, signature]).encode()).hexdigest()
+            chosen = next(iter(options), None)
+            if len(options) > 1:
+                confirmed = self.settings.value('vig_auto/choices/' + choice_id, '')
                 chosen = self.choices.get(key)
                 if chosen is None and confirmed:
                     info = json.loads(confirmed)
-                    if old and (archived,old['stamp'])==(info['name'],info['stamp']):
-                        chosen = '已归档 · '+archived
+                    if old and (archived, old['stamp']) == (info['name'], info['stamp']):
+                        chosen = '已归档 · ' + archived
                     elif info['name'] in options and options[info['name']] is not None:
                         chosen = info['name']
-            self.table.removeCellWidget(row,1)
+                if chosen is None and policy != 'ask':
+                    chosen = resolve_candidate(options, policy, old=old)
+            self.table.removeCellWidget(row, 1)
             if not stable:
-                text,status = '、'.join(options),'等文件写入稳定'
+                text, status = '、'.join(options), '等文件写入稳定'
             elif chosen is None and options:
                 button = QPushButton(f'{len(options)} 个候选 · 选择…')
                 button.setToolTip('\n'.join(options))
-                button.clicked.connect(lambda _,k=key,o=options,c=choice_id,a=old:self.choose(k,o,c,a))
-                self.table.setCellWidget(row,1,button)
-                text,status = '', '待确认'
+                button.clicked.connect(lambda _, k=key, o=options, c=choice_id, a=old: self.choose(k, o, c, a))
+                self.table.setCellWidget(row, 1, button)
+                text, status = '', '待确认'
             elif chosen is None:
-                text,status = '—','等待文件'
+                text, status = '—', '等待文件'
             else:
-                text,status = chosen,'已就绪'
+                text, status = chosen, '已就绪'
                 selected[role] = options[chosen]
                 if options[chosen]:
                     path = options[chosen][0]
                     changed.add(role)
                 else:
-                    path = self.folder/archived
+                    path = self.folder / archived
                 if path in used:
                     raise ValueError(f'{path.name} 同时匹配 {LABELS[used[path]]} 和 {LABELS[role]}，请修改关键词。')
                 used[path] = role
-            item=QTableWidgetItem(text)
+            item = QTableWidgetItem(text)
             item.setToolTip(text)
-            self.table.setItem(row,1,item)
-            item=QTableWidgetItem(status)
+            self.table.setItem(row, 1, item)
+            item = QTableWidgetItem(status)
             item.setToolTip(status)
-            self.table.setItem(row,2,item)
+            self.table.setItem(row, 2, item)
             if role not in selected:
-                waiting[role] = LABELS[role]+'（'+status+'）'
+                waiting[role] = LABELS[role] + '（' + status + '）'
         self.stamps = new_stamps
-        dirty = changed_stages(state, changed, plans, self.gap_tolerance_mm, self.vig_config,
-                               self.normalize_xy, self.angle_recipes)
-        done = {stage for stage in (*STAGES, *VIG_STAGES, *ANGLE_STAGES)
-                if stage in state['done'] and stage not in dirty
-                and set(stage_dependencies(stage)) <= available}
-        angles_expected = {stage for stage, roles in ANGLE_STAGES.items()
-                           if {roles[0], roles[2]} & available}
+
+        dirty = changed_stages(
+            state, changed, plans, self.gap_tolerance_mm, self.vig_config,
+            self.normalize_xy, self.angle_recipes, reader=self.reader,
+        )
+        done = {
+            stage
+            for stage in (*STAGES, *VIG_STAGES, *ANGLE_STAGES)
+            if stage in state['done'] and stage not in dirty and set(stage_dependencies(stage)) <= available
+        }
+        cur_failed = {s: msg for (f, s), msg in self.failed_stages.items() if f == self.folder}
+        angles_expected = {stage for stage, roles in ANGLE_STAGES.items() if {roles[0], roles[2]} & available}
         required = {stage for stage, deps in STAGES.items() if deps[0] in available}
         if self.vig_config:
             required.update(stage for stage, gap in VIG_STAGES.items() if gap in required)
         required.update(angles_expected)
+
         lines = []
+        if len(self.material_queue) > 1:
+            lines.append(f'当前物料：{self.folder.name}（{self.material_index + 1}/{len(self.material_queue)}）')
         for k in (*STAGES, *VIG_STAGES, *ANGLE_STAGES):
             deps = stage_dependencies(k)
             needs = [waiting[r] for r in deps if r in waiting]
             if deps[0].endswith('_pre') and deps[0] not in available:
                 lines.append(f'{LABELS[k]}：未提供（可选）')
                 continue
-            status = '已保存' if k in done else '待计算'
             if k in ANGLE_STAGES and k not in angles_expected:
                 lines.append(f'{LABELS[k]}：可选，等待四层或MSD')
                 continue
+            if k in cur_failed:
+                lines.append(f'{LABELS[k]}：失败 · {cur_failed[k]}')
+                continue
+            status = '已保存' if k in done else '待计算'
             if k in done:
                 info = state['done'][k]
                 if k in ANGLE_STAGES:
                     angles = info['angles']
                     status += f" · Rx {angles['rx_urad']:.3f} µrad，Ry {angles['ry_urad']:.3f} µrad"
+                if k in VIG_STAGES and 'vig_summary' in info:
+                    vs = info['vig_summary']
+                    status += (
+                        f" · Rx {vs['rx_urad']:.3f} µrad，Ry {vs['ry_urad']:.3f} µrad"
+                        f" · RMS {vs['rms_um']:.3f} µm · 3σ {vs['std3_um']:.3f} µm"
+                        f" · P97/2 {vs['p97_half_um']:.3f} µm · {vs['n_points']:,} 点"
+                    )
+                    if vs.get('n_errors'):
+                        status += f"（异常 {vs['n_errors']}）"
                 if 'mean_mm' in info:
                     status += f" · 平均膜厚 {info['mean_mm'] * 1000:.3f} µm"
                 if 'matched_points' in info:
-                    status += (f" · 配对 {info['matched_points']:,}/{info['stack_points']:,} 点"
-                               f"（跳过 {info['stack_points'] - info['matched_points']:,} 点）")
-                if info['estimated'] or info['partial']:
-                    status += ' · '+(info['warning'] or '请核对结果质量')
+                    status += (
+                        f" · 配对 {info['matched_points']:,}/{info['stack_points']:,} 点"
+                        f"（跳过 {info['stack_points'] - info['matched_points']:,} 点）"
+                    )
+                if info.get('estimated') or info.get('partial'):
+                    status += ' · ' + (info.get('warning') or '请核对结果质量')
             if needs:
-                status += ' · '+ '、'.join(needs)
+                status += ' · ' + '、'.join(needs)
             lines.append(f'{LABELS[k]}：{status}')
         self.progress.setText('\n'.join(lines))
-        self.view.setEnabled(bool({'gap2', 'gap2_pre'} & done))
-        self.open_output.setEnabled(target.exists())
-        stage = next((k for k in STAGES if k not in done
-                      and set(stage_dependencies(k)) <= selected.keys()), None)
-        if stage is None and self.vig_config:
-            stage = next((k for k, gap in VIG_STAGES.items() if gap in done and k not in done
-                          and set(stage_dependencies(k)) <= selected.keys()), None)
-        if stage is None:
-            stage = next((k for k, roles in ANGLE_STAGES.items()
-                          if k not in done and set(roles) <= selected.keys()), None)
-        if (stage is not None or dirty
-                or (state['done'] and not reports_current(state))):
-            self.start_job(selected, plans, stage)
-        elif 'gap3' in done and not self.vig_config:
-            self.notice.setText('膜厚已保存。请安装 VIG 扩展并在 VIG 页设置 mid、low 固定厚度，再重新扫描。')
-        elif required and required <= done and {'three', 'three_pre'} & available:
-            self.notice.setText('本件已完成 · '+str(target))
-            self.stop()
-        else:
-            self.notice.setText(('两层膜厚已保存，可结束本次扫描。' if 'gap2' in done else '')+
-                                '等待其余文件或候选确认。')
 
-    def choose(self,key,options,choice_id,old):
+        self.view.setEnabled(bool({'gap2', 'gap2_pre'} & done))
+        self.open_workspace.setEnabled(target.exists())
+        self.open_output.setEnabled(target.exists())
+        self.retry_failed.setEnabled(bool(self.failed_stages))
+
+        # Schedule next runnable non-failed stage
+        stage = next(
+            (k for k in STAGES if k not in done and k not in cur_failed and set(stage_dependencies(k)) <= selected.keys()),
+            None,
+        )
+        if stage is None and self.vig_config:
+            stage = next(
+                (
+                    k
+                    for k, gap in VIG_STAGES.items()
+                    if gap in done and k not in done and k not in cur_failed and set(stage_dependencies(k)) <= selected.keys()
+                ),
+                None,
+            )
+        if stage is None:
+            stage = next(
+                (
+                    k
+                    for k, roles in ANGLE_STAGES.items()
+                    if k not in done and k not in cur_failed and set(roles) <= selected.keys()
+                ),
+                None,
+            )
+
+        if stage is not None or dirty or (state['done'] and not reports_current(state)):
+            self.start_job(selected, plans, stage)
+            return
+
+        # No more runnable stages for this material right now
+        if not watch:
+            if cur_failed:
+                summary = f"{self.folder.name}（已完成 {len(done)} 阶段，失败 {len(cur_failed)} 阶段）"
+            elif ({'gap3', 'gap3_pre'} & done) and not self.vig_config:
+                summary = f'{self.folder.name}（膜厚已保存，VIG 待配置）'
+            elif required and required <= done and 'three' in available:
+                summary = f'{self.folder.name}（全部完成）'
+            else:
+                summary = f'{self.folder.name}（已算完当前就绪 {len(done)} 阶段）'
+            self._advance_material_or_finish(summary)
+            return
+
+        # Watch mode status messages (never prematurely stop when only three_pre arrived!)
+        if ({'gap3', 'gap3_pre'} & done) and not self.vig_config:
+            self.notice.setText('膜厚已保存。请安装 VIG 扩展并在「扫描设置」中配置 VIG 参数，再重新计算。')
+        elif required and required <= done and 'three' in available and not cur_failed:
+            self.notice.setText('本件已完成 · ' + str(target))
+            self.stop()
+        elif cur_failed:
+            self.notice.setText(f'部分阶段失败（{", ".join(LABELS[k] for k in cur_failed)}），可点击「重试失败阶段」。')
+        else:
+            prefix = '两层膜厚已保存，可结束本次扫描。' if 'gap2' in done else ''
+            if 'gap3_pre' in done and 'three' not in available:
+                prefix = '束区外阶段已保存，继续等待束区内文件。'
+            self.notice.setText(prefix + '等待其余文件或候选确认。')
+
+    def choose(self, key, options, choice_id, old):
         from PyQt6.QtWidgets import QInputDialog
+
+        was_watching = self.timer.isActive()
         self.timer.stop()
-        value,ok = QInputDialog.getItem(self,'确认测量文件','本次使用的 '+LABELS[key[0]],list(options),0,False)
+        value, ok = QInputDialog.getItem(self, '确认测量文件', '本次使用的 ' + LABELS[key[0]], list(options), 0, False)
         if ok:
             self.choices[key] = value
             selection = options[value]
-            confirmed = (dict(name=value,stamp=list(selection[1])) if selection else
-                         dict(name=old.get('relative',old['name']),stamp=old['stamp']))
-            self.settings.setValue('vig_auto/choices/'+choice_id,json.dumps(confirmed))
-        self.timer.start()
-        self.scan()
+            confirmed = (
+                dict(name=value, stamp=list(selection[1]))
+                if selection
+                else dict(name=old.get('relative', old['name']), stamp=old['stamp'])
+            )
+            self.settings.setValue('vig_auto/choices/' + choice_id, json.dumps(confirmed))
+        if was_watching:
+            self.timer.start()
+        if self.running or was_watching:
+            self.scan()
 
-    def start_job(self,selected,plans,stage):
+    def start_job(self, selected, plans, stage):
         self.busy = True
         self.table.setEnabled(False)
         self.view.setEnabled(False)
-        stage_label = LABELS.get(stage,'输入变更')
-        self.notice.setText('正在处理 '+stage_label)
+        self.open_workspace.setEnabled(False)
+        stage_label = f'{self.folder.name} · {LABELS.get(stage, "更新工作组")}'
+        self.notice.setText('正在处理 ' + stage_label)
         details = StageProgress(self, stage_label, self.stop)
-        def finish(message='',failed=False):
+
+        def finish(message='', failed=False, cancelled=False):
             self.busy = False
             self.table.setEnabled(True)
-            if failed or not self.timer.isActive():
+            if failed and stage is not None:
+                self.failed_stages[(self.folder, stage)] = message or '阶段计算失败'
+                self.retry_failed.setEnabled(True)
+            if cancelled or not self.running:
                 self.stop()
             if message:
                 self.notice.setText(message)
-            details.finish(message,failed)
+            details.finish(message, failed and (self.watch_mode.isChecked() and len(self.material_queue) == 1))
+            if not cancelled and self.running:
+                # Continue scheduling remaining independent stages or next material!
+                QTimer.singleShot(0, self.scan)
+
+        stage_selected = (
+            {r: selected[r] for r in stage_dependencies(stage) if r in selected}
+            if stage is not None else selected
+        )
         started = self.owner._run_background_task(
-            'VIG自动化 · '+LABELS.get(stage,'更新输入'),
-            lambda progress,event:checkpoint(self.folder,selected,plans,self.reader,self.vig_config,
-                                              stage,progress,event,gap_tolerance_mm=self.gap_tolerance_mm,
-                                              zero_xy=self.normalize_xy,
-                                              angle_recipes=self.angle_recipes),
-            lambda _:finish('工作组已保存。'),lambda error:finish(error,True),
-            on_cancel=lambda:finish('扫描已结束，已保存的工作组可继续使用。'),
-            on_progress=details.report)
+            'VIG自动化 · ' + stage_label,
+            lambda progress, event: checkpoint(
+                self.folder,
+                stage_selected,
+                plans,
+                self.reader,
+                self.vig_config,
+                stage,
+                progress,
+                event,
+                gap_tolerance_mm=self.gap_tolerance_mm,
+                zero_xy=self.normalize_xy,
+                angle_recipes=self.angle_recipes,
+            ),
+            lambda _: finish('工作组已保存。', failed=False),
+            lambda error: finish(error, failed=True),
+            on_cancel=lambda: finish('扫描已结束，已保存的工作组可继续使用。', cancelled=True),
+            on_progress=details.report,
+        )
         details.open()
         if not started:
-            finish('请等待主控任务完成。',True)
+            finish('请等待主控任务完成。', failed=True, cancelled=True)
 
     def view_gap(self):
         try:
-            entries,_ = read_group(group_path(self.folder),supported_suffixes())
+            entries, _ = read_group(group_path(self.folder), supported_suffixes())
             result = next(e for role in ('gap2', 'gap2_pre') for e in entries if e.role == role)
             self.stop()
             self.owner.tabs.setCurrentIndex(0)
             self.owner._open_layer_workspace_group([result])
-            self.accept()
-        except (OSError,ValueError,StopIteration) as exc:
+        except (OSError, ValueError, StopIteration) as exc:
+            self.notice.setText(str(exc))
+
+    def open_full_workspace(self):
+        try:
+            entries, _ = read_group(group_path(self.folder), supported_suffixes())
+            if not entries:
+                raise ValueError('工作组中没有可打开的文件。')
+            self.stop()
+            self.owner.tabs.setCurrentIndex(0)
+            self.owner._open_layer_workspace_group(entries)
+        except (OSError, ValueError) as exc:
             self.notice.setText(str(exc))

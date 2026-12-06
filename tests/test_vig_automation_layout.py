@@ -30,6 +30,7 @@ def test_watch_layout_stays_readable_with_waiting_and_conflicting_files(tmp_path
             app.processEvents();assert d.grab().save(str(out/name))
     try:
         d.root.setText(str(folder.parent));d.code.setText('A017')
+        d.watch_mode.setChecked(True)
         d.resize(*size);d.show();app.processEvents()
         before=d.size();table_height=d.table.height()
         d.sections.setCurrentIndex(1)

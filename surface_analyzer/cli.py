@@ -57,6 +57,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-points", type=int, default=100_000)
     parser.add_argument("--transform", action="append", default=[],
                         choices=("CW90", "CCW90", "ROT180", "SWAP", "FLIPX", "FLIPY", "ORIGIN(0,0)"))
+    parser.add_argument("--vig-run", action="store_true", help="无界面单次集中运行 VIG 自动化批算")
+    parser.add_argument("--vig-root", help="VIG 自动化监控根目录")
+    parser.add_argument("--vig-code", action="append", default=[], help="要计算的物料编码（可重复或逗号分隔）")
+    parser.add_argument("--vig-mid-um", type=float, default=None, help="VIG mid 固定厚度 (µm)")
+    parser.add_argument("--vig-low-um", type=float, default=None, help="VIG low 固定厚度 (µm)")
+    parser.add_argument("--vig-tol-mm", type=float, default=0.01, help="VIG XY 匹配容差 (mm)")
+    parser.add_argument("--vig-gap-tolerance-um", type=float, default=0.4, help="膜厚直接相减 XY 容差 (µm)")
+    parser.add_argument("--vig-zero-xy", action="store_true", help="各层有效扫描点集 XY 中心归零")
+    parser.add_argument("--vig-candidate-policy", default="latest", choices=("ask", "latest", "retest"),
+                        help="多候选文件消歧策略")
     return parser
 
 
@@ -242,6 +252,55 @@ def _run_gui(input_path: str | None) -> int:
         return EXIT_ANALYSIS
 
 
+def _run_vig_batch(args: argparse.Namespace) -> int:
+    from .vig_automation import material_folder, parse_material_codes, run_material_once
+
+    if not args.vig_root or not Path(args.vig_root).is_dir():
+        print("[error] --vig-run 需要指定有效的 --vig-root 目录", file=sys.stderr)
+        return EXIT_INPUT
+    codes = parse_material_codes(",".join(args.vig_code or []))
+    if not codes:
+        print("[error] --vig-run 需要至少一个 --vig-code 物料编码", file=sys.stderr)
+        return EXIT_ARGUMENT
+    vig_config = None
+    if args.vig_mid_um is not None and args.vig_low_um is not None:
+        vig_config = {
+            "electrodes": {
+                "up": {"mode": "file"},
+                "mid": {"mode": "fixed", "value_um": float(args.vig_mid_um)},
+                "low": {"mode": "fixed", "value_um": float(args.vig_low_um)},
+            },
+            "calculation": {"tolerance_mm": float(args.vig_tol_mm)},
+        }
+    reader = {
+        "input": {},
+        "units": {"x_unit": args.x_unit, "y_unit": args.y_unit, "z_unit": args.z_unit},
+        "large_file": {"auto_sample": False, "mode": "full"},
+    }
+    results = []
+    root = Path(args.vig_root).expanduser().resolve()
+    for code in codes:
+        folder = material_folder(root, code)
+        res = run_material_once(
+            folder,
+            reader=reader,
+            vig_config=vig_config,
+            gap_tolerance_mm=float(args.vig_gap_tolerance_um) / 1000.0,
+            zero_xy=bool(args.vig_zero_xy),
+            candidate_policy=args.vig_candidate_policy,
+        )
+        results.append(res)
+    payload = {"ok": all(r["status"] == "ok" for r in results), "results": results}
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if args.output_json:
+        out = Path(args.output_json).expanduser().resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + "\n", encoding="utf-8")
+    else:
+        print(text)
+    return EXIT_OK if payload["ok"] else EXIT_ANALYSIS
+
+
 def main(argv: list[str] | None = None) -> int:
     from .runtime_profile import activate
     activate()
@@ -249,6 +308,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.composite_worker:
         from .composite_runner import child_main
         return child_main(args.composite_worker)
+    if args.vig_run:
+        return _run_vig_batch(args)
     if args.check_v507:
         from .v507_smoke import run
         return run(args.vig_extension, args.output_json)
