@@ -786,7 +786,11 @@ class VigAutomationDialog(QDialog):
         self.stop()
 
     def scan(self):
-        if self.busy or self.owner._workspace_busy() or (not self.running and not self.timer.isActive()):
+        if self.busy or (not self.running and not self.timer.isActive()):
+            return
+        if self.owner._workspace_busy():
+            if self.running and not self.timer.isActive():
+                QTimer.singleShot(50, self.scan)
             return
         try:
             if not self.folder.is_dir():

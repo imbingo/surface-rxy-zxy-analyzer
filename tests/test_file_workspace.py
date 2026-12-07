@@ -279,3 +279,33 @@ def test_workspace_results_roundtrip_points_default_and_clear(tmp_path, monkeypa
         window.close()
         window.deleteLater()
         app.processEvents()
+
+
+def test_write_group_uses_readable_role_and_stem_folder_names(tmp_path):
+    from surface_analyzer.file_workspace import WorkspaceFile, fingerprint
+
+    f_mid = tmp_path / 'scan_mid.csv'
+    f_two = tmp_path / 'scan_two.csv'
+    f_gap2 = tmp_path / '两层膜厚.csv'
+    f_custom = tmp_path / '自定义测量面.csv'
+    for p in (f_mid, f_two, f_gap2, f_custom):
+        p.write_text('X,Y,Z\n0,0,1\n1,0,1\n0,1,1\n', encoding='utf-8')
+    entries = [
+        WorkspaceFile(f_mid, None, fingerprint(f_mid), group='M01', role='mid'),
+        WorkspaceFile(f_two, None, fingerprint(f_two), group='M01', role='two'),
+        WorkspaceFile(f_gap2, None, fingerprint(f_gap2), group='M01', role='gap2'),
+        WorkspaceFile(f_custom, None, fingerprint(f_custom)),
+    ]
+    package = tmp_path / 'readable.zip'
+    write_group(package, entries, 0)
+    with zipfile.ZipFile(package) as archive:
+        names = set(archive.namelist())
+    assert 'data/mid/scan_mid.csv' in names
+    assert 'data/2层数据/scan_two.csv' in names
+    assert 'data/2层膜厚/两层膜厚.csv' in names
+    assert 'data/自定义测量面/自定义测量面.csv' in names
+    restored, active = read_group(package, {'.csv'})
+    assert active == 0
+    assert [e.path.name for e in restored] == ['scan_mid.csv', 'scan_two.csv', '两层膜厚.csv', '自定义测量面.csv']
+    assert [e.role for e in restored] == ['mid', 'two', 'gap2', '']
+

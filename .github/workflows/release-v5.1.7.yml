@@ -93,6 +93,11 @@ jobs:
             if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch: $file" }
           }
           $assets = @($main, "$main.sha256", $vig, "$vig.sha256", "$PWD/release/update_manifest.json")
+          gh release view v5.1.7 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete v5.1.7 --yes --cleanup-tag
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           gh release create v5.1.7 @assets --target $env:GITHUB_SHA --draft --title 'V5.1.7 — 三坐标多段测量面兼容与 VIG 自动化升级' --notes-file docs/RELEASE_NOTES_V5.1.7.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release edit v5.1.7 --draft=false --latest

@@ -295,3 +295,36 @@ def test_workflow_upgrades_batch_recent_candidates_failure_isolation_and_cli(tmp
     assert payload['ok'] is True
     assert 'gap2' in payload['results'][0]['done']
     assert not group_path(old_done).exists()
+
+
+def test_single_shot_scan_retries_when_workspace_temporarily_busy(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    w = SurfaceAnalyzerPro(settings=QSettings(str(tmp_path / 's.ini'), QSettings.Format.IniFormat))
+    try:
+        dlg = VigAutomationDialog(w)
+        dlg.running = True
+        dlg.folder = tmp_path / 'M01'
+        dlg.folder.mkdir()
+        busy_calls = {'count': 0}
+        scan_locked_called = {'count': 0}
+
+        def fake_busy():
+            busy_calls['count'] += 1
+            return busy_calls['count'] == 1
+
+        monkeypatch.setattr(w, '_workspace_busy', fake_busy)
+        monkeypatch.setattr(dlg, 'scan_locked', lambda: scan_locked_called.__setitem__('count', scan_locked_called['count'] + 1))
+
+        dlg.scan()
+        assert scan_locked_called['count'] == 0
+        deadline = time.time() + 1.0
+        while scan_locked_called['count'] == 0 and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
+        assert scan_locked_called['count'] == 1
+        dlg.stop()
+        dlg.close()
+    finally:
+        w.close()
+        app.processEvents()
+

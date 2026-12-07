@@ -93,7 +93,8 @@ def test_read_group_resolves_temp_root_and_captures_edits(main_window, tmp_path,
 
     # Also verify _capture_workspace_file matches even when an entry holds an unresolved symlink path.
     assert w.load_path(entries[0].path)
-    w._workspace_files = [WorkspaceFile(link_dir / 'data/0/sample.csv', None, fingerprint(entries[0].path))]
+    rel_member = entries[0].path.relative_to(real_dir.resolve())
+    w._workspace_files = [WorkspaceFile(link_dir / rel_member, None, fingerprint(entries[0].path))]
     w._workspace_active = 0
     w.transform_pipeline = ['ROT180']
     w._capture_workspace_file()

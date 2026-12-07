@@ -65,6 +65,55 @@ def _copy_and_hash(source, destination, check_cancel):
     return digest.hexdigest()
 
 
+_ROLE_FOLDER_NAMES = {
+    'mid': 'mid',
+    'low': 'low',
+    'up': 'up',
+    'two': '2层数据',
+    'three': '3层数据',
+    'four': '4层数据',
+    'sheet4': 'MSD',
+    'gap2': '2层膜厚',
+    'gap3': '3层膜厚',
+    'vig': 'VIG像面',
+    'gap4': '4层膜厚',
+    'mid_pre': 'mid_束区外',
+    'low_pre': 'low_束区外',
+    'up_pre': 'up_束区外',
+    'two_pre': '2层数据_束区外',
+    'three_pre': '3层数据_束区外',
+    'four_pre': '4层数据_束区外',
+    'sheet4_pre': 'MSD_束区外',
+    'gap2_pre': '2层膜厚_束区外',
+    'gap3_pre': '3层膜厚_束区外',
+    'vig_pre': 'VIG像面_束区外',
+    'gap4_pre': '4层膜厚_束区外',
+}
+
+
+def _safe_folder_segment(raw):
+    text = str(raw or '').strip()
+    cleaned = ''.join('_' if c in ':*?"<>|\\/' else c for c in text).strip(' .')
+    if len(cleaned) > 40:
+        cleaned = cleaned[:40].rstrip(' .')
+    if (not cleaned or cleaned in ('.', '..')
+            or PureWindowsPath(cleaned).is_reserved()):
+        return 'data_item'
+    return cleaned
+
+
+def _entry_data_folder(entry, used_folders):
+    role = str(getattr(entry, 'role', '') or '').strip()
+    base = _ROLE_FOLDER_NAMES.get(role) or _safe_folder_segment(role or entry.path.stem)
+    candidate = base
+    suffix = 2
+    while candidate.casefold() in used_folders:
+        candidate = f'{base}_{suffix}'
+        suffix += 1
+    used_folders.add(candidate.casefold())
+    return candidate
+
+
 def write_group(target, entries, active, *, attachments=(), check_cancel=lambda: None):
     target = Path(target)
     if not entries or not 0 <= active < len(entries):
@@ -75,18 +124,21 @@ def write_group(target, entries, active, *, attachments=(), check_cancel=lambda:
             temporary = Path(handle.name)
         with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
             rows = []
+            used_folders = set()
             for index, entry in enumerate(entries):
                 check_cancel()
                 source = entry.path
                 before = fingerprint(source)
                 if entry.fingerprint is not None and before != entry.fingerprint:
                     raise ValueError(f'源文件已变化，请重新打开后导出。{source.name}')
-                member = f'data/{index}/{source.name}'
+                folder = _entry_data_folder(entry, used_folders)
+                member = f'data/{folder}/{source.name}'
                 with source.open('rb') as stream, archive.open(member, 'w', force_zip64=True) as out:
                     digest = _copy_and_hash(stream, out, check_cancel)
                 if before != fingerprint(source) or (entry.sha256 and entry.sha256 != digest):
                     raise ValueError(f'源文件内容已变化。{source.name}')
-                row = dict(name=source.name, sha256=digest, recipe=entry.recipe, reader=entry.reader)
+                row = dict(name=source.name, folder=folder, sha256=digest,
+                           recipe=entry.recipe, reader=entry.reader)
                 if entry.group:
                     row.update(group=entry.group, role=entry.role)
                 if entry.result is not None:
@@ -150,7 +202,15 @@ def read_group(source, supported_suffixes, *, check_cancel=lambda: None):
                 if details is not None and (reader is None or not isinstance(details, dict) or
                         any(not isinstance(details.get(key), dict) for key in ('quality', 'metadata'))):
                     raise ValueError('工作组计算结果追溯格式无效。')
-                member = f'data/{index}/{name}'
+                folder = row.get('folder')
+                if folder is not None:
+                    if (not isinstance(folder, str) or not folder or folder in ('.', '..')
+                            or folder != Path(folder).name or folder != PureWindowsPath(folder).name
+                            or PureWindowsPath(folder).is_reserved() or any(c in folder for c in ':*?"<>|\\')):
+                        raise ValueError('工作组包含无效的目录名。')
+                    member = f'data/{folder}/{name}'
+                else:
+                    member = f'data/{index}/{name}'
                 size += archive.getinfo(member).file_size
                 entries.append((member, row, recipe))
             if size > shutil.disk_usage(root).free:
