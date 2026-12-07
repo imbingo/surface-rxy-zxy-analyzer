@@ -408,12 +408,13 @@ class AnalysisMixin:
         res_normal = res_z / normal_factor
         pv = float((np.max(res_normal) - np.min(res_normal)) * 1000)
         rms = float(np.sqrt(np.mean(res_normal ** 2)) * 1000)
+        std3 = float(3.0 * np.std(fz, ddof=0) * 1000.0)
         # Rx=arctan(+dZ/dY)，Ry=arctan(-dZ/dX)；姿态变换后的 Rx/Ry 物理正确性说明见
         # _apply_transform_pipeline 的文档（本机台 Z=厚度、不变号，旋转/翻面/平移七变换均正确）。
         rx = float(np.arctan(c[1]) * 1e6)
         ry = float(np.arctan(-c[0]) * 1e6)
         return {'a': float(c[0]), 'b': float(c[1]), 'c': float(c[2]), 'coeffs': c,
-                'mean_z': mean_z, 'rms': rms, 'pv': pv, 'ttv': ttv, 'rx': rx, 'ry': ry}
+                'mean_z': mean_z, 'rms': rms, 'std3': std3, 'pv': pv, 'ttv': ttv, 'rx': rx, 'ry': ry}
 
     @staticmethod
     def _apply_transform_pipeline(x, y, z, pipeline):

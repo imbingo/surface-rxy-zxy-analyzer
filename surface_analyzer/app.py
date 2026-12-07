@@ -3129,7 +3129,8 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
                     continue
 
             self.last_metrics = {'a': m['a'], 'b': m['b'], 'c': m['c'],
-                                  'mean_z': mean_z, 'rms': m['rms'], 'pv': pv, 'ttv': ttv,
+                                  'mean_z': mean_z, 'rms': m['rms'], 'std3': m['std3'],
+                                  'pv': pv, 'ttv': ttv,
                                   'rx': rx, 'ry': ry,
                                   'estimated': self._current_metric_quality()['estimated'],
                                   'quality_label': self._current_metric_quality()['label']}

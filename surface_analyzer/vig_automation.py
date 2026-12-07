@@ -628,6 +628,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                     all_rows = list(csv.reader(fh))
                 if len(all_rows) >= 2:
                     header, body = all_rows[0], all_rows[1:]
+                    std3_idx = header.index('3σ (µm)') if '3σ (µm)' in header else None
                     quality_idx = header.index('结果质量') if '结果质量' in header else None
                     for idx, e in enumerate(archived):
                         if e.role in VIG_STAGES and idx < len(body):
@@ -636,6 +637,8 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                             if 'rx' in plane and 'ry' in plane:
                                 body[idx][3] = float(plane['rx']) * 1e6
                                 body[idx][4] = float(plane['ry']) * 1e6
+                                if std3_idx is not None and 'std3' in plane and std3_idx < len(body[idx]):
+                                    body[idx][std3_idx] = float(plane['std3']) * 1e6
                                 q_col = quality_idx if quality_idx is not None else len(body[idx]) - 1
                                 note = str(body[idx][q_col]).strip() if 0 <= q_col < len(body[idx]) else ''
                                 tag = 'VIG像面(-image口径)'
