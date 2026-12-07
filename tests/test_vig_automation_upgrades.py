@@ -240,10 +240,15 @@ def test_fix5_and_fix6_vig_summary_sign_exclusive_report_and_incremental_cache(t
         # Fix 5c: summary.csv VIG row Rx/Ry match VIG engine (-image) sign
         with archive.open('summary.csv') as fh:
             rows = list(csv.reader(line.decode('utf-8-sig') for line in fh))
+        header = rows[0]
+        assert '3σ (µm)' in header
+        std3_idx = header.index('3σ (µm)')
+        quality_idx = header.index('结果质量')
         vig_row = next(r for r in rows[1:] if 'VIG像面' in r[1])
         assert float(vig_row[3]) == pytest.approx(vs['rx_urad'], rel=1e-5, abs=1e-3)
         assert float(vig_row[4]) == pytest.approx(vs['ry_urad'], rel=1e-5, abs=1e-3)
-        assert 'VIG像面(-image口径)' in vig_row[9]
+        assert float(vig_row[std3_idx]) == pytest.approx(vs['std3_um'], rel=1e-5, abs=1e-3)
+        assert 'VIG像面(-image口径)' in vig_row[quality_idx]
 
     # Fix 6a: report_cache persisted for incremental reuse
     assert 'report_cache' in state and 'mid' in state['report_cache']

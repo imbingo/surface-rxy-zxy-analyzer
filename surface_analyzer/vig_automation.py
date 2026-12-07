@@ -40,7 +40,7 @@ LABELS = {key + suffix: label + '·' + region
 STATE = 'vig-automation.json'
 CACHE = ('snapshot.json', 'snapshot.npz')
 DEFAULT_GAP_TOLERANCE_UM = 0.4
-SOURCE_REPORT_VERSION = 3
+SOURCE_REPORT_VERSION = 4
 
 
 def reader_signature(reader):
@@ -336,7 +336,7 @@ def execute_stage(job, files, output, progress):
             with summary_path.open('w', encoding='utf-8-sig', newline='') as handle:
                 writer = csv.writer(handle)
                 writer.writerow(('序号', '文件', '有效点数', 'Rx (µrad)', 'Ry (µrad)', 'PV (µm)',
-                                 'RMS (µm)', 'TTV (µm)', 'Mean Z (mm)', '结果质量'))
+                                 'RMS (µm)', '3σ (µm)', 'TTV (µm)', 'Mean Z (mm)', '结果质量'))
                 writer.writerows(final_rows)
             attachments.append(('summary.csv', summary_path))
 
@@ -605,7 +605,8 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                 entry_keys[idx] = ckey
                 prev = prev_report_cache.get(e.role)
                 if (prev and prev.get('cache_key') == ckey and prev.get('extracted_path')
-                        and Path(prev['extracted_path']).exists() and prev.get('summary_row')):
+                        and Path(prev['extracted_path']).exists()
+                        and prev.get('summary_row') and len(prev['summary_row']) == 11):
                     cached_entries[str(idx)] = dict(
                         png_path=prev['extracted_path'],
                         summary_row=prev['summary_row'],
@@ -627,6 +628,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                     all_rows = list(csv.reader(fh))
                 if len(all_rows) >= 2:
                     header, body = all_rows[0], all_rows[1:]
+                    quality_idx = header.index('结果质量') if '结果质量' in header else None
                     for idx, e in enumerate(archived):
                         if e.role in VIG_STAGES and idx < len(body):
                             meta = (e.result or {}).get('metadata') or {}
@@ -634,10 +636,11 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                             if 'rx' in plane and 'ry' in plane:
                                 body[idx][3] = float(plane['rx']) * 1e6
                                 body[idx][4] = float(plane['ry']) * 1e6
-                                note = str(body[idx][9]).strip() if len(body[idx]) > 9 else ''
+                                q_col = quality_idx if quality_idx is not None else len(body[idx]) - 1
+                                note = str(body[idx][q_col]).strip() if 0 <= q_col < len(body[idx]) else ''
                                 tag = 'VIG像面(-image口径)'
-                                if tag not in note:
-                                    body[idx][9] = f'{note}；{tag}' if note else tag
+                                if tag not in note and 0 <= q_col < len(body[idx]):
+                                    body[idx][q_col] = f'{note}；{tag}' if note else tag
                     summary_rows = body
                     with summary_csv_path.open('w', encoding='utf-8-sig', newline='') as fh:
                         writer = csv.writer(fh)

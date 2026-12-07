@@ -640,7 +640,7 @@ class FileWorkspaceMixin:
                 metrics = workspace.last_metrics
                 rows.append((index + 1, entry.path.name, len(workspace.active_idx),
                              metrics['rx'], metrics['ry'], metrics['pv'], metrics['rms'],
-                             metrics['ttv'], metrics['mean_z'],
+                             metrics['std3'], metrics['ttv'], metrics['mean_z'],
                              workspace._current_metric_quality().get('label', '')))
             if progress is not None and progress.wasCanceled():
                 raise TaskCancelled()
@@ -649,7 +649,7 @@ class FileWorkspaceMixin:
                 with path.open('w', encoding='utf-8-sig', newline='') as handle:
                     writer = csv.writer(handle)
                     writer.writerow(('序号', '文件', '有效点数', 'Rx (µrad)', 'Ry (µrad)', 'PV (µm)',
-                                     'RMS (µm)', 'TTV (µm)', 'Mean Z (mm)', '结果质量'))
+                                     'RMS (µm)', '3σ (µm)', 'TTV (µm)', 'Mean Z (mm)', '结果质量'))
                     writer.writerows(rows)
                 attachments.append(('summary.csv', path))
         finally:
