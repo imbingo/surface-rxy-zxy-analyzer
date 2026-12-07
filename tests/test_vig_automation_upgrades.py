@@ -183,7 +183,7 @@ def test_fix2_and_fix3_nonmodal_no_slot_block_and_pre_only_no_premature_stop(tmp
             lambda _t: {
                 'version': 1, 'sources': mock_sources, 'plans': {k: None for k in ('gap2', 'gap3', 'gap2_pre', 'gap3_pre')},
                 'gap_tolerances_mm': {'gap2_pre': 0.001, 'gap3_pre': 0.001},
-                'reports_included': True, 'source_report_version': 3,
+                'reports_included': True, 'source_report_version': 4,
                 'done': {
                     'gap2_pre': {'dependencies': ['two_pre', 'mid_pre', 'low_pre'], 'zero_xy': False, 'estimated': False, 'partial': False, 'warning': ''},
                     'gap3_pre': {'dependencies': ['three_pre', 'two_pre', 'up_pre'], 'zero_xy': False, 'correspondence_version': 1, 'estimated': False, 'partial': False, 'warning': ''},

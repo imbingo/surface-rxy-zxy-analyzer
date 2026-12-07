@@ -693,7 +693,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                 with summary_csv_path.open('a', encoding='utf-8', newline='') as summary:
                     row += 1
                     csv.writer(summary).writerow((row, LABELS[angle_stage], '',
-                        angles['rx_urad'], angles['ry_urad'], '', '', '', '', '独立拟合角度差'))
+                        angles['rx_urad'], angles['ry_urad'], '', '', '', '', '', '独立拟合角度差'))
             for gap in THREE_STAGES:
                 if gap in state['done']:
                     attachments.extend((cache_member(gap,n),cache/gap/n) for n in CACHE)
