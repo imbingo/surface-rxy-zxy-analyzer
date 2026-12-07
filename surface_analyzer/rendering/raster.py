@@ -56,13 +56,13 @@ def build_xy_raster(x, y, z, extent, size, roi=None):
                   len(x), visible_count, limits, detail)
 
 
-def raster_rgba(raster, mode='height', z_limits=None):
+def raster_rgba(raster, mode='height', z_limits=None, cmap='turbo'):
     from matplotlib import colormaps
     from matplotlib.colors import Normalize
     values = np.nan_to_num(raster.z_mean)
     low, high = raster.z_limits if z_limits is None else z_limits
-    cmap = colormaps['turbo']
-    rgba = cmap(Normalize(low, high)(values))
+    colormap = colormaps[cmap if cmap in colormaps else 'turbo']
+    rgba = colormap(Normalize(low, high)(values))
     empty = raster.z_count == 0
     rgba[empty, 3] = 0.
     return rgba

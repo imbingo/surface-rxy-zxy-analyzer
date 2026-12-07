@@ -11,11 +11,11 @@ from matplotlib import colormaps
 from matplotlib.colors import Normalize
 from matplotlib.cm import ScalarMappable
 
-from .plotting import display_color_limits, set_surface_box_aspect
+from .plotting import display_color_limits, resolve_color_limits, set_surface_box_aspect
 from .rendering.lod import spatial_lod_indices
 
 
-def draw_four_views(figure, x, y, z, *, spec=None, quantity='Z', unit='mm'):
+def draw_four_views(figure, x, y, z, *, spec=None, quantity='Z', unit='mm', color_config=None):
     x, y, z = (np.asarray(v, dtype=float) for v in (x, y, z))
     valid = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
     x, y, z = x[valid], y[valid], z[valid]
@@ -33,12 +33,24 @@ def draw_four_views(figure, x, y, z, *, spec=None, quantity='Z', unit='mm'):
         for ax in axes:
             ax.set_xlabel('X (mm)' if ax is not axes[-1] else 'Y (mm)')
         return axes
-    limits = display_color_limits(z)
+    cfg = dict(color_config) if isinstance(color_config, dict) else {}
+    cmap_name = str(cfg.get('cmap') or 'turbo')
+    if cmap_name not in colormaps:
+        cmap_name = 'turbo'
+    limits = resolve_color_limits(
+        z,
+        mode=str(cfg.get('mode') or 'auto'),
+        vmin=cfg.get('min'),
+        vmax=cfg.get('max'),
+        half_span=cfg.get('half_span'),
+    )
+    if limits is None:
+        limits = display_color_limits(z)
     indices = np.arange(len(z))
     critical = np.unique([int(np.argmin(z)), int(np.argmax(z))])
     pick = spatial_lod_indices(x, y, indices, 35000, critical)
     px, py, pz = x[pick], y[pick], z[pick]
-    style = dict(c=pz, cmap='turbo', vmin=limits[0], vmax=limits[1],
+    style = dict(c=pz, cmap=cmap_name, vmin=limits[0], vmax=limits[1],
                  s=9, edgecolors='none', alpha=1., rasterized=True)
     axes[0].scatter(px, py, pz, depthshade=False, **style)
     axes[0].set(xlabel='X (mm)', ylabel='Y (mm)', zlabel=label, proj_type='ortho')
@@ -53,7 +65,7 @@ def draw_four_views(figure, x, y, z, *, spec=None, quantity='Z', unit='mm'):
     axes[3].set(xlabel='Y (mm)', ylabel=label)
     for ax in axes[1:]:
         ax.grid(True, alpha=.2)
-    figure.colorbar(ScalarMappable(norm=Normalize(*limits), cmap=colormaps['turbo']),
+    figure.colorbar(ScalarMappable(norm=Normalize(*limits), cmap=colormaps[cmap_name]),
                     ax=axes, shrink=.8, pad=.025, label=label, panchor=False)
     return axes
 

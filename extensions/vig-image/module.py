@@ -226,9 +226,19 @@ class VigImageModule:
         plot_card = QFrame()
         plot_card.setObjectName('plotCard')
         plot_layout = QVBoxLayout(plot_card)
+        from surface_analyzer.color_scale_widget import ColorScaleButton
+        head_row = QHBoxLayout()
+        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.setSpacing(8)
         heading = QLabel("VIG 像面 image 分布")
         heading.setObjectName('stepTitle')
-        plot_layout.addWidget(heading)
+        self.color_scale = ColorScaleButton(plot_card, allow_global=False, default_cmap='turbo')
+        self.color_scale.configChanged.connect(lambda _: self._draw_result())
+        head_row.addWidget(heading)
+        head_row.addStretch(1)
+        head_row.addWidget(QLabel("色标"))
+        head_row.addWidget(self.color_scale)
+        plot_layout.addLayout(head_row)
         self.hint_label = QLabel("写入两层、三层数据后开始计算。")
         self.hint_label.setWordWrap(True)
         plot_layout.addWidget(self.hint_label)
@@ -595,10 +605,15 @@ class VigImageModule:
             self.ax = None
             self.canvas.draw_idle()
             return
+        from surface_analyzer.plotting import display_color_limits
+        color_cfg = self.color_scale.config() if hasattr(self, 'color_scale') else None
+        if hasattr(self, 'color_scale'):
+            self.color_scale.set_data_context(display_color_limits(payload['image']), 'µm')
         axes = draw_four_views(self.figure,
             [] if payload is None else payload['x'],
             [] if payload is None else payload['y'],
-            [] if payload is None else payload['image'], quantity='image', unit='µm')
+            [] if payload is None else payload['image'], quantity='image', unit='µm',
+            color_config=color_cfg)
         self.ax = axes[1]
         self.colorbar = self.figure.axes[-1]._colorbar
         self.ax.set_title('VIG 像面 image 分布')
@@ -850,8 +865,10 @@ class VigImageModule:
             va='center', ha='left', fontsize=10, fontweight='bold',
             color='#1f2937', transform=ax_metrics.transAxes, parse_math=False)
         from surface_analyzer.result_views import draw_four_views
+        color_cfg = self.color_scale.config() if hasattr(self, 'color_scale') else None
         view_axes = draw_four_views(figure, payload['x'] - dx, payload['y'] - dy,
-                        payload['image'], spec=plot_spec, quantity='image', unit='µm')
+                        payload['image'], spec=plot_spec, quantity='image', unit='µm',
+                        color_config=color_cfg)
         view_axes[1].set_title('VIG 像面 image 分布')
         return figure
 

@@ -191,6 +191,7 @@ class RecipeMixin:
             },
             'display': {
                 'color_scale_mode': self.cb_color_scale.currentData(),
+                'color_scale': self.cb_color_scale.config(),
                 'xy_mode': self.canvas.xy_mode.currentData(),
                 'xy_raster_max_side': 1200,
                 'surface_mode': str(getattr(self, 'display_surface_mode', 'raw')),
@@ -464,7 +465,7 @@ class RecipeMixin:
         self.canvas.xy_mode.blockSignals(False)
         self.canvas.xy_resolution.setCurrentIndex(0)
         self.cb_color_scale.blockSignals(True)
-        self.cb_color_scale.setCurrentIndex(self.cb_color_scale.findData(render_display['color_scale_mode']))
+        self.cb_color_scale.set_config(render_display['color_scale'], emit=False)
         self.cb_color_scale.blockSignals(False)
         self.display_detrended = surface_mode != 'raw'
         self._update_surface_display_metrics()

@@ -27,8 +27,51 @@ def display_color_limits(values):
     return low, high
 
 
-def color_scale_domains(x, y, z, overview_indices, final_indices, roi_active=False, mode='auto', analysis_indices=None):
+def resolve_color_limits(values, mode='auto', vmin=None, vmax=None, half_span=None):
+    """Resolve display colorbar (low, high) for auto/global/sigma3/symmetric/custom modes."""
+    base = display_color_limits(values)
+    if mode == 'custom':
+        if vmin is not None and vmax is not None:
+            lo, hi = float(vmin), float(vmax)
+            if np.isfinite(lo) and np.isfinite(hi) and lo < hi:
+                return lo, hi
+        return base
+    if base is None:
+        return None
+    values = np.asarray(values, dtype=float)
+    finite = values[np.isfinite(values)]
+    if not finite.size:
+        return base
+    if mode == 'sigma3':
+        mean = float(np.mean(finite))
+        std = float(np.std(finite, ddof=0))
+        if std > 0.0 and np.isfinite(std):
+            lo = max(float(finite.min()), mean - 3.0 * std)
+            hi = min(float(finite.max()), mean + 3.0 * std)
+            if lo < hi:
+                return lo, hi
+        return base
+    if mode == 'symmetric':
+        if half_span is not None and np.isfinite(half_span) and float(half_span) > 0.0:
+            span = float(half_span)
+        else:
+            span = max(abs(float(finite.min())), abs(float(finite.max())))
+        if span > 0.0 and np.isfinite(span):
+            return -span, span
+        return base
+    return base
+
+
+def color_scale_domains(x, y, z, overview_indices, final_indices, roi_active=False,
+                        mode='auto', analysis_indices=None, color_config=None):
     """Display-only domains, before LOD; deleted points cannot enter either."""
+    cfg = dict(color_config) if isinstance(color_config, dict) else {}
+    effective_mode = str(cfg.get('mode') or mode or 'auto')
+    vmin = cfg.get('min')
+    vmax = cfg.get('max')
+    half_span = cfg.get('half_span')
+    cmap = str(cfg.get('cmap') or 'turbo')
+
     x, y, z = np.asarray(x), np.asarray(y), np.asarray(z)
     overview = np.asarray(overview_indices, dtype=int)
     overview = overview[np.isfinite(x[overview]) & np.isfinite(y[overview]) & np.isfinite(z[overview])]
@@ -38,19 +81,28 @@ def color_scale_domains(x, y, z, overview_indices, final_indices, roi_active=Fal
         rejected = np.setdiff1d(np.asarray(analysis_indices, dtype=int),
                                 np.asarray(final_indices, dtype=int))
         overview = overview[~np.isin(overview, rejected)]
-    local = bool(roi_active and mode == 'auto')
+    local = bool(roi_active and effective_mode in ('auto', 'sigma3', 'symmetric'))
+    if effective_mode == 'symmetric' and half_span is not None:
+        local = False
     final = np.asarray(final_indices, dtype=int)
     eligible = np.zeros(len(z), dtype=bool)
     eligible[overview] = True
     final = final[eligible[final]]
+
     def scale(indices):
         values = z[indices]
-        return (display_color_limits(values),
-                float(values[0]) if values.size and np.ptp(values) == 0 else None)
+        limits = resolve_color_limits(
+            values, mode=effective_mode, vmin=vmin, vmax=vmax, half_span=half_span)
+        flat = (float(values[0])
+                if effective_mode in ('auto', 'global') and values.size and np.ptp(values) == 0
+                else None)
+        return limits, flat
+
     global_limits, global_flat = scale(overview)
     detail_limits, detail_flat = scale(final) if local else (global_limits, global_flat)
     return dict(global_limits=global_limits, detail_limits=detail_limits,
-                global_flat=global_flat, detail_flat=detail_flat, local=local)
+                global_flat=global_flat, detail_flat=detail_flat, local=local,
+                cmap=cmap, mode=effective_mode)
 
 
 def _finite_extent(values) -> float:

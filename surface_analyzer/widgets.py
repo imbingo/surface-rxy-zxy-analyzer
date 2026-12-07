@@ -270,6 +270,7 @@ class MultiViewCanvas(QWidget):
     """四视图改为 4 张独立卡片（2×2 网格），每张白底圆角 + 投影 + 顶部「● 标题」，
     模块感更强；标题用 Qt 渲染，蓝点与文字天然对齐。"""
     focusChanged = pyqtSignal(object)
+    colorbarClicked = pyqtSignal(object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -414,6 +415,15 @@ class MultiViewCanvas(QWidget):
             bar_canvas = FigureCanvas(bar_figure)
             bar_canvas.setFixedWidth(104)
             bar_canvas.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Ignored)
+            bar_canvas.setCursor(Qt.CursorShape.PointingHandCursor)
+            bar_canvas.setToolTip('点击色条调整色标范围与色带')
+            bar_canvas.mpl_connect(
+                'button_press_event',
+                lambda ev, c=bar_canvas: (
+                    self.colorbarClicked.emit(c.mapToGlobal(c.rect().topLeft()))
+                    if getattr(ev, 'button', None) == 1 else None
+                ),
+            )
             prefix = '' if view == 'XY' else 'detail_'
             for name, value in (('colorbar_figure',bar_figure),('colorbar_axis',bar_axis),('colorbar_canvas',bar_canvas)):
                 setattr(self,prefix+name,value)
@@ -429,7 +439,7 @@ class MultiViewCanvas(QWidget):
         card.setGraphicsEffect(eff)
         return ax, canvas, card, tlabel, focus
 
-    def set_color_scale(self, limits, label, flat_value=None, *, detail=False):
+    def set_color_scale(self, limits, label, flat_value=None, *, detail=False, cmap='turbo'):
         from matplotlib.colorbar import ColorbarBase
         from matplotlib.colors import Normalize
         from matplotlib.ticker import ScalarFormatter, MaxNLocator, FuncFormatter
@@ -442,7 +452,7 @@ class MultiViewCanvas(QWidget):
             canvas.setVisible(limits is not None)
         setattr(self,'detail_colorbar' if detail else 'shared_colorbar',None)
         if limits is not None:
-            bar = ColorbarBase(axis, cmap='turbo', norm=Normalize(*limits))
+            bar = ColorbarBase(axis, cmap=str(cmap or 'turbo'), norm=Normalize(*limits))
             bar.set_label(label, fontsize=9, labelpad=6)
             if flat_value is not None:
                 bar.set_ticks([flat_value])
@@ -500,7 +510,7 @@ class ParallelismCanvas(FigureCanvas):
                   ha='center', va='center', color='#8a94a3')
         ax.set_axis_off()
 
-    def _draw_record(self, ax, rec, title, plane_color):
+    def _draw_record(self, ax, rec, title, plane_color, color_config=None):
         if rec is None:
             self._empty_axis(ax, title)
             return
@@ -536,9 +546,16 @@ class ParallelismCanvas(FigureCanvas):
         zz = m['a'] * xx + m['b'] * yy + m['c']
         ax.plot_surface(xx, yy, zz, color=plane_color, alpha=0.28, edgecolor='none', shade=False)
 
+        from .plotting import resolve_color_limits
+        cfg = dict(color_config) if isinstance(color_config, dict) else {}
+        cmap_name = str(cfg.get('cmap') or 'turbo')
+        limits = resolve_color_limits(
+            z, mode=str(cfg.get('mode') or 'auto'),
+            vmin=cfg.get('min'), vmax=cfg.get('max'), half_span=cfg.get('half_span'))
+        sc_kwargs = {'vmin': limits[0], 'vmax': limits[1]} if limits is not None else {}
         size = 8 if len(sx) <= 12000 else 5
-        ax.scatter(sx, sy, sz, c=sz, s=size, cmap='turbo', alpha=0.78,
-                   edgecolors='none', depthshade=False, rasterized=True)
+        ax.scatter(sx, sy, sz, c=sz, s=size, cmap=cmap_name, alpha=0.78,
+                   edgecolors='none', depthshade=False, rasterized=True, **sc_kwargs)
         ax.view_init(elev=24, azim=-52)
         set_surface_box_aspect(ax, x, y, z, zoom=0.84, z_tick_count=3)
         ax.zaxis.labelpad = 3
@@ -547,12 +564,12 @@ class ParallelismCanvas(FigureCanvas):
             pane.set_edgecolor('#e6eaee')
             pane.set_alpha(1.0)
 
-    def plot_records(self, base_rec, measure_rec):
+    def plot_records(self, base_rec, measure_rec, color_config=None):
         self.fig.clear()
         self.ax_base = self.fig.add_axes([.055,.12,.39,.60], projection='3d')
         self.ax_measure = self.fig.add_axes([.555,.12,.39,.60], projection='3d')
-        self._draw_record(self.ax_base, base_rec, "基准面 3D 拟合预览", '#2f6db0')
-        self._draw_record(self.ax_measure, measure_rec, "测量面 3D 拟合预览", '#f59e0b')
+        self._draw_record(self.ax_base, base_rec, "基准面 3D 拟合预览", '#2f6db0', color_config=color_config)
+        self._draw_record(self.ax_measure, measure_rec, "测量面 3D 拟合预览", '#f59e0b', color_config=color_config)
         self._source_headers = []
         names = []
         for center, rec, title in ((.25, base_rec, '基准面 · 三维拟合'),(.75, measure_rec, '测量面 · 三维拟合')):

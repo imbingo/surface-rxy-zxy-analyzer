@@ -611,7 +611,7 @@ class FileWorkspaceMixin:
                 workspace._apply_recipe_import_settings(default_recipe, persist=False)
                 workspace.set_single_metric_config(deepcopy(default_single_metrics))
                 workspace.cb_color_scale.blockSignals(True)
-                workspace.cb_color_scale.setCurrentIndex(0)
+                workspace.cb_color_scale.reset_default(emit=False)
                 workspace.cb_color_scale.blockSignals(False)
                 workspace.canvas.xy_mode.blockSignals(True)
                 workspace.canvas.xy_mode.setCurrentIndex(0)

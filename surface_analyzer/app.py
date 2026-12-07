@@ -666,6 +666,7 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
         right_layout.addWidget(self._build_results_strip())
 
         self.canvas = MultiViewCanvas(self)
+        self.canvas.colorbarClicked.connect(lambda pos: self.cb_color_scale.open_popover(pos))
         self.xy_raster = XYRasterController(self)
         self.canvas.xy_mode.currentIndexChanged.connect(
             lambda _: self.xy_raster.set_mode(self.canvas.xy_mode.currentData()))
@@ -1284,13 +1285,10 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
         display_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         head.addWidget(display_label)
         head.addWidget(self.cb_surface_display)
-        self.cb_color_scale = NoWheelComboBox()
-        self.cb_color_scale.addItem('自动','auto')
-        self.cb_color_scale.addItem('全局统一','global')
-        self.cb_color_scale.setFixedWidth(104)
-        self.cb_color_scale.setToolTip('自动：有 ROI 时 XY 使用全局色标，3D/XZ/YZ 共用当前 ROI 色标；全局统一：四图使用同一全局范围。')
-        self.cb_color_scale.currentIndexChanged.connect(lambda _: self.update_plots_only(preserve_view=True))
-        color_label = QLabel('色标范围')
+        from .color_scale_widget import ColorScaleButton
+        self.cb_color_scale = ColorScaleButton(self, allow_global=True, default_cmap='turbo')
+        self.cb_color_scale.configChanged.connect(lambda _: self.update_plots_only(preserve_view=True))
+        color_label = QLabel('色标')
         color_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         head.addWidget(color_label)
         head.addWidget(self.cb_color_scale)
@@ -2501,12 +2499,22 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
         cv = QVBoxLayout(canvas_card)
         cv.setContentsMargins(12, 10, 12, 10)
         cv.setSpacing(6)
+        from .color_scale_widget import ColorScaleButton
+        head_row = QHBoxLayout()
+        head_row.setContentsMargins(0, 0, 0, 0)
+        head_row.setSpacing(8)
         head = QLabel("基准面与测量面")
         head.setObjectName("plotTitle")
+        self.parallel_color_scale = ColorScaleButton(self, allow_global=False, default_cmap='turbo')
+        self.parallel_color_scale.configChanged.connect(lambda _: self._update_parallel_slot_labels())
+        head_row.addWidget(head)
+        head_row.addStretch(1)
+        head_row.addWidget(QLabel("色标"))
+        head_row.addWidget(self.parallel_color_scale)
         hint = QLabel("基准面和测量面分成两个 3D 图显示，点云按 Z 高度着色，并叠加半透明拟合面。")
         hint.setObjectName("mutedNote")
         hint.setWordWrap(True)
-        cv.addWidget(head)
+        cv.addLayout(head_row)
         cv.addWidget(hint)
         cv.addWidget(self.parallel_canvas, 1)
         self._add_shadow(canvas_card, blur=20, dy=3, alpha=30)
@@ -3520,18 +3528,26 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
         self._update_import_status_label()
 
         plot_z_all, z_axis_label, z_short_label = self._get_plot_z(tx, ty, tz)
-        from .plotting import color_scale_domains
+        from .plotting import color_scale_domains, display_color_limits
         analysis_indices = (xy_source_idx[roi_mask_all[xy_source_idx]]
                             if roi_active and roi_mask_all is not None else xy_source_idx)
+        color_cfg = self.cb_color_scale.config()
         scales = color_scale_domains(tx,ty,plot_z_all,xy_source_idx,self.active_idx,
-                                     roi_active,self.cb_color_scale.currentData(),
-                                     analysis_indices=analysis_indices if self.n_filtered else None)
+                                     roi_active,color_cfg['mode'],
+                                     analysis_indices=analysis_indices if self.n_filtered else None,
+                                     color_config=color_cfg)
+        active_cmap = scales.get('cmap', 'turbo')
+        raw_context_idx = self.active_idx if len(self.active_idx) else xy_source_idx
+        self.cb_color_scale.set_data_context(
+            display_color_limits(plot_z_all[raw_context_idx]) if len(raw_context_idx) else None,
+            'µm' if 'µm' in z_axis_label else 'mm',
+        )
         self._shared_color_limits = scales['global_limits'] or (0.,1.)
         self._detail_color_limits = scales['detail_limits'] or self._shared_color_limits
         self._color_scale_domains = scales
-        self.canvas.set_color_scale(scales['global_limits'],'全局 · '+z_axis_label,scales['global_flat'])
+        self.canvas.set_color_scale(scales['global_limits'],'全局 · '+z_axis_label,scales['global_flat'],cmap=active_cmap)
         self.canvas.set_color_scale(scales['detail_limits'] if scales['local'] else None,
-                                    '当前 ROI · '+z_axis_label,scales['detail_flat'],detail=True)
+                                    '当前 ROI · '+z_axis_label,scales['detail_flat'],detail=True,cmap=active_cmap)
         raw_z = tz
         if self.df_raw is not None and len(self.df_raw) == len(tz):
             raw_z = self.get_final_transformed_data(self.df_raw)[2]
@@ -3588,7 +3604,7 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
             self.canvas.draw()
             return
 
-        sc_params = {'cmap': 'turbo', 's': 14, 'alpha': 1.0, 'edgecolors': 'none',
+        sc_params = {'cmap': active_cmap, 's': 14, 'alpha': 1.0, 'edgecolors': 'none',
                      'vmin': self._shared_color_limits[0], 'vmax': self._shared_color_limits[1]}
         if len(xy_x) > 0 and not raster_enabled:
             self.canvas.ax_xy.scatter(xy_x, xy_y, c=xy_z, **sc_params, zorder=2)
@@ -3684,7 +3700,7 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
                               if roi_source_idx is not None else None)
             self.xy_raster.z_label = z_axis_label
             self.xy_raster.bind(xy_x, xy_y, xy_z, roi_membership, xy_mode,
-                                z_limits=self._shared_color_limits)
+                                z_limits=self._shared_color_limits, cmap=active_cmap)
             self._xy_raster_status = f'Raster 构建中 / 全量显示源 {len(xy_source_idx):,}'
             self._update_import_status_label()
 

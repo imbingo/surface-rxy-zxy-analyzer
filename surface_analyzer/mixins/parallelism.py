@@ -143,7 +143,13 @@ class ParallelismMixin:
             if hasattr(self, '_sync_status_widgets'):
                 self._sync_status_widgets()
         if hasattr(self, 'parallel_canvas'):
-            self.parallel_canvas.plot_records(self.parallel_base, self.parallel_measure)
+            cfg = self.parallel_color_scale.config() if hasattr(self, 'parallel_color_scale') else None
+            if hasattr(self, 'parallel_color_scale'):
+                from ..plotting import display_color_limits
+                zs = [np.asarray(r['z'], dtype=float) for r in (self.parallel_base, self.parallel_measure) if r is not None]
+                self.parallel_color_scale.set_data_context(
+                    display_color_limits(np.concatenate(zs)) if zs else None, 'mm')
+            self.parallel_canvas.plot_records(self.parallel_base, self.parallel_measure, color_config=cfg)
         self._update_parallel_result_ui()
 
     @staticmethod
@@ -422,10 +428,17 @@ class ParallelismMixin:
 
         ax.plot_surface(xx, yy, zz, color=plane_color, alpha=0.28,
                         edgecolor='none', shade=False)
+        from ..plotting import resolve_color_limits
+        cfg = self.parallel_color_scale.config() if hasattr(self, 'parallel_color_scale') else {}
+        cmap_name = str(cfg.get('cmap') or 'turbo')
+        limits = resolve_color_limits(
+            z, mode=str(cfg.get('mode') or 'auto'),
+            vmin=cfg.get('min'), vmax=cfg.get('max'), half_span=cfg.get('half_span'))
+        sc_kwargs = {'vmin': limits[0], 'vmax': limits[1]} if limits is not None else {}
         point_size = 8 if len(sz) <= 20000 else 5
-        sc = ax.scatter(sx, sy, sz, c=sz, cmap='turbo', s=point_size,
+        sc = ax.scatter(sx, sy, sz, c=sz, cmap=cmap_name, s=point_size,
                         alpha=0.82, edgecolors='none', depthshade=False,
-                        rasterized=True)
+                        rasterized=True, **sc_kwargs)
         ax.set_title(title, fontsize=12, fontweight='bold')
         ax.set_xlabel("X (mm)")
         ax.set_ylabel("Y (mm)")

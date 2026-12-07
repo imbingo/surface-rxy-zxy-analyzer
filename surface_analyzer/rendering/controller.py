@@ -21,6 +21,7 @@ class XYRasterController(QObject):
         self.image = self.overlay = None
         self.scatter = self.scatter_roi = None
         self.z_limits = (0., 1.)
+        self.cmap = 'turbo'
         self.detail_mode = False
         self.result = None
         self.mode = 'height'
@@ -54,7 +55,7 @@ class XYRasterController(QObject):
             self.ax.callbacks.disconnect(cid)
         self.callbacks = []
 
-    def bind(self, x, y, z, roi, mode, z_limits=None):
+    def bind(self, x, y, z, roi, mode, z_limits=None, cmap='turbo'):
         # Advanced-indexed arrays passed by caller are owned display snapshots.
         self.source = (x, y, z, roi)
         finite = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
@@ -63,6 +64,7 @@ class XYRasterController(QObject):
             low, high = map(float, z_limits)
             if np.isfinite([low, high]).all() and low <= high:
                 self.z_limits = (low, high)
+        self.cmap = str(cmap or 'turbo')
         self.mode = mode
         self.callbacks = [self.ax.callbacks.connect(name, self.request)
                           for name in ('xlim_changed', 'ylim_changed')]
@@ -92,7 +94,7 @@ class XYRasterController(QObject):
         size = (max(1, min(side, round(self.ax.bbox.width))),
                 max(1, min(side, round(self.ax.bbox.height))))
         return (self.source_version, self.mode, tuple(xs+ys), size,
-                self.owner.canvas.focused_view == 'XY', tuple(self.z_limits))
+                self.owner.canvas.focused_view == 'XY', tuple(self.z_limits), self.cmap)
 
     def start(self):
         if self.source is None:
@@ -136,7 +138,7 @@ class XYRasterController(QObject):
         if result.scan_grid is not None:
             self.scan_grid = result.scan_grid
         limits = self.ax.get_xlim(), self.ax.get_ylim()
-        rgba = raster_rgba(result, 'height', self.z_limits)
+        rgba = raster_rgba(result, 'height', self.z_limits, cmap=self.cmap)
         overlay = np.zeros((*result.count.shape, 4))
         overlay[result.roi_count > 0] = [.42, .45, .50, .72]
         if self.image is None:
@@ -157,13 +159,14 @@ class XYRasterController(QObject):
             offsets = np.column_stack((x[idx], y[idx]))
             selected = np.zeros(len(idx), dtype=bool) if roi is None else np.asarray(roi)[idx]
             if self.scatter is None:
-                self.scatter = self.ax.scatter([], [], c=[], s=9, cmap='turbo',
+                self.scatter = self.ax.scatter([], [], c=[], s=9, cmap=self.cmap,
                                                vmin=self.z_limits[0], vmax=self.z_limits[1],
                                                edgecolors='none', alpha=1., zorder=2)
                 self.scatter_roi = self.ax.scatter([], [], s=9, c='#6b7280',
                                                    edgecolors='none', alpha=.72, zorder=4)
             self.scatter.set_offsets(offsets)
             self.scatter.set_array(z[idx])
+            self.scatter.set_cmap(self.cmap)
             self.scatter.set_clim(*self.z_limits)
             self.scatter_roi.set_offsets(offsets[selected])
         for artist in (self.scatter, self.scatter_roi):

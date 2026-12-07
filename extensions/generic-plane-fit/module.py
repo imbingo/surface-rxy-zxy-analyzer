@@ -302,8 +302,13 @@ class GenericPlaneFitModule:
             self.color_mode.addTab(title)
         self.color_mode.setExpanding(False)
         self.color_mode.setAccessibleName('测点着色方式')
-        self.color_mode.currentChanged.connect(self.render)
+        self.color_mode.currentChanged.connect(self._on_color_mode_changed)
         views.addWidget(self.color_mode)
+        from surface_analyzer.color_scale_widget import ColorScaleButton
+        self.color_scale = ColorScaleButton(allow_global=False, default_cmap='turbo')
+        self.color_scale.configChanged.connect(lambda _: self.render())
+        self.color_scale.setVisible(False)
+        views.addWidget(self.color_scale)
         views.addStretch()
         layout.addLayout(views)
         self.figure = Figure(figsize=(7, 4))
@@ -864,9 +869,23 @@ class GenericPlaneFitModule:
                     direction=direction, residuals=values, has_cloud=has_cloud,
                     frame=frame, color=COLORS[list(self.records).index(name)%len(COLORS)])
 
+    def _on_color_mode_changed(self, index=0):
+        if hasattr(self, 'color_scale'):
+            self.color_scale.setVisible(int(index) in (1, 2))
+            default_cmap = 'bwr' if int(index) == 2 else 'turbo'
+            self.color_scale._default_cmap = default_cmap
+            if self.color_scale.currentData() == 'auto':
+                cfg = self.color_scale.config()
+                cfg['cmap'] = default_cmap
+                self.color_scale.set_config(cfg, emit=False)
+        self.render()
+
     def prepare_colors(self, payloads):
         mode = self.color_mode.currentIndex()
+        if hasattr(self, 'color_scale'):
+            self.color_scale.setVisible(mode in (1, 2))
         lower, upper = [], []
+        all_values = []
         for payload in payloads:
             values = None
             if mode == 1 and payload['has_cloud']:
@@ -886,19 +905,36 @@ class GenericPlaneFitModule:
                     upper.append(quality['maximum_mm']*1000)
             payload['values'] = values
             if values is not None:
+                all_values.append(np.asarray(values, dtype=float).ravel())
                 lower.append(float(values.min()))
                 upper.append(float(values.max()))
         self.color_norm = None
         if lower:
             low, high = min(lower), max(upper)
-            if mode == 2:
-                limit = max(abs(low), abs(high), 1e-9)
-                low, high = -limit, limit
-            elif low == high:
-                padding = max(abs(low)*1e-9, 1e-9)
-                low, high = low-padding, high+padding
+            if hasattr(self, 'color_scale'):
+                self.color_scale.set_data_context((low, high), 'µm' if mode == 2 else 'mm')
+                cfg = self.color_scale.config()
+            else:
+                cfg = {'mode': 'auto', 'min': None, 'max': None, 'half_span': None,
+                       'cmap': 'bwr' if mode == 2 else 'turbo'}
+            scale_mode = cfg['mode']
+            if scale_mode == 'auto':
+                if mode == 2:
+                    limit = max(abs(low), abs(high), 1e-9)
+                    low, high = -limit, limit
+                elif low == high:
+                    padding = max(abs(low)*1e-9, 1e-9)
+                    low, high = low-padding, high+padding
+            else:
+                from surface_analyzer.plotting import resolve_color_limits
+                sample_vals = np.concatenate(all_values) if all_values else np.array([low, high])
+                resolved = resolve_color_limits(
+                    sample_vals, mode=scale_mode,
+                    vmin=cfg.get('min'), vmax=cfg.get('max'), half_span=cfg.get('half_span'))
+                if resolved is not None:
+                    low, high = resolved
             self.color_norm = Normalize(low, high)
-            self.color_cmap = 'bwr' if mode == 2 else 'turbo'
+            self.color_cmap = str(cfg.get('cmap') or ('bwr' if mode == 2 else 'turbo'))
         if self.color_norm is None:
             if self.colorbar is not None:
                 self.colorbar.remove()

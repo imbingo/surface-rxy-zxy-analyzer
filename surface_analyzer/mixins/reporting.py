@@ -247,6 +247,7 @@ class ReportingMixin:
             getattr(self, 'display_surface_mode', 'raw'),
             render_config={'xy_mode': self.canvas.xy_mode.currentData(),
                            'color_scale_mode': self.cb_color_scale.currentData(),
+                           'color_scale': self.cb_color_scale.config(),
                            'xy_raster_max_side': 1200},
             roi_info=self._roi_report_info(
                 tx, ty, raw_tz, matrix_rc=self._matrix_rc_for_current_data(),
@@ -437,6 +438,7 @@ class ReportingMixin:
             'display_surface_mode': getattr(self, 'display_surface_mode', 'raw'),
             'render_config': {'xy_mode': self.canvas.xy_mode.currentData(),
                               'color_scale_mode': self.cb_color_scale.currentData(),
+                              'color_scale': self.cb_color_scale.config(),
                               'xy_raster_max_side': 1200},
             'display_detrended': self.display_detrended,
             'roi_enabled': bool(self.roi_enabled),
@@ -895,10 +897,12 @@ class ReportingMixin:
                             (None if roi_active else overview_idx))
         scales = color_scale_domains(tx,ty,plot_z_all,overview_idx,active_idx,
                                      roi_active,render_config['color_scale_mode'],
-                                     analysis_indices=analysis_indices if n_filtered else None)
+                                     analysis_indices=analysis_indices if n_filtered else None,
+                                     color_config=render_config.get('color_scale'))
+        report_cmap = scales.get('cmap', 'turbo')
         color_limits = scales['global_limits'] or (0.,1.)
         detail_limits = scales['detail_limits'] or color_limits
-        sc = {'c': dz, 'cmap': 'turbo', 's': 14, 'alpha': 1., 'edgecolors': 'none',
+        sc = {'c': dz, 'cmap': report_cmap, 's': 14, 'alpha': 1., 'edgecolors': 'none',
               'vmin': detail_limits[0], 'vmax': detail_limits[1]}
         ax3d.scatter(dx, dy, dz, depthshade=False, **sc)
         ax3d.plot(tx[required],ty[required],plot_z_all[required],linestyle='None',
@@ -917,7 +921,7 @@ class ReportingMixin:
             size = (min(side,max(1,int(min(width,height*aspect)))),
                     min(side,max(1,int(min(height,width/aspect)))))
             r = build_xy_display(ox,oy,oz,(xmin-padx,xmax+padx,ymin-pady,ymax+pady),size,membership)
-            ax_xy.imshow(raster_rgba(r,xy_mode,z_limits=color_limits),origin='lower',extent=r.extent,interpolation='nearest')
+            ax_xy.imshow(raster_rgba(r,xy_mode,z_limits=color_limits,cmap=report_cmap),origin='lower',extent=r.extent,interpolation='nearest')
             # Keep the effective ROI height-coloured in exported reports.  The
             # overview still shows the surrounding source domain, but only
             # bins containing excluded points (and no retained points) are
@@ -928,12 +932,12 @@ class ReportingMixin:
                 excluded_only = (r.count > 0) & (r.roi_count == 0)
                 overlay[excluded_only] = [.42,.45,.50,.88]
             ax_xy.imshow(overlay,origin='lower',extent=r.extent,interpolation='nearest')
-            m_xy = ScalarMappable(norm=Normalize(*color_limits),cmap='turbo')
+            m_xy = ScalarMappable(norm=Normalize(*color_limits),cmap=report_cmap)
         else:
             xy_indices = spatial_lod_indices(tx,ty,overview_idx,MAX_DETAIL_POINTS,
                                              critical_indices(tx,ty,plot_z_all,overview_idx))
             m_xy = ax_xy.scatter(tx[xy_indices], ty[xy_indices], c=plot_z_all[xy_indices],
-                                 vmin=color_limits[0], vmax=color_limits[1], cmap='turbo', s=9, alpha=1.,
+                                 vmin=color_limits[0], vmax=color_limits[1], cmap=report_cmap, s=9, alpha=1.,
                                  edgecolors='none')
         if (not raster_enabled and roi_info.get('enabled') and roi_mask_all is not None
                 and len(roi_mask_all) == len(tx)):
@@ -978,7 +982,7 @@ class ReportingMixin:
             cbar.ax.tick_params(labelsize=8)
             if scales['local'] and scales['detail_limits'] is not None:
                 from matplotlib.cm import ScalarMappable
-                local_bar = fig.colorbar(ScalarMappable(norm=Normalize(*detail_limits),cmap='turbo'),
+                local_bar = fig.colorbar(ScalarMappable(norm=Normalize(*detail_limits),cmap=report_cmap),
                                          ax=ax3d,location='right',shrink=.80,aspect=28,pad=.04,panchor=False)
                 local_bar.set_label('当前 ROI · '+zlab,fontsize=10)
                 local_bar.ax.tick_params(labelsize=8)

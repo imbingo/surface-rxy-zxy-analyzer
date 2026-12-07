@@ -197,8 +197,8 @@ class PanelWidthTests(unittest.TestCase):
     def test_default_widths_and_manual_memory_across_sessions(self):
         with tempfile.TemporaryDirectory() as directory:
             settings=QSettings(str(Path(directory)/'ui.ini'),QSettings.Format.IniFormat)
-            with patch('surface_analyzer.app.QSettings',return_value=settings):
-                w=SurfaceAnalyzerPro()
+            with patch('surface_analyzer.app.profile_settings',return_value=settings):
+                w=SurfaceAnalyzerPro(settings=settings)
             try:
                 w.show()
                 for width,expected in ((1366,320),(1600,360),(1920,400)):
@@ -211,8 +211,8 @@ class PanelWidthTests(unittest.TestCase):
                 w.resize(1600,900);self.app.processEvents()
                 w._set_parameters_collapsed(False)
                 self.assertAlmostEqual(w.main_splitter.sizes()[0],remembered,delta=4)
-                with patch('surface_analyzer.app.QSettings',return_value=settings):
-                    second=SurfaceAnalyzerPro()
+                with patch('surface_analyzer.app.profile_settings',return_value=settings):
+                    second=SurfaceAnalyzerPro(settings=settings)
                 try:
                     second.show();self.app.processEvents()
                     self.assertEqual(second._preferred_parameter_width,remembered)
