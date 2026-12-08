@@ -3,6 +3,7 @@ from copy import deepcopy
 import csv
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
+import hashlib
 import json
 import os
 import shutil
@@ -293,6 +294,9 @@ def matches_role(stem, role, keyword):
         return False
     terms = keyword_terms(keyword)
     name = stem.casefold()
+    if role in ('low', 'low_pre') and 'z_low' not in terms and 'zlow' not in terms:
+        if 'z_low' in name or 'zlow' in name:
+            return False
     if not terms:
         return False
     for term in terms:
@@ -340,6 +344,37 @@ def result_reader():
             'large_file': {'auto_sample':False, 'mode':'full'}}
 
 
+def _reset_automation_window(w):
+    """Reset mutable single-layer analysis state before reusing a headless window."""
+    w.pending_recipe = None
+    w._last_deletion_replay = None
+    w.import_info = {}
+    w.transform_pipeline = []
+    w.manual_delete_operations = []
+    w._manual_delete_mask_history = []
+    w.pending_delete_operation = None
+    w.current_coeffs = None
+    w.high_order_models = {}
+    if hasattr(w, 'cb_filter'):
+        w.cb_filter.blockSignals(True)
+        w.cb_filter.setCurrentIndex(0)
+        w.cb_filter.blockSignals(False)
+    if hasattr(w, 'cb_surface_display'):
+        w.cb_surface_display.blockSignals(True)
+        w.cb_surface_display.setCurrentIndex(0)
+        w.cb_surface_display.blockSignals(False)
+    w.display_surface_mode = 'raw'
+    w.display_detrended = False
+    if hasattr(w, 'clear_rois'):
+        w.clear_rois(update=False)
+    w._trans_cache_key = None
+    w._trans_cache_data = None
+    w.df_raw = None
+    w.absolute_raw_df = None
+    w.manual_mask = None
+    w.temp_selected_mask = None
+
+
 def execute_stage(job, files, output, progress):
     """Run in the existing isolated Qt worker process (also in frozen builds)."""
     from PyQt6.QtCore import QSettings
@@ -348,20 +383,208 @@ def execute_stage(job, files, output, progress):
 
     app = QApplication.instance() or QApplication([])
     stage = job['stage']
-    recipe = job.get('recipe')
     class Workspace(SurfaceAnalyzerPro):
         def _workflow_notice(self, level, title, text):
             raise ValueError(f'{title}：{text}')
 
-    def window(name):
-        w = Workspace(settings=QSettings(str(output / (name+'.ini')), QSettings.Format.IniFormat))
-        w._automation_mode = True
-        return w
+    shared_holder = [None]
 
-    if stage == 'reports':
-        from .dialog_paths import compact_report_stem
-        owner = window(stage)
-        try:
+    def get_window(name='shared'):
+        if shared_holder[0] is None:
+            w = Workspace(settings=QSettings(str(output / (name + '.ini')), QSettings.Format.IniFormat))
+            w._automation_mode = True
+            shared_holder[0] = w
+        else:
+            _reset_automation_window(shared_holder[0])
+        return shared_holder[0]
+
+    def _run_one_stage(cur_stage, cur_job, cur_files, cur_output, cur_progress):
+        cur_output.mkdir(parents=True, exist_ok=True)
+        recipe = cur_job.get('recipe')
+        if cur_stage in ANGLE_STAGES:
+            fits = {}
+            source_recipes = {}
+            four, three, msd = ANGLE_STAGES[cur_stage]
+            for index, role in enumerate(ANGLE_STAGES[cur_stage]):
+                source = cur_files[role]
+                cur_progress(index * 30, f'独立拟合 {LABELS[role]} · {Path(source).name}')
+                w = get_window(role)
+                ang_recipe = cur_job['angle_recipes'].get(role)
+                w.apply_recipe(ang_recipe or cur_job['readers'][role], remap_current_data=False, show_message=False)
+                if ang_recipe is None:
+                    w.pending_recipe = None
+                if not w.load_path(source) or w.import_info.get('mapping_required'):
+                    raise ValueError(f'{LABELS[role]}：文件需要明确的列映射。')
+                if ang_recipe is not None:
+                    for axis in 'xyz':
+                        column = ang_recipe['column_mapping'].get(f'{axis}_col')
+                        if column not in w.absolute_raw_df.columns:
+                            raise ValueError(f'{LABELS[role]}：Recipe 所需源列 {column!r} 缺失。')
+                    replay = getattr(w, '_last_deletion_replay', {})
+                    if replay.get('status') not in (None, 'empty', 'ok', 'pending'):
+                        raise ValueError(f'{LABELS[role]}：Recipe 手动删除未能重放。')
+                record = w._current_gap_record()
+                if record['metric_quality'].get('estimated'):
+                    raise ValueError(f'{LABELS[role]}：四层膜厚计算需要全量测点。')
+                metrics = w.compute_plane_metrics(record['x'], record['y'], record['z'])
+                fits[role] = dict(rx_urad=metrics['rx'], ry_urad=metrics['ry'], points=record['n'])
+                source_recipes[role] = record['single_recipe']
+            cur_progress(95, '计算四层膜厚 Rx/Ry 分量差')
+            angles = {key: fits[four][key] - fits[three][key] - fits[msd][key]
+                      for key in ('rx_urad', 'ry_urad')}
+            return dict(status='success', angles=angles, fits=fits, source_recipes=plain(source_recipes))
+
+        if cur_stage in VIG_STAGES:
+            from importlib import import_module
+            z_role = ZLOW_ROLES[cur_stage]
+            z_low_record = None
+            if z_role in cur_files:
+                cur_progress(12, f'读取 {LABELS[z_role]} · {Path(cur_files[z_role]).name}')
+                w_z = get_window(z_role)
+                z_single = (cur_job.get('role_recipes') or {}).get(z_role)
+                if z_single is not None:
+                    w_z.apply_recipe(deepcopy(z_single), remap_current_data=False, show_message=False)
+                    if not w_z.load_path(cur_files[z_role]) or w_z.import_info.get('mapping_required'):
+                        raise ValueError(f'{LABELS[z_role]}：Recipe 无法匹配该文件。')
+                else:
+                    w_z.apply_recipe(cur_job['readers'][z_role], remap_current_data=False, show_message=False)
+                    w_z.pending_recipe = None
+                    if not w_z.load_path(cur_files[z_role]) or w_z.import_info.get('mapping_required'):
+                        raise ValueError(f'{LABELS[z_role]}：文件需要明确的列映射。')
+                z_low_record = w_z._current_gap_record()
+
+            w = get_window(cur_stage)
+            module = w._vig_composite_module()
+            engine = import_module('.engine', type(module).__module__.rpartition('.')[0])
+            snapshot_dir = Path(cur_job.get('snapshot_dir') or cur_output)
+            saved = load_snapshot(snapshot_dir)
+            if 'correspondence' not in saved or 'records' not in saved:
+                raise ValueError('三层膜厚快照缺少点对应关系，请重新运行三层膜厚阶段。')
+            inputs = engine.reuse_thickness_inputs(saved['records'], saved['correspondence'])
+            if z_low_record is not None:
+                inputs['z_low'] = z_low_record
+            config = cur_job['config']
+            result = module.compute_snapshot(inputs, config, progress=cur_progress)
+            frame = pd.DataFrame({'X': result['x'], 'Y': result['y'], 'Z': np.asarray(result['image']) * .001,
+                                  'VIG_up_um': result['vig_up'], 'VIG_low_um': result['vig_low'],
+                                  'z_low_um': result.get('z_low'), 'z_img_um': result.get('z_img'),
+                                  'z_img2low_um': result.get('z_img2low')})
+            plane = result.get('plane') or {}
+            vig_summary = dict(
+                rx_urad=float(plane.get('rx', 0.0)) * 1e6,
+                ry_urad=float(plane.get('ry', 0.0)) * 1e6,
+                rms_um=float(plane.get('rms', 0.0)) * 1e6,
+                std3_um=float(plane.get('std3', 0.0)) * 1e6,
+                p97_half_um=float(plane.get('p97_half', 0.0)) * 1e6,
+                n_points=int(result.get('n_points', len(frame))),
+                n_errors=int(result.get('n_errors', 0)),
+                z_low_source=result.get('z_low_source', 'zero'),
+            )
+            vig_report_written = False
+            try:
+                module.result = result
+                figure = module._render_vig_report_figure()
+                try:
+                    figure.savefig(cur_output / 'vig_report.png', dpi=180, facecolor='white',
+                                   bbox_inches='tight', pad_inches=0.2)
+                    vig_report_written = True
+                finally:
+                    figure.clear()
+            except Exception:
+                vig_report_written = False
+            meta = {key: result.get(key) for key in ('plane', 'n_errors', 'errors', 'stage_counts', 'input_traces',
+                                                     'matching_mode', 'thickness_reuse', 'matching_diagnostic',
+                                                     'z_low_source', 'z_low_description')}
+            meta.update(config=config, image_unit='mm', coordinate_sign='保留原始 image 符号；拟合使用 z_img (= -image)',
+                        vig_summary=vig_summary, vig_report_written=vig_report_written)
+            quality = result.get('metric_quality')
+        else:
+            roles = cur_job['dependencies']
+            mapped = dict(zip(('stack', 'base1', 'base2'), (cur_files[r] for r in roles)))
+            if recipe:
+                prepared_recipe = deepcopy(thickness_recipe(recipe))
+                if cur_job['zero_xy']:
+                    prepared_recipe['roles'] = {
+                        role: centered_recipe(single) for role, single in prepared_recipe['roles'].items()}
+                result, records, registration, warnings = execute_group(
+                    prepared_recipe, mapped, cur_output, cur_progress, thickness_payload_only=True)
+                meta = {'recipe': recipe, 'registration': registration, 'warnings': warnings}
+            else:
+                records = {}
+                role_recipes = cur_job.get('role_recipes') or {}
+                reg_mode = str(cur_job.get('registration_mode') or 'none')
+                for physical_role, (role, source) in zip(roles, mapped.items()):
+                    cur_progress(5, f'读取 {LABELS[physical_role]} · {Path(source).name}')
+                    w = get_window(role)
+                    single = role_recipes.get(physical_role)
+                    if single is not None:
+                        effective_single = centered_recipe(single) if cur_job['zero_xy'] else deepcopy(single)
+                        w.apply_recipe(effective_single, remap_current_data=False, show_message=False)
+                        if not w.load_path(source) or w.import_info.get('mapping_required'):
+                            raise ValueError(f'{LABELS[physical_role]}：Recipe 无法匹配该文件。')
+                    else:
+                        w.apply_recipe(cur_job['readers'][physical_role], remap_current_data=False, show_message=False)
+                        w.pending_recipe = None
+                        if not w.load_path(source) or w.import_info.get('mapping_required'):
+                            raise ValueError(f'{role}：文件需要明确的列映射。')
+                        if cur_job['zero_xy']:
+                            # Import's reset_all clears pose operations in direct mode.
+                            # Apply the scan-wide origin before taking the layer snapshot.
+                            w.transform_pipeline = centered_recipe(
+                                {'transform_pipeline': w.transform_pipeline})['transform_pipeline']
+                            w.update_analysis()
+                    records[role] = w._current_gap_record()
+                    if records[role]['metric_quality'].get('estimated'):
+                        raise ValueError('膜厚计算需要全量测点。')
+                tolerance = cur_job['gap_tolerance_mm']
+                registration_results = {}
+                if reg_mode == 'auto':
+                    w_reg = get_window('reg')
+                    cur_progress(65, '正在执行自动 XY 配准')
+                    registration_results = w_reg._auto_registration_payload(
+                        records['stack'], records['base1'], records.get('base2'),
+                        tolerance, cur_progress, threading.Event(),
+                    )
+                    for reg_role, proposal in registration_results.items():
+                        if not proposal.get('accepted'):
+                            raise ValueError(f'{reg_role} 自动配准未接受：{proposal.get("reason", "unknown")}')
+                        records[reg_role].update(
+                            offset_x=float(proposal['offset_x']),
+                            offset_y=float(proposal['offset_y']),
+                            registration_mode='auto',
+                        )
+                result = Workspace._compute_gap_payload(records['stack'], records['base1'], records['base2'],
+                                                        tolerance, cur_progress, threading.Event())
+                mode_label = '单层Recipe' if any(r in role_recipes for r in roles) else '直接相减'
+                if reg_mode == 'auto':
+                    mode_label += '+自动配准'
+                meta = {'mode': mode_label, 'tolerance_mm': tolerance, 'registration_mode': reg_mode,
+                        'registration': registration_results}
+            if cur_stage in THREE_STAGES:
+                cur_progress(95, '保存三层配准快照')
+                for record in records.values():
+                    record.pop('_gap_xy_tree', None)
+                meta['has_z_down'] = 'z_down' in records['stack']
+                save_snapshot(cur_output, dict(records=records, correspondence=result['correspondence']))
+            frame = pd.DataFrame({'X': result['x'], 'Y': result['y'], 'Z': result['z'], **result['details']})
+            meta['source_recipes'] = {role: record['single_recipe'] for role, record in zip(roles, records.values())}
+            meta.update(metrics=result['plane_metrics'], formula=' − '.join(LABELS[r] for r in roles),
+                        inputs=result['input_traces'], matched_points=len(result['z']),
+                        stack_points=records['stack']['n'],
+                        xy_origin_method='scan_bbox_center' if cur_job['zero_xy'] else 'unchanged',
+                        xy_zero_offsets_mm={r: rec['xy_zero_offset_mm'] for r, rec in zip(roles, records.values())
+                                            if 'xy_zero_offset_mm' in rec})
+            quality = {'estimated': any(r['metric_quality'].get('estimated') for r in records.values())}
+        cur_progress(98, f'写入结果 CSV（{len(frame):,} 点）')
+        frame.to_csv(cur_output / 'points.csv', index=False)
+        cur_progress(99, '整理结果追溯信息')
+        details = result_details(quality, plain(meta))
+        return {'status': 'success', 'details': details}
+
+    try:
+        if stage == 'reports':
+            from .dialog_paths import compact_report_stem
+            owner = get_window(stage)
             cached_map = job.get('cached_entries') or {}
             to_render_indices = []
             to_render_entries = []
@@ -428,220 +651,79 @@ def execute_stage(job, files, output, progress):
                 writer.writerows(final_rows)
             attachments.append(('summary.csv', summary_path))
 
-            variants={}
-            for item in job.get('variants',[]):
-                variants.setdefault(item['stage'],[]).append(WorkspaceFile(
-                    Path(item['path']),recipe=item['recipe'],reader=item['reader']))
-            for context,items in variants.items():
-                variant_output=output/'stage-reports'/context
+            variants = {}
+            for item in job.get('variants', []):
+                variants.setdefault(item['stage'], []).append(WorkspaceFile(
+                    Path(item['path']), recipe=item['recipe'], reader=item['reader']))
+            for context, items in variants.items():
+                variant_output = output / 'stage-reports' / context
                 variant_output.mkdir(parents=True)
-                _,extra=owner._render_workspace_attachments(items,variant_output,True,True,
-                                                          report_progress=progress)
-                for name,path in extra:
-                    archive_name=(f'reports/by-stage/{context}/'+Path(name).name
-                                  if name.startswith('reports/') else f'summary-by-stage/{context}.csv')
-                    attachments.append((archive_name,path))
+                _, extra = owner._render_workspace_attachments(items, variant_output, True, True,
+                                                               report_progress=progress)
+                for name, path in extra:
+                    archive_name = (f'reports/by-stage/{context}/' + Path(name).name
+                                    if name.startswith('reports/') else f'summary-by-stage/{context}.csv')
+                    attachments.append((archive_name, path))
             payload = {'status': 'success', 'recipes': final_recipes,
                        'summary_rows': final_rows,
                        'rendered_indices': to_render_indices,
-                       'attachments': [(name,path.relative_to(output).as_posix()) for name,path in attachments]}
-            (output/'run.json').write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False),
-                                          encoding='utf-8')
-        finally:
-            owner.close()
-        return
+                       'attachments': [(name, path.relative_to(output).as_posix()) for name, path in attachments]}
+            (output / 'run.json').write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False),
+                                             encoding='utf-8')
+            return
 
-    if stage in ANGLE_STAGES:
-        fits = {}
-        source_recipes = {}
-        four, three, msd = ANGLE_STAGES[stage]
-        for index, role in enumerate(ANGLE_STAGES[stage]):
-            source = files[role]
-            progress(index * 30, f'独立拟合 {LABELS[role]} · {Path(source).name}')
-            w = window(role)
-            try:
-                recipe = job['angle_recipes'].get(role)
-                w.apply_recipe(recipe or job['readers'][role], remap_current_data=False, show_message=False)
-                if recipe is None:
-                    w.pending_recipe = None
-                if not w.load_path(source) or w.import_info.get('mapping_required'):
-                    raise ValueError(f'{LABELS[role]}：文件需要明确的列映射。')
-                if recipe is not None:
-                    for axis in 'xyz':
-                        column = recipe['column_mapping'].get(f'{axis}_col')
-                        if column not in w.absolute_raw_df.columns:
-                            raise ValueError(f'{LABELS[role]}：Recipe 所需源列 {column!r} 缺失。')
-                    replay = getattr(w, '_last_deletion_replay', {})
-                    if replay.get('status') not in (None, 'empty', 'ok', 'pending'):
-                        raise ValueError(f'{LABELS[role]}：Recipe 手动删除未能重放。')
-                record = w._current_gap_record()
-                if record['metric_quality'].get('estimated'):
-                    raise ValueError(f'{LABELS[role]}：四层膜厚计算需要全量测点。')
-                metrics = w.compute_plane_metrics(record['x'], record['y'], record['z'])
-                fits[role] = dict(rx_urad=metrics['rx'], ry_urad=metrics['ry'], points=record['n'])
-                source_recipes[role]=record['single_recipe']
-            finally:
-                w.close()
-        progress(95, '计算四层膜厚 Rx/Ry 分量差')
-        angles = {key: fits[four][key] - fits[three][key] - fits[msd][key]
-                  for key in ('rx_urad', 'ry_urad')}
-        payload = dict(status='success', angles=angles, fits=fits,source_recipes=plain(source_recipes))
-        (output/'run.json').write_text(json.dumps(payload, ensure_ascii=False, allow_nan=False),
-                                      encoding='utf-8')
-        return
-
-    if stage in VIG_STAGES:
-        from importlib import import_module
-        w = window(stage)
-        try:
-            module = w._vig_composite_module()
-            engine = import_module('.engine', type(module).__module__.rpartition('.')[0])
-            saved = load_snapshot(output)
-            if 'correspondence' not in saved or 'records' not in saved:
-                raise ValueError('三层膜厚快照缺少点对应关系，请重新运行三层膜厚阶段。')
-            inputs = engine.reuse_thickness_inputs(saved['records'], saved['correspondence'])
-            z_role = ZLOW_ROLES[stage]
-            if z_role in files:
-                progress(12, f'读取 {LABELS[z_role]} · {Path(files[z_role]).name}')
-                w_z = window(z_role)
+        if stage == 'batch':
+            stage_specs = list(job.get('stages') or [])
+            total = max(1, len(stage_specs))
+            stage_results = {}
+            failed_stages = set()
+            for idx, spec in enumerate(stage_specs):
+                s = spec['stage']
+                base_pct = int(idx * 95 / total)
+                span_pct = max(1, int(95 / total))
+                if s in VIG_STAGES and VIG_STAGES[s] in failed_stages:
+                    reason = f'前置阶段 {LABELS[VIG_STAGES[s]]} 计算失败，已跳过。'
+                    stage_results[s] = {'status': 'failed', 'reason': reason}
+                    failed_stages.add(s)
+                    progress(base_pct + span_pct, f'__STAGE__:{s}:failed:{LABELS[s]} 跳过（前置失败）')
+                    continue
+                progress(base_pct, f'__STAGE__:{s}:running:正在计算 {LABELS[s]}')
+                stage_out = output / s
+                stage_out.mkdir(parents=True, exist_ok=True)
+                stage_job = dict(spec)
+                if s in VIG_STAGES:
+                    gap = VIG_STAGES[s]
+                    in_batch_snap = output / gap / 'snapshot.json'
+                    if in_batch_snap.exists():
+                        stage_job['snapshot_dir'] = str(output / gap)
                 try:
-                    z_single = (job.get('role_recipes') or {}).get(z_role)
-                    if z_single is not None:
-                        w_z.apply_recipe(deepcopy(z_single), remap_current_data=False, show_message=False)
-                        if not w_z.load_path(files[z_role]) or w_z.import_info.get('mapping_required'):
-                            raise ValueError(f'{LABELS[z_role]}：Recipe 无法匹配该文件。')
-                    else:
-                        w_z.apply_recipe(job['readers'][z_role], remap_current_data=False, show_message=False)
-                        w_z.pending_recipe = None
-                        if not w_z.load_path(files[z_role]) or w_z.import_info.get('mapping_required'):
-                            raise ValueError(f'{LABELS[z_role]}：文件需要明确的列映射。')
-                    inputs['z_low'] = w_z._current_gap_record()
-                finally:
-                    w_z.close()
-            config = job['config']
-            result = module.compute_snapshot(inputs, config, progress=progress)
-            frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':np.asarray(result['image'])*.001,
-                                  'VIG_up_um': result['vig_up'], 'VIG_low_um': result['vig_low'],
-                                  'z_low_um': result.get('z_low'), 'z_img_um': result.get('z_img'),
-                                  'z_img2low_um': result.get('z_img2low')})
-            plane = result.get('plane') or {}
-            vig_summary = dict(
-                rx_urad=float(plane.get('rx', 0.0)) * 1e6,
-                ry_urad=float(plane.get('ry', 0.0)) * 1e6,
-                rms_um=float(plane.get('rms', 0.0)) * 1e6,
-                std3_um=float(plane.get('std3', 0.0)) * 1e6,
-                p97_half_um=float(plane.get('p97_half', 0.0)) * 1e6,
-                n_points=int(result.get('n_points', len(frame))),
-                n_errors=int(result.get('n_errors', 0)),
-                z_low_source=result.get('z_low_source', 'zero'),
-            )
-            vig_report_written = False
-            try:
-                module.result = result
-                figure = module._render_vig_report_figure()
-                try:
-                    figure.savefig(output / 'vig_report.png', dpi=180, facecolor='white',
-                                   bbox_inches='tight', pad_inches=0.2)
-                    vig_report_written = True
-                finally:
-                    figure.clear()
-            except Exception:
-                vig_report_written = False
-            meta = {key:result.get(key) for key in ('plane','n_errors','errors','stage_counts','input_traces','matching_mode','thickness_reuse','matching_diagnostic','z_low_source','z_low_description')}
-            meta.update(config=config, image_unit='mm', coordinate_sign='保留原始 image 符号；拟合使用 z_img (= -image)',
-                        vig_summary=vig_summary, vig_report_written=vig_report_written)
-            quality = result.get('metric_quality')
-        finally:
-            w.close()
-    else:
-        roles = job['dependencies']
-        mapped = dict(zip(('stack','base1','base2'), (files[r] for r in roles)))
-        if recipe:
-            prepared_recipe = deepcopy(thickness_recipe(recipe))
-            if job['zero_xy']:
-                prepared_recipe['roles'] = {
-                    role: centered_recipe(single) for role, single in prepared_recipe['roles'].items()}
-            result, records, registration, warnings = execute_group(
-                prepared_recipe, mapped, output, progress, thickness_payload_only=True)
-            meta = {'recipe':recipe, 'registration':registration, 'warnings':warnings}
-        else:
-            records = {}
-            role_recipes = job.get('role_recipes') or {}
-            reg_mode = str(job.get('registration_mode') or 'none')
-            for physical_role, (role, source) in zip(roles, mapped.items()):
-                progress(5, f'读取 {LABELS[physical_role]} · {Path(source).name}')
-                w = window(role)
-                try:
-                    single = role_recipes.get(physical_role)
-                    if single is not None:
-                        effective_single = centered_recipe(single) if job['zero_xy'] else deepcopy(single)
-                        w.apply_recipe(effective_single, remap_current_data=False, show_message=False)
-                        if not w.load_path(source) or w.import_info.get('mapping_required'):
-                            raise ValueError(f'{LABELS[physical_role]}：Recipe 无法匹配该文件。')
-                    else:
-                        w.apply_recipe(job['readers'][physical_role], remap_current_data=False, show_message=False)
-                        w.pending_recipe = None
-                        if not w.load_path(source) or w.import_info.get('mapping_required'):
-                            raise ValueError(f'{role}：文件需要明确的列映射。')
-                        if job['zero_xy']:
-                            # Import's reset_all clears pose operations in direct mode.
-                            # Apply the scan-wide origin before taking the layer snapshot.
-                            w.transform_pipeline = centered_recipe(
-                                {'transform_pipeline': w.transform_pipeline})['transform_pipeline']
-                            w.update_analysis()
-                    records[role] = w._current_gap_record()
-                    if records[role]['metric_quality'].get('estimated'):
-                        raise ValueError('膜厚计算需要全量测点。')
-                finally:
-                    w.close()
-            tolerance = job['gap_tolerance_mm']
-            registration_results = {}
-            if reg_mode == 'auto':
-                w_reg = window('reg')
-                try:
-                    progress(65, '正在执行自动 XY 配准')
-                    registration_results = w_reg._auto_registration_payload(
-                        records['stack'], records['base1'], records.get('base2'),
-                        tolerance, progress, threading.Event(),
+                    res = _run_one_stage(
+                        s,
+                        stage_job,
+                        spec['files'],
+                        stage_out,
+                        lambda v, m, bp=base_pct, sp=span_pct: progress(bp + int(v * sp / 100), m),
                     )
-                    for reg_role, proposal in registration_results.items():
-                        if not proposal.get('accepted'):
-                            raise ValueError(f'{reg_role} 自动配准未接受：{proposal.get("reason", "unknown")}')
-                        records[reg_role].update(
-                            offset_x=float(proposal['dx']),
-                            offset_y=float(proposal['dy']),
-                            registration_mode='auto',
-                        )
-                finally:
-                    w_reg.close()
-            result = Workspace._compute_gap_payload(records['stack'],records['base1'],records['base2'],
-                                                    tolerance, progress, threading.Event())
-            mode_label = '单层Recipe' if any(r in role_recipes for r in roles) else '直接相减'
-            if reg_mode == 'auto':
-                mode_label += '+自动配准'
-            meta = {'mode': mode_label, 'tolerance_mm': tolerance, 'registration_mode': reg_mode,
-                    'registration': registration_results}
-        if stage in THREE_STAGES:
-            progress(95, '保存三层配准快照')
-            for record in records.values():
-                record.pop('_gap_xy_tree',None)
-            meta['has_z_down'] = 'z_down' in records['stack']
-            save_snapshot(output, dict(records=records, correspondence=result['correspondence']))
-        frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':result['z'], **result['details']})
-        meta['source_recipes']={role:record['single_recipe'] for role,record in zip(roles,records.values())}
-        meta.update(metrics=result['plane_metrics'], formula=' − '.join(LABELS[r] for r in roles),
-                    inputs=result['input_traces'], matched_points=len(result['z']),
-                    stack_points=records['stack']['n'],
-                    xy_origin_method='scan_bbox_center' if job['zero_xy'] else 'unchanged',
-                    xy_zero_offsets_mm={r: rec['xy_zero_offset_mm'] for r,rec in zip(roles, records.values())
-                                        if 'xy_zero_offset_mm' in rec})
-        quality = {'estimated':any(r['metric_quality'].get('estimated') for r in records.values())}
-    progress(98, f'写入结果 CSV（{len(frame):,} 点）')
-    frame.to_csv(output/'points.csv',index=False)
-    progress(99, '整理结果追溯信息')
-    details = result_details(quality, plain(meta))
-    (output/'run.json').write_text(json.dumps({'status':'success','details':details},ensure_ascii=False),
-                                  encoding='utf-8')
+                    stage_results[s] = res
+                    progress(base_pct + span_pct, f'__STAGE__:{s}:done:{LABELS[s]} 计算完成')
+                except Exception as exc:
+                    failed_stages.add(s)
+                    stage_results[s] = {
+                        'status': 'failed',
+                        'reason': str(exc),
+                        'exception_type': type(exc).__name__,
+                        'matching_diagnostic': getattr(exc, 'matching_diagnostic', None),
+                    }
+                    progress(base_pct + span_pct, f'__STAGE__:{s}:failed:{LABELS[s]} 失败：{exc}')
+            payload = {'status': 'success', 'stage_results': plain(stage_results)}
+            (output / 'run.json').write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+            return
+
+        payload = _run_one_stage(stage, job, files, output, progress)
+        (output / 'run.json').write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+    finally:
+        if shared_holder[0] is not None:
+            shared_holder[0].close()
 
 
 def _entry_cache_key(entry):
@@ -652,17 +734,54 @@ def _entry_cache_key(entry):
     return json.dumps([entry.role, entry.path.name, sha, recipe_sig, reader_sig, result_sig], ensure_ascii=False)
 
 
-def checkpoint(folder, selections, plans, reader, config, stage, progress, cancel, *, gap_tolerance_mm=DEFAULT_GAP_TOLERANCE_UM / 1000,
-               zero_xy=False, angle_recipes=None, role_recipes=None, registration_mode='none'):
+def _copy_and_hash(path, dest, expected, check):
+    """Copy source file to dest in chunks while computing SHA-256 in a single disk read pass."""
+    hasher = hashlib.sha256()
+    with path.open('rb') as source, dest.open('wb') as destination:
+        while block := source.read(8 * 1024 * 1024):
+            check()
+            hasher.update(block)
+            destination.write(block)
+    digest = hasher.hexdigest()
+    if fingerprint(path) != tuple(expected):
+        raise ValueError(f'{path.name} 写入尚未完成。')
+    return digest
+
+
+def checkpoint_stages(
+    folder,
+    selections,
+    plans,
+    reader,
+    config,
+    stages,
+    progress,
+    cancel,
+    *,
+    gap_tolerance_mm=DEFAULT_GAP_TOLERANCE_UM / 1000,
+    zero_xy=False,
+    angle_recipes=None,
+    role_recipes=None,
+    registration_mode='none',
+    z_low_active_roles=None,
+):
+    """Execute one or more ready stages for one material in a single unpack + worker + zip cycle.
+
+    Caller holds the material lock. Preserves a prior released group before invalidation,
+    isolates per-stage failures so earlier succeeded stages are still saved, and returns
+    ``{'done': [...], 'failed': {stage: reason}}``.
+    """
     role_recipes = dict(role_recipes or {})
     angle_recipes = {**{r: role_recipes[r] for r in ANGLE_ROLES if r in role_recipes}, **(angle_recipes or {})}
     registration_mode = str(registration_mode or 'none')
-    """Caller holds the material lock. Preserve a prior released group before invalidation."""
+    stage_list = [s for s in (stages or ()) if s is not None]
     from .composite_runner import process_group
     from .workers import TaskCancelled
+
     def check():
         if cancel.is_set():
             raise TaskCancelled()
+
     target = group_path(folder)
     target.parent.mkdir(exist_ok=True)
     state = read_state(target)
@@ -670,10 +789,11 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
     if target.exists():
         progress(2, '解包并校验已有工作组')
         restored, _ = read_group(target, supported_suffixes(), check_cancel=check)
-        entries = {e.role:e for e in restored}
+        entries = {e.role: e for e in restored}
+
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         work = Path(tmp)
-        cache = work/'cache'
+        cache = work / 'cache'
         cache.mkdir()
         prev_reports_dir = work / 'prev-reports'
         prev_reports_dir.mkdir()
@@ -685,9 +805,9 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                 names_set = set(archive.namelist())
                 for gap in THREE_STAGES:
                     if gap in state['done']:
-                        (cache/gap).mkdir()
+                        (cache / gap).mkdir()
                         for name in CACHE:
-                            with archive.open(cache_member(gap, name)) as src, (cache/gap/name).open('wb') as dst:
+                            with archive.open(cache_member(gap, name)) as src, (cache / gap / name).open('wb') as dst:
                                 shutil.copyfileobj(src, dst)
                 for vig_stage in VIG_STAGES:
                     member = vig_report_member(vig_stage)
@@ -705,43 +825,57 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                     else:
                         prev_report_cache.pop(role_key, None)
 
+        prior_entries = dict(entries)
+        prior_sources = deepcopy(state['sources'])
+        newly_copied_roles = set()
         changed = set()
         for role, selection in selections.items():
             if selection is None:  # use the last confirmed, archived source
                 continue
+            newly_copied_roles.add(role)
             path, expected = selection
             path = Path(path)
             if fingerprint(path) != tuple(expected):
                 raise ValueError(f'{path.name} 已改变，请重新扫描。')
-            dest = work/role/path.name
-            dest.parent.mkdir()
+            dest = work / role / path.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
             progress(5, f'复制并校验输入 · {path.relative_to(folder)}')
-            with path.open('rb') as source, dest.open('wb') as destination:
-                while block := source.read(8 * 1024 * 1024):
-                    check()
-                    destination.write(block)
-            digest = sha256_file(dest,cancel_event=cancel)
-            if fingerprint(path) != tuple(expected) or sha256_file(path,cancel_event=cancel) != digest:
-                raise ValueError(f'{path.name} 写入尚未完成。')
-            old = state['sources'].get(role,{})
+            digest = _copy_and_hash(path, dest, expected, check)
+            old = state['sources'].get(role, {})
             relative = path.relative_to(folder).as_posix()
-            if (digest,relative) != (old.get('sha256'),old.get('relative',old.get('name'))):
+            if (digest, relative) != (old.get('sha256'), old.get('relative', old.get('name'))):
                 changed.add(role)
-            state['sources'][role] = dict(name=path.name,relative=relative,stamp=list(expected),sha256=digest,
+            state['sources'][role] = dict(name=path.name, relative=relative, stamp=list(expected), sha256=digest,
                                           original_path=str(path.resolve()))
-            entries[role] = WorkspaceFile(dest,reader=reader,sha256=digest,group=folder.name,role=role)
-        z_low_active_roles = {r for r in ZLOW_ROLES.values() if r in selections}
+            entries[role] = WorkspaceFile(dest, reader=reader, sha256=digest, group=folder.name, role=role)
+
+        if z_low_active_roles is not None:
+            effective_z_low_active = set(z_low_active_roles)
+        elif not stage_list:
+            effective_z_low_active = {r for r in ZLOW_ROLES.values() if r in selections}
+        else:
+            # Only infer z_low toggle for VIG stages actually being executed in this call;
+            # preserve existing z_low state for other completed VIG stages to avoid false invalidation.
+            effective_z_low_active = set()
+            for vs, zr in ZLOW_ROLES.items():
+                if vs in stage_list:
+                    if zr in selections:
+                        effective_z_low_active.add(zr)
+                elif state['done'].get(vs, {}).get('z_low_role_used'):
+                    effective_z_low_active.add(zr)
+
         invalid = changed_stages(state, changed, plans, gap_tolerance_mm, config,
                                  zero_xy, angle_recipes, reader=reader, folder=folder,
                                  role_recipes=role_recipes, registration_mode=registration_mode,
-                                 z_low_active_roles=z_low_active_roles)
+                                 z_low_active_roles=effective_z_low_active)
+
         def save(active):
             report_dir = Path(tempfile.mkdtemp(prefix='reports-', dir=work))
-            bindings,variants=report_recipe_bindings(entries,state,plans,angle_recipes)
-            for role,binding in bindings.items():
-                entries[role]=replace(entries[role],recipe=binding['recipe'])
-            report_variants=[dict(stage=v['stage'],path=str(entries[v['role']].path),
-                                 recipe=v['recipe'],reader=entries[v['role']].reader) for v in variants]
+            bindings, variants = report_recipe_bindings(entries, state, plans, angle_recipes)
+            for role, binding in bindings.items():
+                entries[role] = replace(entries[role], recipe=binding['recipe'])
+            report_variants = [dict(stage=v['stage'], path=str(entries[v['role']].path),
+                                    recipe=v['recipe'], reader=entries[v['role']].reader) for v in variants]
             entry_list = list(entries.values())
             report_inputs = [dict(path=str(e.path), recipe=e.recipe, reader=e.reader, result=e.result)
                              for e in entry_list]
@@ -811,12 +945,12 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                     )
             state['report_cache'] = new_report_cache
             state['reports_included'] = True
-            state['source_report_version']=SOURCE_REPORT_VERSION
-            state['source_report_stages']={role:item['stage'] for role,item in bindings.items()}
-            manifest = work/STATE
-            manifest.write_text(json.dumps(state,ensure_ascii=False),encoding='utf-8')
-            attachments = [(STATE,manifest)]
-            attachments.extend((name, report_dir/filename) for name, filename in rendered['attachments'])
+            state['source_report_version'] = SOURCE_REPORT_VERSION
+            state['source_report_stages'] = {role: item['stage'] for role, item in bindings.items()}
+            manifest = work / STATE
+            manifest.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+            attachments = [(STATE, manifest)]
+            attachments.extend((name, report_dir / filename) for name, filename in rendered['attachments'])
             for vig_stage in VIG_STAGES:
                 vig_png = vig_reports_dir / f'{vig_stage}.png'
                 if vig_stage in state['done'] and vig_png.exists():
@@ -833,7 +967,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                         for role in angle_roles]
                 formula = ' − '.join(LABELS[role] for role in angle_roles)
                 rows.append(dict(role=formula, **angular['angles']))
-                angular_file = work/(LABELS[angle_stage].replace('/', '')+'.csv')
+                angular_file = work / (LABELS[angle_stage].replace('/', '') + '.csv')
                 pd.DataFrame(rows).fillna('').to_csv(angular_file, index=False, encoding='utf-8-sig')
                 attachments.append((angular_file.name, angular_file))
                 angles = angular['angles']
@@ -843,130 +977,223 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                         angles['rx_urad'], angles['ry_urad'], '', '', '', '', '', '独立拟合角度差'))
             for gap in THREE_STAGES:
                 if gap in state['done']:
-                    attachments.extend((cache_member(gap,n),cache/gap/n) for n in CACHE)
+                    attachments.extend((cache_member(gap, n), cache / gap / n) for n in CACHE)
             progress(95, f'压缩并写入工作组 · {target.name}')
-            write_group(target,archived,list(entries).index(active),
-                        attachments=attachments,check_cancel=check)
+            write_group(target, archived, list(entries).index(active),
+                        attachments=attachments, check_cancel=check)
+
         if invalid:
-            history = target.parent/'历史版本'
+            history = target.parent / '历史版本'
             history.mkdir(exist_ok=True)
             progress(8, '备份上一版工作组')
-            shutil.copyfile(target,history/(folder.name+'_'+uuid.uuid4().hex+'.zip'))
+            shutil.copyfile(target, history / (folder.name + '_' + uuid.uuid4().hex + '.zip'))
             for k in invalid:
-                entries.pop(k,None)
+                entries.pop(k, None)
                 state['done'].pop(k, None)
                 prev_report_cache.pop(k, None)
                 (vig_reports_dir / f'{k}.png').unlink(missing_ok=True)
             state['plans'].update(plans)
-            if stage is None and entries:
+            if not stage_list and entries:
                 save(next(iter(entries)))
         if state['done'] and not reports_current(state) and target.exists() and not invalid:
-            history=target.parent/'历史版本'
+            history = target.parent / '历史版本'
             history.mkdir(exist_ok=True)
-            shutil.copyfile(target,history/(folder.name+'_报告参数修复前_'+uuid.uuid4().hex+'.zip'))
-        if stage is None:
+            shutil.copyfile(target, history / (folder.name + '_报告参数修复前_' + uuid.uuid4().hex + '.zip'))
+        if not stage_list:
             if entries and not invalid:
                 save(next(reversed(entries)))
-            return
-        run = work/'run'
+            return {'done': [], 'failed': {}}
+
+        run = work / 'run'
         run.mkdir()
-        deps = stage_dependencies(stage)
-        files = {k:str(entries[k].path) for k in deps}
-        readers = {k:entries[k].reader for k in deps}
-        z_role = ZLOW_ROLES.get(stage)
-        use_z_low_role = bool(z_role and z_role in selections and z_role in entries)
-        if use_z_low_role:
-            files[z_role] = str(entries[z_role].path)
-            readers[z_role] = entries[z_role].reader
-        if stage in VIG_STAGES:
-            gap = VIG_STAGES[stage]
-            if gap not in state['done']:
-                raise ValueError('请先完成三层膜厚。')
-            for n in CACHE:
-                shutil.copyfile(cache/gap/n,run/n)
-        job = dict(stage=stage,recipe=plans.get(stage),gap_tolerance_mm=gap_tolerance_mm,
-                   readers=readers,config=config, dependencies=deps,
-                   zero_xy=zero_xy, angle_recipes=angle_recipes,
-                   role_recipes=role_recipes, registration_mode=registration_mode)
-        progress(10, '启动独立计算进程')
-        try:
-            result = process_group(job,files,run,lambda value,message:progress(10+int(value*.84),message),
-                                   cancel,worker='vig_automation',idle_timeout=300)
-        except Exception:
-            report_path=run/'run.json'
-            if report_path.exists():
-                failure=json.loads(report_path.read_text(encoding='utf-8'))
-                diagnostic=failure.get('matching_diagnostic')
-                if diagnostic:
-                    diagnostic=deepcopy(diagnostic)
-                    diagnostic['calculation_error']=str(failure.get('reason','')).split('\n\n',1)[0]
-                    # Keep bounded diagnostics after the temporary worker directory is removed.
-                    from .recipe_library import atomic_json
-                    destination=target.parent/('VIG匹配诊断_'+stage+'_'+uuid.uuid4().hex[:8]+'.json')
-                    try:
-                        atomic_json(destination,diagnostic)
-                        progress(95,'匹配诊断已保存到本地：'+str(destination))
-                    except OSError as error:
-                        progress(95,'匹配诊断未能保存：'+str(error))
-            raise
-        if stage in ANGLE_STAGES:
-            done_info = dict(estimated=False, partial=False, warning='',
-                             angles=result['angles'], fits=result['fits'],source_recipes=result.get('source_recipes',{}),
-                             dependencies=list(deps), angle_recipes={r: angle_recipes[r] for r in deps if r in angle_recipes},
-                             sources={role: {**state['sources'][role],
-                                 'relative':state['sources'][role].get('relative', entries[role].path.name)}
-                                      for role in deps})
-            if any(r not in angle_recipes for r in deps):
-                done_info['direct_reader'] = reader_signature(reader)
-            state['done'][stage] = done_info
-            save(deps[0])
-            return
-        if stage in THREE_STAGES:
-            (cache/stage).mkdir(exist_ok=True)
-            for n in CACHE:
-                shutil.copyfile(run/n,cache/stage/n)
-        if stage in VIG_STAGES and (run / 'vig_report.png').exists():
-            shutil.copyfile(run / 'vig_report.png', vig_reports_dir / f'{stage}.png')
-        path = work/(LABELS[stage]+'.csv')
-        (run/'points.csv').rename(path)
-        result['details']['metadata']['source_names'] = {k:state['sources'][k]['name'] for k in deps}
-        result['details']['metadata']['source_paths'] = {
-            k:state['sources'][k].get('relative', state['sources'][k]['name']) for k in deps}
-        result['details']['metadata']['source_sha256'] = {k:state['sources'][k]['sha256'] for k in deps}
-        entries[stage] = WorkspaceFile(path,reader=result_reader(),result=result['details'],
-                                       group=folder.name,role=stage)
-        quality = result['details']['quality']
-        state['done'][stage] = dict(estimated=bool(quality.get('estimated')),
-                                    partial=bool(quality.get('partial')),
-                                    warning=quality.get('warning',''),
-                                    dependencies=list(deps), zero_xy=zero_xy, xy_origin_method='scan_bbox_center')
-        if stage in THREE_STAGES:
-            state['done'][stage]['correspondence_version']=1
-            state['done'][stage]['z_down_checked'] = True
-            state['done'][stage]['has_z_down'] = bool(result['details']['metadata'].get('has_z_down'))
-        if stage in STAGES:
-            state.setdefault('gap_tolerances_mm', {})[stage] = gap_tolerance_mm
-            metadata = result['details']['metadata']
-            state['done'][stage].update(source_recipes=metadata.get('source_recipes',{}),
-                                        mean_mm=metadata['metrics']['mean_z'],
-                                        matched_points=metadata['matched_points'],
-                                        stack_points=metadata['stack_points'])
-            if plans.get(stage) is None:
-                state['done'][stage]['role_recipes'] = {r: role_recipes[r] for r in deps if r in role_recipes}
-                state['done'][stage]['registration_mode'] = registration_mode
-                if any(r not in role_recipes for r in deps):
-                    state['done'][stage]['direct_reader'] = reader_signature(reader)
-        state['plans'].update(plans)
-        if stage in VIG_STAGES:
-            state['done'][stage]['vig_config'] = config
-            state['done'][stage]['vig_engine_version'] = VIG_ZLOW_SCHEMA_VERSION
-            state['done'][stage]['z_low_role_used'] = use_z_low_role
+        stage_specs = []
+        pre_failed = {}
+        scheduled_before = set()
+        stage_z_low_used = {}
+        for s in stage_list:
+            deps = stage_dependencies(s)
+            if s in VIG_STAGES:
+                gap = VIG_STAGES[s]
+                if gap not in state['done'] and gap not in scheduled_before:
+                    pre_failed[s] = '请先完成三层膜厚。'
+                    continue
+            files = {k: str(entries[k].path) for k in deps}
+            readers = {k: entries[k].reader for k in deps}
+            z_role = ZLOW_ROLES.get(s)
+            use_z_low_role = bool(z_role and z_role in effective_z_low_active and z_role in entries)
+            stage_z_low_used[s] = use_z_low_role
             if use_z_low_role:
-                state['done'][stage]['z_low_recipe'] = role_recipes.get(z_role)
-            vig_summary = result['details']['metadata'].get('vig_summary')
-            if vig_summary:
-                state['done'][stage]['vig_summary'] = vig_summary
-        save(stage)
+                files[z_role] = str(entries[z_role].path)
+                readers[z_role] = entries[z_role].reader
+            stage_dir = run / s
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            if s in VIG_STAGES:
+                gap = VIG_STAGES[s]
+                if gap in state['done'] and (cache / gap / CACHE[0]).exists():
+                    for n in CACHE:
+                        shutil.copyfile(cache / gap / n, stage_dir / n)
+            stage_specs.append(dict(
+                stage=s,
+                recipe=plans.get(s),
+                gap_tolerance_mm=gap_tolerance_mm,
+                readers=readers,
+                config=config,
+                dependencies=deps,
+                zero_xy=zero_xy,
+                angle_recipes=angle_recipes,
+                role_recipes=role_recipes,
+                registration_mode=registration_mode,
+                files=files,
+            ))
+            scheduled_before.add(s)
+
+        succeeded = []
+        failed = dict(pre_failed)
+        last_active = None
+        if stage_specs:
+            progress(10, f'启动常驻计算进程（共 {len(stage_specs)} 个阶段）')
+            batch_result = process_group(
+                dict(stage='batch', stages=stage_specs),
+                {},
+                run,
+                lambda value, message: progress(10 + int(value * .84), message),
+                cancel,
+                worker='vig_automation',
+                idle_timeout=300,
+            )
+            stage_results = batch_result.get('stage_results') or {}
+            for spec in stage_specs:
+                s = spec['stage']
+                deps = spec['dependencies']
+                res = stage_results.get(s) or {'status': 'failed', 'reason': '阶段未返回结果'}
+                if res.get('status') != 'success':
+                    failed[s] = str(res.get('reason') or '阶段计算失败')
+                    diagnostic = res.get('matching_diagnostic')
+                    if diagnostic:
+                        diagnostic = deepcopy(diagnostic)
+                        diagnostic['calculation_error'] = failed[s].split('\n\n', 1)[0]
+                        from .recipe_library import atomic_json
+                        destination = target.parent / ('VIG匹配诊断_' + s + '_' + uuid.uuid4().hex[:8] + '.json')
+                        try:
+                            atomic_json(destination, diagnostic)
+                            progress(95, '匹配诊断已保存到本地：' + str(destination))
+                        except OSError as error:
+                            progress(95, '匹配诊断未能保存：' + str(error))
+                    continue
+
+                stage_dir = run / s
+                if s in ANGLE_STAGES:
+                    done_info = dict(
+                        estimated=False, partial=False, warning='',
+                        angles=res['angles'], fits=res['fits'], source_recipes=res.get('source_recipes', {}),
+                        dependencies=list(deps), angle_recipes={r: angle_recipes[r] for r in deps if r in angle_recipes},
+                        sources={role: {**state['sources'][role],
+                                        'relative': state['sources'][role].get('relative', entries[role].path.name)}
+                                 for role in deps},
+                    )
+                    if any(r not in angle_recipes for r in deps):
+                        done_info['direct_reader'] = reader_signature(reader)
+                    state['done'][s] = done_info
+                    last_active = deps[0]
+                    succeeded.append(s)
+                    continue
+
+                if s in THREE_STAGES:
+                    (cache / s).mkdir(exist_ok=True)
+                    for n in CACHE:
+                        shutil.copyfile(stage_dir / n, cache / s / n)
+                if s in VIG_STAGES and (stage_dir / 'vig_report.png').exists():
+                    shutil.copyfile(stage_dir / 'vig_report.png', vig_reports_dir / f'{s}.png')
+                path = work / (LABELS[s] + '.csv')
+                (stage_dir / 'points.csv').rename(path)
+                res['details']['metadata']['source_names'] = {k: state['sources'][k]['name'] for k in deps}
+                res['details']['metadata']['source_paths'] = {
+                    k: state['sources'][k].get('relative', state['sources'][k]['name']) for k in deps}
+                res['details']['metadata']['source_sha256'] = {k: state['sources'][k]['sha256'] for k in deps}
+                entries[s] = WorkspaceFile(path, reader=result_reader(), result=res['details'],
+                                           group=folder.name, role=s)
+                quality = res['details']['quality']
+                state['done'][s] = dict(
+                    estimated=bool(quality.get('estimated')),
+                    partial=bool(quality.get('partial')),
+                    warning=quality.get('warning', ''),
+                    dependencies=list(deps), zero_xy=zero_xy, xy_origin_method='scan_bbox_center',
+                )
+                if s in THREE_STAGES:
+                    state['done'][s]['correspondence_version'] = 1
+                    state['done'][s]['z_down_checked'] = True
+                    state['done'][s]['has_z_down'] = bool(res['details']['metadata'].get('has_z_down'))
+                if s in STAGES:
+                    state.setdefault('gap_tolerances_mm', {})[s] = gap_tolerance_mm
+                    metadata = res['details']['metadata']
+                    state['done'][s].update(
+                        source_recipes=metadata.get('source_recipes', {}),
+                        mean_mm=metadata['metrics']['mean_z'],
+                        matched_points=metadata['matched_points'],
+                        stack_points=metadata['stack_points'],
+                    )
+                    if plans.get(s) is None:
+                        state['done'][s]['role_recipes'] = {r: role_recipes[r] for r in deps if r in role_recipes}
+                        state['done'][s]['registration_mode'] = registration_mode
+                        if any(r not in role_recipes for r in deps):
+                            state['done'][s]['direct_reader'] = reader_signature(reader)
+                state['plans'].update(plans)
+                if s in VIG_STAGES:
+                    z_role = ZLOW_ROLES[s]
+                    use_z = bool(stage_z_low_used.get(s, False))
+                    state['done'][s]['vig_config'] = config
+                    state['done'][s]['vig_engine_version'] = VIG_ZLOW_SCHEMA_VERSION
+                    state['done'][s]['z_low_role_used'] = use_z
+                    if use_z:
+                        state['done'][s]['z_low_recipe'] = role_recipes.get(z_role)
+                    vig_summary = res['details']['metadata'].get('vig_summary')
+                    if vig_summary:
+                        state['done'][s]['vig_summary'] = vig_summary
+                last_active = s
+                succeeded.append(s)
+
+        if failed:
+            kept_roles = set()
+            for done_stage, done_info in state['done'].items():
+                kept_roles.update(stage_dependencies(done_stage))
+                zr = ZLOW_ROLES.get(done_stage)
+                if zr and done_info.get('z_low_role_used'):
+                    kept_roles.add(zr)
+            for role in newly_copied_roles:
+                if role not in kept_roles:
+                    if role in prior_entries:
+                        entries[role] = prior_entries[role]
+                    else:
+                        entries.pop(role, None)
+                    if role in prior_sources:
+                        state['sources'][role] = prior_sources[role]
+                    else:
+                        state['sources'].pop(role, None)
+
+        if succeeded or invalid or (state['done'] and not reports_current(state)):
+            active_key = last_active if (last_active and last_active in entries) else (next(reversed(entries)) if entries else None)
+            if active_key is not None:
+                save(active_key)
+        return {'done': succeeded, 'failed': failed}
+
+
+def checkpoint(folder, selections, plans, reader, config, stage, progress, cancel, *, gap_tolerance_mm=DEFAULT_GAP_TOLERANCE_UM / 1000,
+               zero_xy=False, angle_recipes=None, role_recipes=None, registration_mode='none', z_low_active_roles=None):
+    """Single-stage checkpoint wrapper over checkpoint_stages() for backward compatibility."""
+    outcome = checkpoint_stages(
+        folder, selections, plans, reader, config,
+        [] if stage is None else [stage],
+        progress, cancel,
+        gap_tolerance_mm=gap_tolerance_mm,
+        zero_xy=zero_xy,
+        angle_recipes=angle_recipes,
+        role_recipes=role_recipes,
+        registration_mode=registration_mode,
+        z_low_active_roles=z_low_active_roles,
+    )
+    if stage is not None and stage in outcome['failed']:
+        raise ValueError(outcome['failed'][stage])
+    return outcome
 
 
 def parse_material_codes(text):
@@ -1044,17 +1271,21 @@ def run_material_once(
     gap_tolerance_mm=DEFAULT_GAP_TOLERANCE_UM / 1000,
     zero_xy=False,
     angle_recipes=None,
+    role_recipes=None,
+    registration_mode='none',
     candidate_policy='latest',
     progress=None,
     cancel=None,
 ):
-    """Headless single-shot orchestrator for one material directory with per-stage failure isolation."""
+    """Headless single-shot orchestrator for one material directory with multi-stage batching & failure isolation."""
     folder = Path(folder)
     keywords = dict(keywords or KEYWORDS)
     plans = dict(plans or {k: None for k in STAGES})
     reader = dict(reader or {'input': {}, 'units': {'x_unit': 'mm', 'y_unit': 'mm', 'z_unit': 'mm'},
                              'large_file': {'auto_sample': False, 'mode': 'full'}})
-    angle_recipes = dict(angle_recipes or {})
+    role_recipes = dict(role_recipes or {})
+    angle_recipes = {**{r: role_recipes[r] for r in ANGLE_ROLES if r in role_recipes}, **(angle_recipes or {})}
+    registration_mode = str(registration_mode or 'none')
     progress = progress or (lambda *a: None)
     cancel = cancel or threading.Event()
 
@@ -1104,36 +1335,55 @@ def run_material_once(
                     raise ValueError(f'{path.name} 同时匹配 {LABELS[used[path]]} 和 {LABELS[role]}，请修改关键词。')
                 used[path] = role
 
-        dirty = changed_stages(state, changed, plans, gap_tolerance_mm, vig_config, zero_xy, angle_recipes,
-                               reader=reader, folder=folder)
+        z_low_active_roles = {r for r in ZLOW_ROLES.values() if r in selected}
+        dirty = changed_stages(
+            state, changed, plans, gap_tolerance_mm, vig_config, zero_xy, angle_recipes,
+            reader=reader, folder=folder, role_recipes=role_recipes,
+            registration_mode=registration_mode, z_low_active_roles=z_low_active_roles,
+        )
         done = {s for s in (*STAGES, *VIG_STAGES, *ANGLE_STAGES)
                 if s in state['done'] and s not in dirty and set(stage_dependencies(s)) <= available}
-        next_stage = next((k for k in STAGES if k not in done and k not in failed
-                           and set(stage_dependencies(k)) <= selected.keys()), None)
-        if next_stage is None and vig_config:
-            next_stage = next((k for k, gap in VIG_STAGES.items() if gap in done and k not in done and k not in failed
-                               and set(stage_dependencies(k)) <= selected.keys()), None)
-        if next_stage is None:
-            next_stage = next((k for k, roles in ANGLE_STAGES.items()
-                               if k not in done and k not in failed and set(roles) <= selected.keys()), None)
-        if next_stage is None and not dirty and not (state['done'] and not reports_current(state)):
+
+        # Collect all runnable stages in topological order for a single batched execution
+        batch_stages = []
+        for k in STAGES:
+            if k not in done and k not in failed and set(stage_dependencies(k)) <= selected.keys():
+                batch_stages.append(k)
+        if vig_config:
+            for k, gap in VIG_STAGES.items():
+                if (gap in done or gap in batch_stages) and k not in done and k not in failed and set(stage_dependencies(k)) <= selected.keys():
+                    batch_stages.append(k)
+        for k, roles in ANGLE_STAGES.items():
+            if k not in done and k not in failed and set(roles) <= selected.keys():
+                batch_stages.append(k)
+
+        needs_sync = bool(dirty or (state['done'] and not reports_current(state)))
+        if not batch_stages and not needs_sync:
             break
-        stage_selected = (
-            {r: selected[r] for r in stage_dependencies(next_stage) if r in selected}
-            if next_stage is not None else selected
-        )
+
+        if batch_stages:
+            needed_roles = set()
+            for s in batch_stages:
+                needed_roles.update(stage_dependencies(s))
+                z_r = ZLOW_ROLES.get(s)
+                if z_r and z_r in selected:
+                    needed_roles.add(z_r)
+            batch_selected = {r: selected[r] for r in needed_roles if r in selected}
+        else:
+            batch_selected = selected
+
         try:
-            checkpoint(folder, stage_selected, plans, reader, vig_config, next_stage, progress, cancel,
-                       gap_tolerance_mm=gap_tolerance_mm, zero_xy=zero_xy, angle_recipes=angle_recipes)
+            outcome = checkpoint_stages(
+                folder, batch_selected, plans, reader, vig_config, batch_stages, progress, cancel,
+                gap_tolerance_mm=gap_tolerance_mm, zero_xy=zero_xy, angle_recipes=angle_recipes,
+                role_recipes=role_recipes, registration_mode=registration_mode,
+                z_low_active_roles=z_low_active_roles,
+            )
+            failed.update(outcome.get('failed') or {})
         except Exception as exc:
-            if next_stage is None:
-                failed['save'] = str(exc)
-                break
-            failed[next_stage] = str(exc)
-            # Continue trying independent stages rather than aborting the entire material.
-            continue
-        if next_stage is None:
+            failed['save' if not batch_stages else batch_stages[0]] = str(exc)
             break
+        break
 
     final_state = read_state(target)
     return {

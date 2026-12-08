@@ -55,6 +55,7 @@ from .vig_automation import (
     candidates,
     changed_stages,
     checkpoint,
+    checkpoint_stages,
     group_path,
     keyword_terms,
     matches_role,
@@ -112,39 +113,35 @@ class StageProgress(QDialog):
         layout.addWidget(self.status)
         self.bar = QProgressBar()
         layout.addWidget(self.bar)
+        self._icon_map = {
+            'done': '✓ 已完成',
+            'running': '▶ 执行中',
+            'pending': '○ 待执行',
+            'failed': '✕ 失败',
+            'skipped': '— 已跳过',
+        }
+        self._steps = []
+        self._step_index_by_key = {}
         self.step_list = None
+        self.step_summary = None
         if steps:
-            icon_map = {
-                'done': '✓ 已完成',
-                'running': '▶ 执行中',
-                'pending': '○ 待执行',
-                'failed': '✕ 失败',
-                'skipped': '— 已跳过',
-            }
-            done_cnt = sum(1 for _, st in steps if st == 'done')
-            rem_cnt = sum(1 for _, st in steps if st in ('running', 'pending'))
-            total_active = sum(1 for _, st in steps if st != 'skipped')
-            self.step_summary = QLabel(
-                f'执行步骤清单（已完成 {done_cnt} / {total_active} 步 · 含当前剩余 {rem_cnt} 步）'
-            )
+            for item_spec in steps:
+                if len(item_spec) == 3:
+                    skey, label, st = item_spec
+                else:
+                    label, st = item_spec
+                    skey = None
+                if skey is not None:
+                    self._step_index_by_key[skey] = len(self._steps)
+                self._steps.append([skey, label, st])
+            self.step_summary = QLabel()
             layout.addWidget(self.step_summary)
             self.step_list = QListWidget()
             self.step_list.setMaximumHeight(165)
             self.step_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
             self.step_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            running_item = None
-            for idx, (label, st) in enumerate(steps, 1):
-                badge = icon_map.get(st, st)
-                item = QListWidgetItem(f'{idx}. [{badge}]  {label}')
-                if st == 'running':
-                    font = item.font()
-                    font.setBold(True)
-                    item.setFont(font)
-                    running_item = item
-                self.step_list.addItem(item)
-            if running_item is not None:
-                self.step_list.scrollToItem(running_item)
             layout.addWidget(self.step_list)
+            self._render_steps()
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
@@ -157,15 +154,48 @@ class StageProgress(QDialog):
         self.clock.start(1000)
         self.update_status()
 
+    def _render_steps(self):
+        if self.step_list is None or self.step_summary is None:
+            return
+        done_cnt = sum(1 for _, _, st in self._steps if st == 'done')
+        rem_cnt = sum(1 for _, _, st in self._steps if st in ('running', 'pending'))
+        total_active = sum(1 for _, _, st in self._steps if st != 'skipped')
+        self.step_summary.setText(
+            f'执行步骤清单（已完成 {done_cnt} / {total_active} 步 · 含当前剩余 {rem_cnt} 步）'
+        )
+        self.step_list.clear()
+        running_item = None
+        for idx, (_skey, label, st) in enumerate(self._steps, 1):
+            badge = self._icon_map.get(st, st)
+            item = QListWidgetItem(f'{idx}. [{badge}]  {label}')
+            if st == 'running':
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
+                running_item = item
+            self.step_list.addItem(item)
+        if running_item is not None:
+            self.step_list.scrollToItem(running_item)
+
     def update_status(self):
         elapsed = int(monotonic() - self.started)
         self.status.setText(f'{self.latest} · 已运行 {elapsed // 60:02d}:{elapsed % 60:02d}')
 
     def report(self, value, message):
         self.bar.setValue(max(self.bar.value(), value))
-        if message != self.latest:
-            self.latest = message
-            self.log.appendPlainText(message)
+        display_msg = str(message)
+        if display_msg.startswith('__STAGE__:'):
+            parts = display_msg.split(':', 3)
+            if len(parts) == 4:
+                _, skey, st, human_text = parts
+                display_msg = human_text
+                idx = self._step_index_by_key.get(skey)
+                if idx is not None and idx < len(self._steps):
+                    self._steps[idx][2] = st
+                    self._render_steps()
+        if display_msg != self.latest:
+            self.latest = display_msg
+            self.log.appendPlainText(display_msg)
         self.update_status()
 
     def finish(self, message, failed):
@@ -1165,40 +1195,30 @@ class VigAutomationDialog(QDialog):
         self.open_output.setEnabled(target.exists())
         self.retry_failed.setEnabled(bool(self.failed_stages))
 
-        # Schedule next runnable non-failed enabled stage
-        stage = next(
-            (
-                k for k in STAGES
-                if stage_enabled(k) and k not in done and k not in cur_failed
-                and set(stage_dependencies(k)) <= selected.keys()
-            ),
-            None,
-        )
-        if stage is None and self.vig_config:
-            stage = next(
-                (
-                    k
-                    for k, gap in VIG_STAGES.items()
-                    if stage_enabled(k) and gap in done and k not in done and k not in cur_failed
+        # Schedule all runnable non-failed enabled stages in topological order for batched execution
+        batch_stages = []
+        for k in STAGES:
+            if stage_enabled(k) and k not in done and k not in cur_failed and set(stage_dependencies(k)) <= selected.keys():
+                batch_stages.append(k)
+        if self.vig_config:
+            for k, gap in VIG_STAGES.items():
+                if (
+                    stage_enabled(k)
+                    and (gap in done or gap in batch_stages)
+                    and k not in done
+                    and k not in cur_failed
                     and set(stage_dependencies(k)) <= selected.keys()
-                ),
-                None,
-            )
-        if stage is None:
-            stage = next(
-                (
-                    k
-                    for k, roles in ANGLE_STAGES.items()
-                    if stage_enabled(k) and k not in done and k not in cur_failed
-                    and set(roles) <= selected.keys()
-                ),
-                None,
-            )
+                ):
+                    batch_stages.append(k)
+        for k, roles in ANGLE_STAGES.items():
+            if stage_enabled(k) and k not in done and k not in cur_failed and set(roles) <= selected.keys():
+                batch_stages.append(k)
 
         pending_dirty = dirty - set(cur_failed)
         needs_sync = bool(pending_dirty or (state['done'] and not reports_current(state))) and '__sync__' not in cur_failed
-        if stage is not None or needs_sync:
+        if batch_stages or needs_sync:
             step_items = []
+            first_stage = batch_stages[0] if batch_stages else None
             for k in (*STAGES, *VIG_STAGES, *ANGLE_STAGES):
                 if not stage_enabled(k):
                     continue
@@ -1207,7 +1227,7 @@ class VigAutomationDialog(QDialog):
                     continue
                 if k in ANGLE_STAGES and k not in angles_expected:
                     continue
-                if k == stage:
+                if k == first_stage:
                     st = 'running'
                 elif k in done:
                     st = 'done'
@@ -1215,9 +1235,9 @@ class VigAutomationDialog(QDialog):
                     st = 'failed'
                 else:
                     st = 'pending'
-                step_items.append((LABELS[k], st))
-            if stage is None:
-                step_items.append(('同步更新工作组与报告', 'running'))
+                step_items.append((k, LABELS[k], st))
+            if not batch_stages:
+                step_items.append(('__sync__', '同步更新工作组与报告', 'running'))
             rem_materials = max(0, len(self.material_queue) - self.material_index - 1)
             step_header = (
                 f'当前物料：{self.folder.name}（第 {self.material_index + 1} / {len(self.material_queue)} 个'
@@ -1225,7 +1245,11 @@ class VigAutomationDialog(QDialog):
                 + '）'
                 if len(self.material_queue) > 1 else f'当前物料：{self.folder.name}'
             )
-            self.start_job(selected, plans, stage, step_items=step_items, step_header=step_header)
+            self.start_job(
+                selected, plans, batch_stages,
+                step_items=step_items, step_header=step_header,
+                z_low_active_roles=z_low_active_roles,
+            )
             return
 
         # No more runnable stages for this material right now
@@ -1275,20 +1299,36 @@ class VigAutomationDialog(QDialog):
         if self.running or was_watching:
             self.scan()
 
-    def start_job(self, selected, plans, stage, *, step_items=None, step_header=''):
+    def start_job(self, selected, plans, stages, *, step_items=None, step_header='', z_low_active_roles=None):
         self.busy = True
         self.table.setEnabled(False)
         self.view.setEnabled(False)
         self.open_workspace.setEnabled(False)
-        stage_label = f'{self.folder.name} · {LABELS.get(stage, "更新工作组")}'
+        stage_list = [stages] if isinstance(stages, str) else list(stages or [])
+        if not stage_list:
+            stage_label = f'{self.folder.name} · 更新工作组'
+        elif len(stage_list) == 1:
+            stage_label = f'{self.folder.name} · {LABELS.get(stage_list[0], stage_list[0])}'
+        else:
+            stage_label = f'{self.folder.name} · 批量执行 {len(stage_list)} 个阶段'
         self.notice.setText('正在处理 ' + stage_label)
         details = StageProgress(self, stage_label, self.stop, steps=step_items, summary_header=step_header)
 
-        def finish(message='', failed=False, cancelled=False):
+        def finish(message='', failed=False, cancelled=False, outcome=None):
             self.busy = False
             self.table.setEnabled(True)
-            if failed:
-                self.failed_stages[(self.folder, stage if stage is not None else '__sync__')] = message or '阶段计算失败'
+            stage_failures = (outcome or {}).get('failed') or {}
+            if stage_failures:
+                for failed_stage, reason in stage_failures.items():
+                    self.failed_stages[(self.folder, failed_stage)] = reason or '阶段计算失败'
+                self.retry_failed.setEnabled(True)
+                failed = True
+                if not message or message == '工作组已保存。':
+                    failed_names = '、'.join(LABELS.get(k, k) for k in stage_failures)
+                    message = f'部分阶段失败（{failed_names}），其余已完成阶段已保存。'
+            elif failed:
+                fail_key = stage_list[0] if stage_list else '__sync__'
+                self.failed_stages[(self.folder, fail_key)] = message or '阶段计算失败'
                 self.retry_failed.setEnabled(True)
             if cancelled or not self.running:
                 self.stop()
@@ -1296,26 +1336,33 @@ class VigAutomationDialog(QDialog):
                 self.notice.setText(message)
             details.finish(message, failed and (self.watch_mode.isChecked() and len(self.material_queue) == 1))
             if not cancelled and self.running:
-                # Continue scheduling remaining independent stages or next material!
+                # Refresh UI summary and advance to next material or wait in watch mode
                 QTimer.singleShot(0, self.scan)
 
-        if stage is not None:
-            needed_roles = list(stage_dependencies(stage))
-            z_role = ZLOW_ROLES.get(stage)
-            if z_role and z_role in selected:
-                needed_roles.append(z_role)
+        if stage_list:
+            needed_roles = set()
+            for s in stage_list:
+                needed_roles.update(stage_dependencies(s))
+                z_role = ZLOW_ROLES.get(s)
+                if z_role and z_role in selected:
+                    needed_roles.add(z_role)
             stage_selected = {r: selected[r] for r in needed_roles if r in selected}
         else:
             stage_selected = selected
+        effective_z_low_active = (
+            set(z_low_active_roles)
+            if z_low_active_roles is not None
+            else {r for r in ZLOW_ROLES.values() if r in selected}
+        )
         started = self.owner._run_background_task(
             'VIG自动化 · ' + stage_label,
-            lambda progress, event: checkpoint(
+            lambda progress, event: checkpoint_stages(
                 self.folder,
                 stage_selected,
                 plans,
                 self.reader,
                 self.vig_config,
-                stage,
+                stage_list,
                 progress,
                 event,
                 gap_tolerance_mm=self.gap_tolerance_mm,
@@ -1323,8 +1370,9 @@ class VigAutomationDialog(QDialog):
                 angle_recipes=self.angle_recipes,
                 role_recipes=getattr(self, 'role_recipes', None),
                 registration_mode=getattr(self, 'registration_mode_value', 'none'),
+                z_low_active_roles=effective_z_low_active,
             ),
-            lambda _: finish('工作组已保存。', failed=False),
+            lambda outcome: finish('工作组已保存。', failed=False, outcome=outcome),
             lambda error: finish(error, failed=True),
             on_cancel=lambda: finish('扫描已结束，已保存的工作组可继续使用。', cancelled=True),
             on_progress=details.report,

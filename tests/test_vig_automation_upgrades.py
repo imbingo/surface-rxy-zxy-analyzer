@@ -333,3 +333,114 @@ def test_single_shot_scan_retries_when_workspace_temporarily_busy(tmp_path, monk
         w.close()
         app.processEvents()
 
+
+def test_z_low_and_z_low_pre_sequential_stages_no_false_invalidation(tmp_path, monkeypatch):
+    """Bug 1 regression: enabling both z_low and z_low_pre must never invalidate vig/vig_pre across stages."""
+    _install_vig(tmp_path, monkeypatch)
+    folder = tmp_path / 'ZLOW_BOTH'
+    folder.mkdir()
+    plans = {k: None for k in ('gap2', 'gap3', 'gap2_pre', 'gap3_pre')}
+    reader = {'input': {}, 'units': {'x_unit': 'mm', 'y_unit': 'mm', 'z_unit': 'mm'}, 'large_file': {'auto_sample': False, 'mode': 'full'}}
+    config = {
+        'electrodes': {'mid': {'mode': 'fixed', 'value_um': 150.0}, 'low': {'mode': 'fixed', 'value_um': 150.0}, 'up': {'mode': 'file'}},
+        'calculation': {'tolerance_mm': 0.01},
+    }
+    selected = {
+        'two': _write_tilted_csv(folder / '束区_2层.csv', 0.48, sx=0.002),
+        'three': _write_tilted_csv(folder / '束区_3层.csv', 0.67, sx=0.004),
+        'up': _write_tilted_csv(folder / '束区_up.csv', 0.15),
+        'z_low': _write_tilted_csv(folder / '束区_z_low.csv', 0.002, sx=0.0005),
+        'four': _write_tilted_csv(folder / '束区_4层.csv', 0.85, sx=0.005),
+        'sheet4': _write_tilted_csv(folder / '束区_MSD.csv', 0.12, sx=0.001),
+        'two_pre': _write_tilted_csv(folder / '束区外_2层.csv', 0.48, sx=0.001),
+        'three_pre': _write_tilted_csv(folder / '束区外_3层.csv', 0.67, sx=0.003),
+        'up_pre': _write_tilted_csv(folder / '束区外_up.csv', 0.15),
+        'z_low_pre': _write_tilted_csv(folder / '束区外_z_low.csv', 0.003, sy=0.0004),
+    }
+
+    # Execute gap3 -> vig -> gap4 -> gap3_pre -> vig_pre with stage-only selections (the exact Bug 1 pattern!)
+    checkpoint(folder, {k: selected[k] for k in ('three', 'two', 'up')}, plans, reader, config, 'gap3', lambda *a: None, Event())
+    checkpoint(folder, {'three': None, 'two': None, 'up': None, 'z_low': selected['z_low']}, plans, reader, config, 'vig', lambda *a: None, Event())
+    checkpoint(folder, {'four': selected['four'], 'three': None, 'sheet4': selected['sheet4']}, plans, reader, config, 'gap4', lambda *a: None, Event())
+    checkpoint(folder, {k: selected[k] for k in ('three_pre', 'two_pre', 'up_pre')}, plans, reader, config, 'gap3_pre', lambda *a: None, Event())
+    checkpoint(folder, {'three_pre': None, 'two_pre': None, 'up_pre': None, 'z_low_pre': selected['z_low_pre']}, plans, reader, config, 'vig_pre', lambda *a: None, Event())
+
+    target = group_path(folder)
+    state = read_state(target)
+    for stage_name in ('gap3', 'vig', 'gap4', 'gap3_pre', 'vig_pre'):
+        assert stage_name in state['done'], f'{stage_name} was unexpectedly invalidated!'
+    assert state['done']['vig']['z_low_role_used'] is True
+    assert state['done']['vig_pre']['z_low_role_used'] is True
+    history_dir = target.parent / '历史版本'
+    assert not history_dir.exists() or list(history_dir.glob('*.zip')) == []
+
+
+def test_run_material_once_forwards_role_recipes_registration_mode_and_z_low(tmp_path, monkeypatch):
+    """Bug 2 + Optimization 4/6 regression: run_material_once forwards role_recipes, registration_mode, z_low and batches."""
+    _install_vig(tmp_path, monkeypatch)
+    app = QApplication.instance() or QApplication([])
+    w = SurfaceAnalyzerPro(settings=QSettings(str(tmp_path / 's.ini'), QSettings.Format.IniFormat))
+    try:
+        zlow_recipe = w._current_recipe_dict()
+        zlow_recipe['column_mapping'] = {'x_col': 'X (mm)', 'y_col': 'Y (mm)', 'z_col': 'Z (mm)'}
+    finally:
+        w.close()
+        app.processEvents()
+
+    folder = tmp_path / 'BATCH_ZLOW'
+    folder.mkdir()
+    _write_tilted_csv(folder / '束区_mid.csv', 0.15)
+    _write_tilted_csv(folder / '束区_low.csv', 0.15)
+    _write_tilted_csv(folder / '束区_2层.csv', 0.48, sx=0.002)
+    _write_tilted_csv(folder / '束区_3层.csv', 0.67, sx=0.004)
+    _write_tilted_csv(folder / '束区_up.csv', 0.15)
+    zlow_path, _ = _write_tilted_csv(folder / '束区_z_low.csv', 0.002, sx=0.0005)
+    _write_tilted_csv(folder / '束区_4层.csv', 0.85, sx=0.005)
+    _write_tilted_csv(folder / '束区_MSD.csv', 0.12, sx=0.001)
+
+    config = {
+        'electrodes': {'mid': {'mode': 'fixed', 'value_um': 150.0}, 'low': {'mode': 'fixed', 'value_um': 150.0}, 'up': {'mode': 'file'}},
+        'calculation': {'tolerance_mm': 0.01},
+    }
+    res = run_material_once(
+        folder,
+        vig_config=config,
+        gap_tolerance_mm=0.01,
+        role_recipes={'z_low': zlow_recipe},
+        registration_mode='auto',
+    )
+    assert res['status'] == 'ok', f"unexpected failures: {res['failed']}"
+    assert set(res['done']) >= {'gap2', 'gap3', 'vig', 'gap4'}
+    state = read_state(group_path(folder))
+    assert state['done']['gap3']['registration_mode'] == 'auto'
+    assert state['done']['vig']['z_low_role_used'] is True
+    assert state['done']['vig']['vig_summary']['z_low_source'] == 'slot'
+    # Verify streaming SHA-256 matches standard sha256_file
+    from surface_analyzer.workers import sha256_file
+    assert state['sources']['z_low']['sha256'] == sha256_file(zlow_path)
+
+
+def test_stage_progress_live_checklist_updates():
+    from surface_analyzer.vig_automation_dialog import StageProgress
+    app = QApplication.instance() or QApplication([])
+    dlg = StageProgress(
+        None,
+        'M01 · 批量执行 2 个阶段',
+        lambda: None,
+        steps=[('gap2', '两层膜厚·束区内', 'running'), ('gap3', '三层膜厚·束区内', 'pending')],
+        summary_header='当前物料：M01',
+    )
+    try:
+        assert dlg.step_list.count() == 2
+        assert '▶ 执行中' in dlg.step_list.item(0).text()
+        dlg.report(40, '__STAGE__:gap2:done:两层膜厚·束区内 计算完成')
+        dlg.report(45, '__STAGE__:gap3:running:正在计算 三层膜厚·束区内')
+        assert '✓ 已完成' in dlg.step_list.item(0).text()
+        assert '▶ 执行中' in dlg.step_list.item(1).text()
+        assert '__STAGE__' not in dlg.log.toPlainText()
+        assert '已完成 1 / 2 步' in dlg.step_summary.text()
+    finally:
+        dlg.close()
+        app.processEvents()
+
+

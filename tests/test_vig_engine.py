@@ -226,6 +226,25 @@ class VigEngineTests(unittest.TestCase):
         with self.assertRaises(TaskCancelled):
             calculate_zimg2low_from_df(frame, check_cancel=cancel)
 
+    def test_closed_form_fit_cs_matches_scipy_curve_fit(self):
+        from scipy.optimize import curve_fit
+
+        rs = engine.R0_RANGE
+        rng = np.random.default_rng(2026)
+        for f_true, cs_true in [(3.5e-4, 0.015), (4.2e-4, 0.032), (2.8e-4, 0.008), (5.0e-4, 0.050)]:
+            angles = engine.Cs_func(rs, f_true, cs_true) + rng.normal(0.0, 1e-8, size=len(rs))
+            angles[0] = 0.0
+            f_cf, cs_cf = engine.fit_Cs(engine.Cs_func, list(rs), list(angles))
+            (f_sp, cs_sp), _ = curve_fit(engine.Cs_func, rs, angles, p0=[0.5, 0.02], maxfev=10000)
+            self.assertLess(abs(f_cf - f_sp), 1e-9)
+            self.assertLess(abs(cs_cf - cs_sp), 1e-9)
+        with self.assertRaises(ValueError):
+            engine._fit_cs_closed_form(np.zeros((1, len(rs))))
+        bad = np.ones((1, len(rs)))
+        bad[0, 3] = np.nan
+        with self.assertRaises(ValueError):
+            engine._fit_cs_closed_form(bad)
+
 
 if __name__ == "__main__":
     unittest.main()

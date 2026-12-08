@@ -23,6 +23,8 @@ V1 = 0
 V2 = -3685
 V3 = 0
 R0_RANGE = np.array([0, 2E-6, 5E-6, 10E-6, 15E-6, 20E-6, 25E-6])
+_CS_DESIGN = np.column_stack((R0_RANGE, R0_RANGE ** 3))
+_CS_PINV_T = np.linalg.pinv(_CS_DESIGN).T  # shape (7, 2)
 DEFAULT_CHUNK_SIZE = 256
 
 
@@ -58,8 +60,31 @@ def Cs_func(x, f, cs):
     return -x / f - cs * x ** 3 / f ** 4
 
 
-def fit_Cs(Cs_func, rs, angle_s, p0_init=[0.5, 0.02]):
-    param, extras = curve_fit(Cs_func, rs, angle_s, p0=p0_init, maxfev=10000)
+def _fit_cs_closed_form(angles_batch):
+    """Closed-form linear least squares for Cs_func(x, f, cs) = a*x + b*x^3."""
+    angles = np.asarray(angles_batch, dtype=float)
+    if angles.ndim == 1:
+        angles = angles.reshape(1, -1)
+    if angles.shape[1] != len(R0_RANGE) or not np.isfinite(angles).all():
+        raise ValueError('Cs 拟合失败：出射角包含非有限值或长度不匹配')
+    ab = angles @ _CS_PINV_T
+    a = ab[:, 0]
+    b = ab[:, 1]
+    if not (np.isfinite(a).all() and np.isfinite(b).all()) or np.any(a == 0.0):
+        raise ValueError('Cs 拟合失败：线性最小二乘求解出现奇异焦距')
+    f_img = -1.0 / a
+    cs_img = -b * (f_img ** 4)
+    if not (np.isfinite(f_img).all() and np.isfinite(cs_img).all()):
+        raise ValueError('Cs 拟合失败：焦距或球差非有限值')
+    return f_img, cs_img
+
+
+def fit_Cs(Cs_func_arg, rs, angle_s, p0_init=[0.5, 0.02]):
+    rs_arr = np.asarray(rs, dtype=float).reshape(-1)
+    if Cs_func_arg is Cs_func and len(rs_arr) == len(R0_RANGE) and np.array_equal(rs_arr, R0_RANGE):
+        f_arr, cs_arr = _fit_cs_closed_form(np.asarray(angle_s, dtype=float))
+        return float(f_arr[0]), float(cs_arr[0])
+    param, extras = curve_fit(Cs_func_arg, rs, angle_s, p0=p0_init, maxfev=10000)
     f, cs = param
     return f, cs
 
@@ -82,34 +107,42 @@ def _trace_rays_py(dz, r0s, vz0, phi_d1z, phi_d2z, phi_d3z, phi_d4z, qm):
 
 
 def _phi_derivatives_batch(vig_up, vig_low, t_mid):
+    """Compute 1st..4th axial derivatives directly in contiguous (steps, count) layout."""
     count = len(vig_up)
     z = np.linspace(-1000E-6, 1000E-6, 20000)
-    z_diff = np.diff(z)
-    s1 = vig_up / 1e6
-    s2 = vig_low / 1e6
-    e2 = t_mid / 1e6
-    d1 = (e2 + s1) / 2
-    d2 = (e2 + s2) / 2
-    z_values = z[None, :]
-    phi_z = (
-        phi_detail(z_values + d1[:, None], s1[:, None], D1, D2, V1, V2)
-        + phi_detail(z_values - d2[:, None], s2[:, None], D2, D3, V2, V3)
+    if count == 0:
+        empty = np.empty((len(z), 0), dtype=float)
+        return z, [empty, empty, empty, empty]
+    inv_dz = 1.0 / (z[1] - z[0])
+    s1 = vig_up[None, :] / 1e6
+    s2 = vig_low[None, :] / 1e6
+    e2 = t_mid[None, :] / 1e6
+    d1 = (e2 + s1) * 0.5
+    d2 = (e2 + s2) * 0.5
+    z_col = z[:, None]
+    current = (
+        phi_detail(z_col + d1, s1, D1, D2, V1, V2)
+        + phi_detail(z_col - d2, s2, D2, D3, V2, V3)
         - V2
     )
     derivatives = []
-    current = phi_z
     for _ in range(4):
-        current = np.diff(current, axis=1) / z_diff[None, :]
-        current = np.concatenate((current, current[:, -1:]), axis=1)
-        derivatives.append(current)
-    if count == 0:
-        return z, derivatives
+        nxt = np.empty_like(current)
+        np.subtract(current[1:], current[:-1], out=nxt[:-1])
+        nxt[:-1] *= inv_dz
+        nxt[-1] = nxt[-2]
+        derivatives.append(nxt)
+        current = nxt
+    del current
     return z, derivatives
 
 
-def _trace_rays_batch(dz, phi_sets, check_cancel=None, ek=Ek):
-    p1, p2, p3, p4 = (np.ascontiguousarray(np.asarray(p, dtype=float).T) for p in phi_sets)
-    steps, count = p1.shape
+def _trace_rays_batch(dz, phi_sets, check_cancel=None, ek=Ek, already_transposed=False):
+    if already_transposed:
+        p1, p2, p3, p4 = (p[:, :, None] for p in phi_sets)
+    else:
+        p1, p2, p3, p4 = (np.ascontiguousarray(np.asarray(p, dtype=float).T)[:, :, None] for p in phi_sets)
+    steps, count, _ = p1.shape
     vz0 = (2 * ek * q / m) ** 0.5
     qm = q / m
     r = np.broadcast_to(R0_RANGE, (count, len(R0_RANGE))).copy()
@@ -124,8 +157,8 @@ def _trace_rays_batch(dz, phi_sets, check_cancel=None, ek=Ek):
         r += vr * dt
         np.multiply(r, r, out=r2)
         qdt = qm * dt
-        vr += (-0.5 * p2[i, :, None] * r + 0.0625 * p4[i, :, None] * (r * r2)) * qdt
-        vz += (p1[i, :, None] - 0.25 * p3[i, :, None] * r2) * qdt
+        vr += (-0.5 * p2[i] * r + 0.0625 * p4[i] * (r * r2)) * qdt
+        vz += (p1[i] - 0.25 * p3[i] * r2) * qdt
     return r, vz, vr
 
 
@@ -135,17 +168,17 @@ def _image_traces_batch(keys, check_cancel=None, ek=Ek + V1):
         return []
     z, phi_sets = _phi_derivatives_batch(keys[:, 0], keys[:, 1], keys[:, 2])
     r_end, vz_end, vr_end = _trace_rays_batch(
-        z[1] - z[0], phi_sets, check_cancel, ek=ek)
+        z[1] - z[0], phi_sets, check_cancel, ek=ek, already_transposed=True)
+    del phi_sets
     exit_angles = vr_end / vz_end
-    results = []
-    for index in range(len(keys)):
-        principle_zs = z[-1] - (
-            R0_RANGE[1:] - r_end[index, 1:]) / np.abs(exit_angles[index, 1:])
-        img_principle_z = np.nanmean(principle_zs)
-        f_img, cs_img = fit_Cs(
-            Cs_func, list(R0_RANGE), list(exit_angles[index]), p0_init=[0.5, 0.02])
-        results.append((img_principle_z, f_img, cs_img))
-    return results
+    with np.errstate(divide='ignore', invalid='ignore'):
+        principle_zs = z[-1] - (R0_RANGE[None, 1:] - r_end[:, 1:]) / np.abs(exit_angles[:, 1:])
+    img_principle_zs = np.nanmean(principle_zs, axis=1)
+    f_imgs, cs_imgs = _fit_cs_closed_form(exit_angles)
+    return [
+        (float(img_principle_zs[i]), float(f_imgs[i]), float(cs_imgs[i]))
+        for i in range(len(keys))
+    ]
 
 
 def fast_image_trace(Ek, z, phi_sets):
@@ -185,34 +218,48 @@ def calculate_zimg2low_from_df(
         z_low_arr = pd.to_numeric(df_data['z_low'], errors='coerce').to_numpy(dtype=float)
     else:
         z_low_arr = np.zeros(total_rows, dtype=float)
-    output = {name: [] for name in (
-        'Index', 'X', 'Y', 'z_low', 'thickness_up', 'thickness_mid', 'thickness_low',
-        'VIG_low', 'VIG_up', 'f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image')}
+
+    index_arr = df_data.index.to_numpy()
+    x_arr = df_data['X'].to_numpy()
+    y_arr = df_data['Y'].to_numpy()
+    t_up_arr = df_data['thickness_up'].to_numpy()
+    t_mid_arr = df_data['thickness_mid'].to_numpy(dtype=float)
+    t_low_arr = df_data['thickness_low'].to_numpy(dtype=float)
+    v_low_arr = df_data['VIG_low'].to_numpy(dtype=float)
+    v_up_arr = df_data['VIG_up'].to_numpy(dtype=float)
+
+    f_img_out = np.full(total_rows, np.nan, dtype=float)
+    img_pz_out = np.full(total_rows, np.nan, dtype=float)
+    z_img_out = np.full(total_rows, np.nan, dtype=float)
+    z_img2low_out = np.full(total_rows, np.nan, dtype=float)
+    image_out = np.full(total_rows, np.nan, dtype=float)
+
+    finite_mask = (
+        np.isfinite(v_up_arr) & np.isfinite(v_low_arr)
+        & np.isfinite(t_mid_arr) & np.isfinite(z_low_arr)
+    )
+    invalid_positions = np.flatnonzero(~finite_mask)
+    invalid_rows = int(len(invalid_positions))
+    if on_error is not None and invalid_rows:
+        for pos in invalid_positions:
+            on_error(index_arr[pos], '输入参数包含非有限值')
+
+    valid_positions = np.flatnonzero(finite_mask)
     keys = []
     row_positions = {}
-    invalid_rows = 0
-    for position, (row_index, row) in enumerate(df_data.iterrows()):
-        for name in ('Index', 'X', 'Y', 'thickness_up', 'thickness_mid',
-                     'thickness_low', 'VIG_low', 'VIG_up'):
-            output[name].append(row_index if name == 'Index' else row[name])
-        z_low_val = float(z_low_arr[position])
-        output['z_low'].append(z_low_val)
-        key = (float(row['VIG_up']), float(row['VIG_low']), float(row['thickness_mid']))
-        if not np.isfinite(key).all() or not np.isfinite(z_low_val):
-            for field in ('f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image'):
-                output[field].append(np.nan)
-            invalid_rows += 1
-            if on_error is not None:
-                on_error(row_index, '输入参数包含非有限值')
-            continue
-        if key not in row_positions:
-            row_positions[key] = []
-            keys.append(key)
-        row_positions[key].append(position)
-        for field in ('f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image'):
-            output[field].append(None)
+    if len(valid_positions):
+        vu_list = v_up_arr[valid_positions].tolist()
+        vl_list = v_low_arr[valid_positions].tolist()
+        tm_list = t_mid_arr[valid_positions].tolist()
+        for pos, vu, vl, tm in zip(valid_positions.tolist(), vu_list, vl_list, tm_list):
+            key = (vu, vl, tm)
+            bucket = row_positions.get(key)
+            if bucket is None:
+                row_positions[key] = [pos]
+                keys.append(key)
+            else:
+                bucket.append(pos)
 
-    cache = {}
     unique_keys = np.asarray(keys, dtype=float).reshape(-1, 3)
     processed_rows = invalid_rows
     chunks = [unique_keys[start:start + chunk_size] for start in range(0, len(unique_keys), chunk_size)]
@@ -242,28 +289,25 @@ def calculate_zimg2low_from_df(
         if on_error is not None:
             for key_tuple, msg in chunk_errors:
                 for position in row_positions[key_tuple]:
-                    on_error(df_data.index[position], msg)
+                    on_error(index_arr[position], msg)
         for key, fit in zip(chunk, values):
-            key_tuple = tuple(float(value) for value in key)
-            cache[key_tuple] = fit
+            key_tuple = (float(key[0]), float(key[1]), float(key[2]))
+            positions = row_positions.get(key_tuple, ())
             if fit is None:
-                for position in row_positions[key_tuple]:
-                    for field in ('f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image'):
-                        output[field][position] = np.nan
-                processed_rows += len(row_positions[key_tuple])
+                processed_rows += len(positions)
                 continue
-            img_z, f_img, cs_img = fit
-            for position in row_positions.get(key_tuple, ()):
-                row = df_data.iloc[position]
-                z_low_val = float(z_low_arr[position])
-                z_img2low = (row['thickness_low'] + key_tuple[1] + key_tuple[2] / 2) - img_z * 1e6 - f_img * 1e6
-                z_img = z_low_val + z_img2low
-                output['f_img'][position] = f_img * 1e6
-                output['img_principle_z'][position] = img_z * 1e6
-                output['z_img'][position] = z_img
-                output['z_img2low'][position] = z_img2low
-                output['image'][position] = -z_img
-            processed_rows += len(row_positions[key_tuple])
+            img_z, f_img, _cs_img = fit
+            pos_arr = np.asarray(positions, dtype=int)
+            img_z_um = img_z * 1e6
+            f_img_um = f_img * 1e6
+            z_img2low_vals = (t_low_arr[pos_arr] + key_tuple[1] + key_tuple[2] * 0.5) - img_z_um - f_img_um
+            z_img_vals = z_low_arr[pos_arr] + z_img2low_vals
+            f_img_out[pos_arr] = f_img_um
+            img_pz_out[pos_arr] = img_z_um
+            z_img_out[pos_arr] = z_img_vals
+            z_img2low_out[pos_arr] = z_img2low_vals
+            image_out[pos_arr] = -z_img_vals
+            processed_rows += len(positions)
         done = min(processed_rows, total_rows)
         if progress is not None:
             progress(done, total_rows)
@@ -271,11 +315,25 @@ def calculate_zimg2low_from_df(
     for ch in chunks:
         ch, vals, errs = _run_chunk(ch)
         _apply_chunk_result(ch, vals, errs)
-    for name in ('f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image'):
-        output[name] = [np.nan if value is None else value for value in output[name]]
+
     if progress is not None and total_rows == 0:
         progress(0, 0)
-    return pd.DataFrame(output)
+    return pd.DataFrame({
+        'Index': index_arr,
+        'X': x_arr,
+        'Y': y_arr,
+        'z_low': z_low_arr,
+        'thickness_up': t_up_arr,
+        'thickness_mid': t_mid_arr,
+        'thickness_low': t_low_arr,
+        'VIG_low': v_low_arr,
+        'VIG_up': v_up_arr,
+        'f_img': f_img_out,
+        'img_principle_z': img_pz_out,
+        'z_img': z_img_out,
+        'z_img2low': z_img2low_out,
+        'image': image_out,
+    })
 
 
 def plane(x, y, Ry, Rx, Z):
