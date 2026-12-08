@@ -415,7 +415,9 @@ def execute_stage(job, files, output, progress):
             config = job['config']
             result = module.compute_snapshot(inputs, config, progress=progress)
             frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':np.asarray(result['image'])*.001,
-                                  'VIG_up_um': result['vig_up'], 'VIG_low_um': result['vig_low']})
+                                  'VIG_up_um': result['vig_up'], 'VIG_low_um': result['vig_low'],
+                                  'z_low_um': result.get('z_low'), 'z_img_um': result.get('z_img'),
+                                  'z_img2low_um': result.get('z_img2low')})
             plane = result.get('plane') or {}
             vig_summary = dict(
                 rx_urad=float(plane.get('rx', 0.0)) * 1e6,
@@ -425,6 +427,7 @@ def execute_stage(job, files, output, progress):
                 p97_half_um=float(plane.get('p97_half', 0.0)) * 1e6,
                 n_points=int(result.get('n_points', len(frame))),
                 n_errors=int(result.get('n_errors', 0)),
+                z_low_source=result.get('z_low_source', 'zero'),
             )
             vig_report_written = False
             try:
@@ -438,8 +441,8 @@ def execute_stage(job, files, output, progress):
                     figure.clear()
             except Exception:
                 vig_report_written = False
-            meta = {key:result.get(key) for key in ('plane','n_errors','errors','stage_counts','input_traces','matching_mode','thickness_reuse','matching_diagnostic')}
-            meta.update(config=config, image_unit='mm', coordinate_sign='保留原始 image 符号',
+            meta = {key:result.get(key) for key in ('plane','n_errors','errors','stage_counts','input_traces','matching_mode','thickness_reuse','matching_diagnostic','z_low_source','z_low_description')}
+            meta.update(config=config, image_unit='mm', coordinate_sign='保留原始 image 符号；拟合使用 z_img (= -image)',
                         vig_summary=vig_summary, vig_report_written=vig_report_written)
             quality = result.get('metric_quality')
         finally:

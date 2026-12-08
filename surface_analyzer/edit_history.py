@@ -69,6 +69,7 @@ class ProcessingHistoryMixin:
         QMessageBox.information(self,'快捷键',
             'Ctrl+Z：撤销主控处理\nCtrl+Y / Ctrl+Shift+Z：重做\n'
             'Ctrl+O：导入数据\nCtrl+S：保存工作组\n'
+            'Delete：删除当前框选测点\n'
             'Esc：取消框选／点查询或还原四视图\nF：绘图区适应窗口\n\n'
             '输入框内优先使用文字编辑快捷键。\n'
             '处理历史最多每文件 32 步，共享 64 MiB 预算；超限淘汰最早历史。\n'
@@ -221,6 +222,10 @@ class ProcessingKeys(QObject):
         if mods==Qt.KeyboardModifier.ControlModifier and key==Qt.Key.Key_Z:action=w.undo_processing
         elif (mods==Qt.KeyboardModifier.ControlModifier and key==Qt.Key.Key_Y) or (mods==(Qt.KeyboardModifier.ControlModifier|Qt.KeyboardModifier.ShiftModifier) and key==Qt.Key.Key_Z):action=w.redo_processing
         elif mods==Qt.KeyboardModifier.NoModifier and key==Qt.Key.Key_Escape:action=w._cancel_processing_interaction
+        elif mods==Qt.KeyboardModifier.NoModifier and key==Qt.Key.Key_Delete:
+            mask=getattr(w,'temp_selected_mask',None)
+            if mask is not None and bool(np.any(mask)) and not w._processing_history_busy():
+                action=w.apply_manual_deletion
         elif mods==Qt.KeyboardModifier.NoModifier and key==Qt.Key.Key_F and focus is not None:
             node=focus
             while node is not None and node is not w:

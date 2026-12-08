@@ -1,8 +1,8 @@
 {
   "id": "vig-image",
   "name": "VIG 像面",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "api_version": 1,
-  "minimum_app_version": "5.1.7",
+  "minimum_app_version": "5.1.8",
   "entrypoint": "__init__.py"
 }

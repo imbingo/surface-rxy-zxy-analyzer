@@ -26,7 +26,7 @@ assert module_extension_root()==root/'module_extensions'
 assert extension_root()==root/'format_extensions'
 assert RecipeLibrary().root==root/'recipes'
 manifest=json.loads((module_extension_root()/'vig-image'/'extension.json').read_text(encoding='utf-8'))
-assert manifest['version']=='1.4.1'
+assert manifest['version']=='1.5.0'
 assert (module_extension_root()/'vig-image'/'matching_diagnostics.py').is_file()
 print(json.dumps({'ok':True}))
 '''

@@ -41,7 +41,7 @@ class VigImageModule:
 
     def __init__(self, host):
         self.host = host
-        self.slots = {'two': None, 'three': None, 'up': None, 'mid': None, 'low': None}
+        self.slots = {'two': None, 'three': None, 'up': None, 'mid': None, 'low': None, 'z_low': None}
         self.matching_diagnostic = None
         self.result = None
         self._task_running = False
@@ -110,7 +110,10 @@ class VigImageModule:
         for key, text in (('up', 't_up'), ('mid', 't_mid'), ('low', 't_low')):
             self._slot_row(group_thickness, key, text, thickness=True)
         layout.addWidget(group_thickness)
-        group_calc = self._group("4. 计算")
+        group_z_low = self._group("4. low 表面高度 z_low（可选，留空自动用三层 Z-Down）")
+        self._slot_row(group_z_low, 'z_low', 'z_low')
+        layout.addWidget(group_z_low)
+        group_calc = self._group("5. 计算")
         row = QHBoxLayout()
         row.addWidget(QLabel("XY 匹配容差 (mm)"))
         self.tolerance_spin = self._spin('tolerance_mm', 0.01, 0.0001, 1.0, 4)
@@ -256,6 +259,13 @@ class VigImageModule:
             if record is None:
                 if key in self.thickness_spins:
                     label.setText(f"固定值：{self.thickness_spins[key].value():g} µm")
+                elif key == 'z_low':
+                    three_rec = self.slots.get('three')
+                    if isinstance(three_rec, dict) and three_rec.get('z_down') is not None:
+                        z_down_field = (three_rec.get('import_info') or {}).get('z_down_source_field') or 'Z-Down'
+                        label.setText(f"自动：三层文件 {z_down_field} 列（去一阶平面）")
+                    else:
+                        label.setText("留空自动用三层 Z-Down（无则按 0 计算）")
                 else:
                     label.setText("未设置")
             else:
@@ -361,7 +371,8 @@ class VigImageModule:
         thickness = {key: (records[key] if config['electrodes'][key]['mode'] == 'file'
                     else config['electrodes'][key]['value_um']) for key in ('up','mid','low')}
         payload = compute_vig_image(records['two'], records['three'], thickness,
-            tolerance_mm=config['calculation']['tolerance_mm'], progress=progress, check_cancel=check_cancel)
+            tolerance_mm=config['calculation']['tolerance_mm'], progress=progress, check_cancel=check_cancel,
+            z_low=records.get('z_low'))
         return self._trace_payload(payload, records)
 
     @staticmethod
@@ -391,6 +402,13 @@ class VigImageModule:
             value = thickness[key]
             summary.append(
                 f"{key}: {'逐点 ' + value['name'] if isinstance(value, dict) else f'固定 {value:g} µm'}")
+        if self.slots.get('z_low') is not None:
+            summary.append(f"z_low: 逐点 {self.slots['z_low']['name']}（去一阶平面）")
+        elif self.slots['three'].get('z_down') is not None:
+            z_down_field = (self.slots['three'].get('import_info') or {}).get('z_down_source_field') or 'Z-Down'
+            summary.append(f"z_low: 自动取三层文件 {z_down_field} 列（去一阶平面）")
+        else:
+            summary.append("z_low: 未设置（按 0 计算）")
         confirmation = QMessageBox(QMessageBox.Icon.Question, "计算 VIG 像面", "",
                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                    self.btn_calculate)
@@ -416,7 +434,8 @@ class VigImageModule:
                 self.slots['two'], self.slots['three'], thickness,
                 tolerance_mm=self.tolerance_spin.value(),
                 progress=progress, check_cancel=check_cancel,
-                diagnostic_callback=lambda value:diagnostic_state.update(value=value))
+                diagnostic_callback=lambda value:diagnostic_state.update(value=value),
+                z_low=self.slots.get('z_low'))
             return self._trace_payload(payload, self.slots)
 
         def success(payload):
@@ -574,9 +593,10 @@ class VigImageModule:
         result = self.result
         return dict(VIG_up_um=result['vig_up'], VIG_low_um=result['vig_low'],
                     thickness_up_um=result['t_up'], thickness_mid_um=result['t_mid'],
-                    thickness_low_um=result['t_low'], f_img_um=result['f_img'],
-                    img_principle_z_um=result['img_principle_z'], image_um=result['image'],
-                    Resid_um=result['resid_um'])
+                    thickness_low_um=result['t_low'], z_low_um=result['z_low'],
+                    f_img_um=result['f_img'], img_principle_z_um=result['img_principle_z'],
+                    z_img_um=result['z_img'], z_img2low_um=result['z_img2low'],
+                    image_um=result['image'], Resid_um=result['resid_um'])
 
     def load_secondary(self):
         if self.result is None:
@@ -656,9 +676,9 @@ class VigImageModule:
             control.setToolTip('当前使用逐点厚度；清除此槽后才使用固定值。' if self.slots[key] is not None else '固定电极厚度（µm）')
         if hasattr(self, 'tolerance_spin'):
             linked_pairs=any(r and r.get('_thickness_correspondence') for r in self.slots.values())
-            needs_xy=not linked_pairs or any(self.slots[k] is not None for k in ('mid','low'))
+            needs_xy=not linked_pairs or any(self.slots[k] is not None for k in ('mid','low','z_low'))
             self.tolerance_spin.setEnabled(not busy and needs_xy)
-            self.tolerance_spin.setToolTip('膜厚复用点组不受此容差影响；独立输入或额外 mid/low 点云使用此容差。')
+            self.tolerance_spin.setToolTip('膜厚复用点组不受此容差影响；独立输入或额外 mid/low/z_low 点云使用此容差。')
         if hasattr(self,'slot_labels'):self._sync_slot_labels()
         if hasattr(self, 'btn_reuse_thickness'):
             self.btn_reuse_thickness.setEnabled(not busy)
@@ -680,7 +700,8 @@ class VigImageModule:
         return [
             f"# Surface Analyzer {APP_VERSION}",
             f"# 导出时间: {datetime.now().isoformat(timespec='seconds')}",
-            "# 公式: VIG_up = 三层 − 两层 − t_up；VIG_low = 两层 − t_mid − t_low（µm）",
+            "# 公式: VIG_up = 三层 − 两层 − t_up；VIG_low = 两层 − t_mid − t_low；z_img = z_low(去一阶) + t_low + VIG_low + t_mid/2 − img_principle_z − f_img（µm）",
+            f"# z_low 来源: {payload.get('z_low_description', '未提供（按 0 计算）')}",
             f"# 输入: {payload['inputs']}",
             f"# 结果质量: {(payload.get('metric_quality') or {}).get('warning') or '全量计算'}",
             f"# 电极厚度: {payload['thickness_description']}",
@@ -764,6 +785,7 @@ class VigImageModule:
             f"三层总厚 {Path(str(inputs['three_layer']['name'])).name}",
             "电极厚度 " + "；".join(
                 f"{key} {thickness[key]}" for key in ('up', 'mid', 'low')),
+            f"z_low 来源 {payload.get('z_low_description', '未提供（按 0 计算）')}",
             f"导出坐标原点 {origin_line}",
         ]
         for key, trace in payload.get('input_traces', {}).items():

@@ -166,7 +166,7 @@ def warm_up_kernel():
 
 def calculate_zimg2low_from_df(
         df_data, check_cancel=None, progress=None, on_error=None,
-        chunk_size=DEFAULT_CHUNK_SIZE):
+        chunk_size=DEFAULT_CHUNK_SIZE, z_low_values=None):
     """Calculate images for cached unique keys in bounded NumPy batches.
 
     ``progress`` receives (completed_rows, total_rows); ``on_error`` receives
@@ -174,9 +174,17 @@ def calculate_zimg2low_from_df(
     """
     total_rows = len(df_data)
     chunk_size = max(1, int(chunk_size))
+    if z_low_values is not None:
+        z_low_arr = np.asarray(z_low_values, dtype=float).reshape(-1)
+        if len(z_low_arr) != total_rows:
+            raise ValueError(f'z_low 点数 ({len(z_low_arr)}) 与数据行数 ({total_rows}) 不一致')
+    elif 'z_low' in df_data.columns:
+        z_low_arr = pd.to_numeric(df_data['z_low'], errors='coerce').to_numpy(dtype=float)
+    else:
+        z_low_arr = np.zeros(total_rows, dtype=float)
     output = {name: [] for name in (
-        'Index', 'X', 'Y', 'thickness_up', 'thickness_mid', 'thickness_low',
-        'VIG_low', 'VIG_up', 'f_img', 'img_principle_z', 'image')}
+        'Index', 'X', 'Y', 'z_low', 'thickness_up', 'thickness_mid', 'thickness_low',
+        'VIG_low', 'VIG_up', 'f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image')}
     keys = []
     row_positions = {}
     invalid_rows = 0
@@ -184,11 +192,12 @@ def calculate_zimg2low_from_df(
         for name in ('Index', 'X', 'Y', 'thickness_up', 'thickness_mid',
                      'thickness_low', 'VIG_low', 'VIG_up'):
             output[name].append(row_index if name == 'Index' else row[name])
+        z_low_val = float(z_low_arr[position])
+        output['z_low'].append(z_low_val)
         key = (float(row['VIG_up']), float(row['VIG_low']), float(row['thickness_mid']))
-        if not np.isfinite(key).all():
-            output['f_img'].append(np.nan)
-            output['img_principle_z'].append(np.nan)
-            output['image'].append(np.nan)
+        if not np.isfinite(key).all() or not np.isfinite(z_low_val):
+            for field in ('f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image'):
+                output[field].append(np.nan)
             invalid_rows += 1
             if on_error is not None:
                 on_error(row_index, '输入参数包含非有限值')
@@ -197,9 +206,8 @@ def calculate_zimg2low_from_df(
             row_positions[key] = []
             keys.append(key)
         row_positions[key].append(position)
-        output['f_img'].append(None)
-        output['img_principle_z'].append(None)
-        output['image'].append(None)
+        for field in ('f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image'):
+            output[field].append(None)
 
     cache = {}
     unique_keys = np.asarray(keys, dtype=float).reshape(-1, 3)
@@ -230,23 +238,26 @@ def calculate_zimg2low_from_df(
             fit = cache[key_tuple]
             if fit is None:
                 for position in row_positions[key_tuple]:
-                    output['f_img'][position] = np.nan
-                    output['img_principle_z'][position] = np.nan
-                    output['image'][position] = np.nan
+                    for field in ('f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image'):
+                        output[field][position] = np.nan
                 processed_rows += len(row_positions[key_tuple])
                 continue
             img_z, f_img, cs_img = fit
             for position in row_positions.get(key_tuple, ()):
                 row = df_data.iloc[position]
-                image = f_img * 1e6 - row['thickness_low'] - key_tuple[1] - key_tuple[2] / 2 + img_z * 1e6
+                z_low_val = float(z_low_arr[position])
+                z_img2low = (row['thickness_low'] + key_tuple[1] + key_tuple[2] / 2) - img_z * 1e6 - f_img * 1e6
+                z_img = z_low_val + z_img2low
                 output['f_img'][position] = f_img * 1e6
                 output['img_principle_z'][position] = img_z * 1e6
-                output['image'][position] = image
+                output['z_img'][position] = z_img
+                output['z_img2low'][position] = z_img2low
+                output['image'][position] = -z_img
             processed_rows += len(row_positions[key_tuple])
         done = min(processed_rows, total_rows)
         if progress is not None:
             progress(done, total_rows)
-    for name in ('f_img', 'img_principle_z', 'image'):
+    for name in ('f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image'):
         output[name] = [np.nan if value is None else value for value in output[name]]
     if progress is not None and total_rows == 0:
         progress(0, 0)
@@ -273,16 +284,33 @@ def plane_fit(x, y, z):
     return Ry, Rx, Z, rms
 
 
+def _detrend_z_low_um(x_mm, y_mm, z_low_um):
+    """Remove a 1st-order plane from absolute z_low (µm) and return high-order residuals (µm)."""
+    x_m = np.asarray(x_mm, dtype=float).reshape(-1) * 1e-3
+    y_m = np.asarray(y_mm, dtype=float).reshape(-1) * 1e-3
+    z_m = np.asarray(z_low_um, dtype=float).reshape(-1) * 1e-6
+    x_c = float(np.mean(x_m))
+    y_c = float(np.mean(y_m))
+    ry, rx, z0, _ = plane_fit(x_m - x_c, y_m - y_c, z_m)
+    fitted_m = plane(x_m - x_c, y_m - y_c, ry, rx, z0)
+    return (z_m - fitted_m) * 1e6
+
+
 def process_plane_from_df(df_results):
-    """Fit the VIG image plane and return its metrics and plot arrays."""
+    """Fit the VIG image plane (z_img) and return its metrics and plot arrays."""
     df = df_results.copy()
     x = pd.to_numeric(df['X'], errors='coerce')
     y = pd.to_numeric(df['Y'], errors='coerce')
-    z = pd.to_numeric(df['image'], errors='coerce')
+    if 'z_img' in df.columns:
+        z = pd.to_numeric(df['z_img'], errors='coerce')
+        sign = 1.0
+    else:
+        z = pd.to_numeric(df['image'], errors='coerce')
+        sign = -1.0
     valid = x.notna() & y.notna() & z.notna()
     x = x[valid].values
     y = y[valid].values
-    z = z[valid].values * (-1)
+    z = z[valid].values * sign
 
     x_m = x * 1e-3
     y_m = y * 1e-3
@@ -398,7 +426,7 @@ def reuse_thickness_inputs(records, correspondence=None, check_cancel=lambda: No
                  stack_indices=stack_rows.copy(),source_indices=index.copy(),
                  matched_count=len(index),source_count=len(record['z']),
                  stack_count=len(reference['z']),tolerance_mm=correspondence['tolerance_mm'])
-        inputs[slot]={**record,'x':x.copy(),'y':y.copy(),
+        entry = {**record,'x':x.copy(),'y':y.copy(),
             'z':np.asarray(record['z'])[index].copy(),'n':len(index),
             'offset_x':0.,'offset_y':0.,'single_recipe':None,
             '_thickness_correspondence':tag,
@@ -411,6 +439,9 @@ def reuse_thickness_inputs(records, correspondence=None, check_cancel=lambda: No
                 source_single_recipe=record.get('single_recipe'),
                 source_xy_mm=xy_summary(record['x'],record['y'],check_cancel),
                 registered_source_xy_mm=xy_summary(np.asarray(record['x'])+dx,np.asarray(record['y'])+dy,check_cancel))}
+        if record.get('z_down') is not None and len(record['z_down']) == len(record['z']):
+            entry['z_down'] = np.asarray(record['z_down'], dtype=float)[index].copy()
+        inputs[slot] = entry
         tag['signature']=_paired_signature(inputs[slot],tag,check_cancel)
     return inputs
 
@@ -467,11 +498,13 @@ def _fmt_seconds(seconds):
 
 def compute_vig_image(
         two_layer, three_layer, thickness, tolerance_mm=0.01,
-        progress=None, check_cancel=None, diagnostic_callback=None) -> dict:
+        progress=None, check_cancel=None, diagnostic_callback=None, z_low=None) -> dict:
     """Match layer points and calculate the VIG image plane.
 
     Slot records use X/Y in mm and total thickness Z in mm. Constant electrode
-    thickness values are expressed in µm.
+    thickness values are expressed in µm. When ``z_low`` is omitted, any
+    ``z_down`` column attached to ``three_layer`` is used after 1st-order plane
+    removal; otherwise ``z_low`` defaults to 0 µm.
     """
     tolerance_mm = float(tolerance_mm)
     if not np.isfinite(tolerance_mm) or tolerance_mm <= 0:
@@ -500,7 +533,10 @@ def compute_vig_image(
     reports = []
     matching_diagnostic=dict(schema_version=1,tolerance_mm=tolerance_mm,coordinate_unit='mm',
         reference='two',matching_mode='validating',inputs={},steps=[])
-    for key,record in [('two',two_layer),('three',three_layer),*[(k,thickness.get(k)) for k in ('up','mid','low')]]:
+    diag_records = [('two',two_layer),('three',three_layer),*[(k,thickness.get(k)) for k in ('up','mid','low')]]
+    if isinstance(z_low, dict):
+        diag_records.append(('z_low', z_low))
+    for key,record in diag_records:
         if isinstance(record,dict):_record_arrays(record,key)
         matching_diagnostic['inputs'][key]=(input_summary(record,cancel_check) if isinstance(record,dict)
             else fixed_summary(record))
@@ -545,6 +581,8 @@ def compute_vig_image(
         if isinstance(value, dict):
             thickness_records[key] = value
             add_input_match(key, label, value)
+    if isinstance(z_low, dict):
+        add_input_match('z_low', 'low 表面 z_low', z_low)
 
     matching_diagnostic['common_points']=len(ref_indices)
     if not len(ref_indices):
@@ -610,6 +648,50 @@ def compute_vig_image(
                 'sampled': False,
             }
 
+    three_z_down = three_layer.get('z_down')
+    if isinstance(z_low, dict):
+        _, _, z_low_layer_z = _record_arrays(z_low, 'low 表面 z_low')
+        z_low_raw_um = z_low_layer_z[maps['z_low'][ref_indices]] * 1000.0
+        z_low_source = 'slot'
+        z_low_name = _record_name(z_low, 'low 表面 z_low')
+        z_low_description = f'逐点：{z_low_name} ({len(z_low_layer_z):,} 点，去一阶平面)'
+        quality_sources.append(('z_low', z_low))
+        inputs['z_low'] = {
+            'name': z_low_name,
+            'n': int(len(z_low_layer_z)),
+            'source': _record_source(z_low),
+            'mode': 'slot',
+            'metric_quality': dict(z_low.get('metric_quality') or {}),
+            'sampled': bool(z_low.get('sampled', False)),
+        }
+    elif three_z_down is not None and len(three_z_down) == len(three_z) and np.isfinite(three_z_down).any():
+        z_down_arr = np.asarray(three_z_down, dtype=float).reshape(-1)
+        z_low_raw_um = z_down_arr[maps['three'][ref_indices]] * 1000.0
+        z_low_source = 'three_z_down'
+        z_down_field = (three_layer.get('import_info') or {}).get('z_down_source_field') or 'Z-Down'
+        z_low_description = f'三层文件 {z_down_field} 列（去一阶平面）'
+        inputs['z_low'] = {
+            'name': z_low_description,
+            'n': int(len(ref_indices)),
+            'source': _record_source(three_layer),
+            'mode': 'three_z_down',
+            'field': str(z_down_field),
+            'metric_quality': dict(three_layer.get('metric_quality') or {}),
+            'sampled': bool(three_layer.get('sampled', False)),
+        }
+    else:
+        z_low_raw_um = np.zeros(len(ref_indices), dtype=float)
+        z_low_source = 'zero'
+        z_low_description = '未提供（按 0 计算）'
+        inputs['z_low'] = {
+            'name': z_low_description,
+            'n': int(len(ref_indices)),
+            'source': '',
+            'mode': 'zero',
+            'metric_quality': {},
+            'sampled': False,
+        }
+
     quality_details = [
         {
             'input': key,
@@ -646,7 +728,7 @@ def compute_vig_image(
         'VIG_up': vig_up,
     })
     numeric = df_data.to_numpy(dtype=float)
-    finite_input = np.isfinite(numeric).all(axis=1)
+    finite_input = np.isfinite(numeric).all(axis=1) & np.isfinite(z_low_raw_um)
     positive = (df_data[['thickness_up','thickness_mid','thickness_low','VIG_low','VIG_up']].to_numpy() > 0).all(axis=1)
     valid_input = finite_input & positive
     errors = []
@@ -669,6 +751,15 @@ def compute_vig_image(
     df_data = df_data.loc[valid_input].reset_index(drop=True)
     if df_data.empty:
         raise ValueError(f'共同匹配 {len(ref_indices)} 点，但无物理有效输入：厚度和间距必须为正有限值')
+
+    if z_low_source in ('slot', 'three_z_down'):
+        z_low_resid_um = _detrend_z_low_um(
+            df_data['X'].to_numpy(dtype=float),
+            df_data['Y'].to_numpy(dtype=float),
+            z_low_raw_um[valid_input],
+        )
+    else:
+        z_low_resid_um = np.zeros(len(df_data), dtype=float)
 
     started = time.perf_counter()
     last_update = [0.0]
@@ -695,7 +786,8 @@ def compute_vig_image(
         diagnostics[ref].update(status='ray_failure', reason=str(message))
 
     results = calculate_zimg2low_from_df(
-        df_data, check_cancel=cancel_check, progress=on_progress, on_error=on_error)
+        df_data, check_cancel=cancel_check, progress=on_progress, on_error=on_error,
+        z_low_values=z_low_resid_um)
     result_valid = (
         pd.to_numeric(results['X'], errors='coerce').notna()
         & pd.to_numeric(results['Y'], errors='coerce').notna()
@@ -710,7 +802,7 @@ def compute_vig_image(
             item['status'] = 'success'
         elif item['status'] != 'ray_failure':
             on_error(j, '光线输出包含非有限值')
-    results.loc[~output_finite, 'image'] = np.nan
+    results.loc[~output_finite, ['z_img', 'z_img2low', 'image']] = np.nan
     plane_info = process_plane_from_df(results)
     valid = plane_info['valid_mask']
 
@@ -736,10 +828,15 @@ def compute_vig_image(
         't_up': np.asarray(thickness_values['up'][valid_input][valid], dtype=float),
         't_mid': np.asarray(thickness_values['mid'][valid_input][valid], dtype=float),
         't_low': np.asarray(thickness_values['low'][valid_input][valid], dtype=float),
+        'z_low': results['z_low'].to_numpy(dtype=float)[valid],
         'f_img': results['f_img'].to_numpy(dtype=float)[valid],
         'img_principle_z': results['img_principle_z'].to_numpy(dtype=float)[valid],
+        'z_img': results['z_img'].to_numpy(dtype=float)[valid],
+        'z_img2low': results['z_img2low'].to_numpy(dtype=float)[valid],
         'image': results['image'].to_numpy(dtype=float)[valid],
         'resid_um': plane_info['residuals_m'] * 1e6,
+        'z_low_source': z_low_source,
+        'z_low_description': z_low_description,
         'matching_diagnostic':matching_diagnostic,
         'matching_mode': 'thickness_correspondence' if saved_maps is not None else 'mutual_nearest',
         'thickness_reuse': None if saved_maps is None else {key:value for key,value in two_layer['_thickness_correspondence'].items() if key not in ('stack_indices','source_indices','signature')},

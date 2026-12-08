@@ -131,7 +131,7 @@ class GapAnalysisMixin:
         if analysis_z is not None and len(analysis_z) == len(tz):
             tz = np.asarray(analysis_z, dtype=float)
         fx, fy, fz = tx[self.active_idx], ty[self.active_idx], tz[self.active_idx]
-        return {
+        record = {
             'x': fx.copy(), 'y': fy.copy(), 'z': fz.copy(),
             'name': self.current_source_name, 'n': len(fz),
             'metric_quality': copy.deepcopy(self._current_metric_quality()),
@@ -141,6 +141,11 @@ class GapAnalysisMixin:
             'recipe_name': str(getattr(self, 'current_recipe_name', '')),
             'offset_x': 0.0, 'offset_y': 0.0, 'registration_mode': 'none',
         }
+        if '_z_down' in self.df_raw.columns:
+            z_down = self.df_raw['_z_down'].to_numpy(dtype=float)[self.active_idx]
+            if np.isfinite(z_down).any():
+                record['z_down'] = z_down.copy()
+        return record
 
     def set_memory_slot(self, slot):
         if self.df_raw is None or self.active_idx is None:

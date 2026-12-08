@@ -291,7 +291,7 @@ class VigExtensionModuleTests(unittest.TestCase):
             [axis.get_title() for axis in report.axes]
             + [text.get_text() for axis in report.axes for text in axis.texts])
         for expected in (
-                'VIG 像面报告', f'主程序 {self.window.APP_VERSION}', 'vig-image', '1.4.1',
+                'VIG 像面报告', f'主程序 {self.window.APP_VERSION}', 'vig-image', '1.5.0',
                 'two.csv', 'three.csv', 'XY 匹配容差', '匹配摘要',
                 '导出坐标原点 有效扫描点集 XY 中心归零', '结果判定',
                 '参与计算 12 点', 'Rx', 'P97/2', '合格'):
@@ -309,7 +309,8 @@ class VigExtensionModuleTests(unittest.TestCase):
         self.assertEqual(list(data.columns), [
             'X_mm', 'Y_mm', 'VIG_up_um', 'VIG_low_um',
             'thickness_up_um', 'thickness_mid_um', 'thickness_low_um',
-            'f_img_um', 'img_principle_z_um', 'image_um', 'Resid_um'])
+            'z_low_um', 'f_img_um', 'img_principle_z_um',
+            'z_img_um', 'z_img2low_um', 'image_um', 'Resid_um'])
         self.assertAlmostEqual(data['X_mm'].min(), -(self.x.max()-self.x.min())/2, delta=1e-12)
         self.assertAlmostEqual(data['Y_mm'].min(), -(self.y.max()-self.y.min())/2, delta=1e-12)
         self.assertEqual(VERDICT_TEXT['fail'], '不合格')

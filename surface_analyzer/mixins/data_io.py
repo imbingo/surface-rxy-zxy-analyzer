@@ -5215,6 +5215,14 @@ class DataIOMixin:
             temp_df['X'] = pd.to_numeric(self.absolute_raw_df[xc], errors='coerce')
             temp_df['Y'] = pd.to_numeric(self.absolute_raw_df[yc], errors='coerce')
             temp_df['Z'] = pd.to_numeric(self.absolute_raw_df[zc], errors='coerce')
+            z_down_col = None
+            for col_name in self.absolute_raw_df.columns:
+                cleaned = re.sub(r'\([^)]*\)|\[[^\]]*\]', '', str(col_name))
+                if re.sub(r'[\s_\-]+', '', cleaned).lower() == 'zdown':
+                    z_down_col = col_name
+                    break
+            if z_down_col is not None:
+                temp_df['_z_down'] = pd.to_numeric(self.absolute_raw_df[z_down_col], errors='coerce')
             if '_matrix_row' in self.absolute_raw_df.columns and '_matrix_col' in self.absolute_raw_df.columns:
                 temp_df['_matrix_row'] = pd.to_numeric(self.absolute_raw_df['_matrix_row'], errors='coerce')
                 temp_df['_matrix_col'] = pd.to_numeric(self.absolute_raw_df['_matrix_col'], errors='coerce')
@@ -5298,6 +5306,19 @@ class DataIOMixin:
                 temp_df['X'] = temp_df['X'] * unit_m[x_unit]
                 temp_df['Y'] = temp_df['Y'] * unit_m[y_unit]
             temp_df['Z'] = temp_df['Z'] * unit_m[z_unit]
+            if '_z_down' in temp_df.columns:
+                z_down_header = str(z_down_col or '').lower()
+                if re.search(r'(?:[\(\[\s_/]|^)(nm)(?:[\)\]\s]|$)', z_down_header):
+                    z_down_unit = 'nm'
+                elif re.search(r'(?:[\(\[\s_/]|^)(mm)(?:[\)\]\s]|$)', z_down_header):
+                    z_down_unit = 'mm'
+                elif re.search(r'(?:[\(\[\s_/]|^)(um|µm|μm)(?:[\)\]\s]|$)', z_down_header):
+                    z_down_unit = 'µm'
+                else:
+                    z_down_unit = z_unit
+                temp_df['_z_down'] = temp_df['_z_down'] * unit_m[z_down_unit]
+                self.import_info['z_down_source_field'] = str(z_down_col)
+                self.import_info['z_down_source_unit'] = z_down_unit
             self.import_info['mapped_finite_points'] = int(
                 np.isfinite(temp_df[['X', 'Y', 'Z']].to_numpy(dtype=float)).all(axis=1).sum())
 
@@ -5309,6 +5330,8 @@ class DataIOMixin:
             self.import_info['z_source_unit'] = z_unit
 
             out_cols = ['Z', 'X', 'Y']
+            if '_z_down' in temp_df.columns:
+                out_cols.append('_z_down')
             if '_matrix_row' in temp_df.columns and '_matrix_col' in temp_df.columns:
                 temp_df['_matrix_row'] = temp_df['_matrix_row'].astype(int)
                 temp_df['_matrix_col'] = temp_df['_matrix_col'].astype(int)
