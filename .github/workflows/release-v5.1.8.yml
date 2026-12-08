@@ -31,7 +31,9 @@ jobs:
         run: |
           python -m pytest -q --timeout=240 --timeout-method=thread tests/test_v518_vig_zlow_and_delete_shortcut.py tests/test_color_scale_controls.py tests/test_shared_color_scale.py tests/test_roi_color_domains.py tests/test_cmm_multisection_import.py tests/test_file_workspace.py tests/test_v515_high_priority_fixes.py tests/test_edit_history.py tests/test_feature_workflow.py tests/test_theme_visibility.py tests/test_vig_test_profile.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pytest -q --timeout=480 --timeout-method=thread tests/test_vig_automation.py tests/test_vig_automation_layout.py tests/test_vig_automation_upgrades.py tests/test_vig_engine.py tests/test_vig_module.py tests/test_thickness_vig_correspondence.py tests/test_vig_matching_diagnostics.py tests/test_vig_keywords.py
+          python -m pytest -q --timeout=480 --timeout-method=thread tests/test_vig_automation.py tests/test_vig_automation_layout.py tests/test_vig_automation_upgrades.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q --timeout=480 --timeout-method=thread tests/test_vig_engine.py tests/test_vig_module.py tests/test_thickness_vig_correspondence.py tests/test_vig_matching_diagnostics.py tests/test_vig_keywords.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install Inno Setup
         shell: pwsh

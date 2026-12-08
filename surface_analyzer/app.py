@@ -3453,6 +3453,8 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
     def draw_plots(self, tx, ty, tz, roi_mask_all=None, preserve_view=False):
         self.xy_raster.reset()
         self._xy_raster_status = None
+        if getattr(self, '_automation_mode', False):
+            return
         view_state = None
         if preserve_view:
             view_state = {

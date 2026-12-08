@@ -472,3 +472,90 @@ def test_vig_automation_dialog_no_wheel_enabled_roles_and_multi_material_failure
                 dlg.close()
         finally:
             w.close()
+
+
+def test_dense_wli_zlow_bbox_precrop_automation_skip_draw_and_role_recipe_dirty(qapp):
+    from surface_analyzer.vig_automation import DEFAULT_DISABLED_ROLES, changed_stages
+    from surface_analyzer.vig_automation_dialog import VigAutomationDialog
+
+    engine = _load_vig_engine()
+    x, y = _grid_xy()
+    two_rec = {'x': x, 'y': y, 'z': (440.0 + 0.2 * x) * 1e-3, 'name': 'two.csv'}
+    three_rec = {'x': x, 'y': y, 'z': (740.0 + 0.3 * x) * 1e-3, 'name': 'three.csv'}
+
+    # Dense WLI / Fizeau cloud: 12,100 points covering a much larger area [-12, 12] x [-10, 10]
+    wx_g, wy_g = np.meshgrid(np.linspace(-12.0, 12.0, 110), np.linspace(-10.0, 10.0, 110))
+    wx, wy = wx_g.ravel(), wy_g.ravel()
+    # Include exact assembly xy points inside the dense cloud so distance == 0
+    wx = np.concatenate([wx, x])
+    wy = np.concatenate([wy, y])
+    wz_um = 50.0 + 5.0 * wx - 3.0 * wy + 0.4 * (wx ** 2) - 0.25 * (wy ** 2)
+    dense_zlow = {'x': wx, 'y': wy, 'z': wz_um * 1e-3, 'name': 'wli_zlow.xyz'}
+
+    res = engine.compute_vig_image(
+        two_rec, three_rec, {'up': 150.0, 'mid': 150.0, 'low': 150.0},
+        tolerance_mm=0.01, z_low=dense_zlow,
+    )
+    assert res['n_points'] == len(x)
+    assert res['z_low_source'] == 'slot'
+    z_step = next(s for s in res['matching_diagnostic']['steps'] if s['role'] == 'z_low')
+    assert z_step['mode'] == 'dense_bbox_nearest'
+    assert z_step['cropped_points'] < len(wx)
+
+    # Verify _automation_mode skips draw_plots while keeping full numerical metrics
+    with tempfile.TemporaryDirectory() as tmp:
+        settings = QSettings(str(Path(tmp) / 'ui.ini'), QSettings.Format.IniFormat)
+        w = SurfaceAnalyzerPro(settings=settings)
+        try:
+            w._automation_mode = True
+            w.load_memory_result(x, y, (300.0 + 0.5 * x) * 1e-3, name='auto_fast.csv')
+            assert w.last_metrics is not None
+            rec = w._current_gap_record()
+            assert rec['n'] == len(x)
+
+            # Verify dialog defaults z_low roles to unchecked and exposes registration_mode
+            dlg = VigAutomationDialog(w)
+            try:
+                for z_role in DEFAULT_DISABLED_ROLES:
+                    assert dlg.enabled_roles[z_role] is False
+                assert dlg.enabled_roles['two'] is True
+                assert dlg.registration_mode.currentData() == 'none'
+            finally:
+                dlg.close()
+        finally:
+            w.close()
+
+    # Verify changed_stages tracks role_recipes, registration_mode, and z_low_active_roles
+    state = {
+        'sources': {},
+        'done': {
+            'gap2': {
+                'dependencies': ['two', 'mid', 'low'],
+                'zero_xy': False,
+                'role_recipes': {},
+                'registration_mode': 'none',
+            },
+            'vig': {
+                'dependencies': ['three', 'two', 'up'],
+                'vig_config': {'tol': 0.01},
+                'vig_engine_version': 2,
+                'z_low_role_used': False,
+            },
+        },
+        'plans': {},
+        'gap_tolerances_mm': {'gap2': 0.0004},
+    }
+    assert not changed_stages(
+        state, set(), {}, 0.0004, {'tol': 0.01}, False, {},
+        role_recipes={}, registration_mode='none', z_low_active_roles=set(),
+    )
+    dirty_reg = changed_stages(
+        state, set(), {}, 0.0004, {'tol': 0.01}, False, {},
+        role_recipes={}, registration_mode='auto', z_low_active_roles=set(),
+    )
+    assert 'gap2' in dirty_reg
+    dirty_zlow = changed_stages(
+        state, set(), {}, 0.0004, {'tol': 0.01}, False, {},
+        role_recipes={}, registration_mode='none', z_low_active_roles={'z_low'},
+    )
+    assert 'vig' in dirty_zlow

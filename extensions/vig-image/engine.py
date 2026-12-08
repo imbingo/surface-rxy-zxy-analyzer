@@ -23,7 +23,7 @@ V1 = 0
 V2 = -3685
 V3 = 0
 R0_RANGE = np.array([0, 2E-6, 5E-6, 10E-6, 15E-6, 20E-6, 25E-6])
-DEFAULT_CHUNK_SIZE = 64
+DEFAULT_CHUNK_SIZE = 256
 
 
 def phi_detail(z, S, D1, D2, V1, V2):
@@ -108,21 +108,24 @@ def _phi_derivatives_batch(vig_up, vig_low, t_mid):
 
 
 def _trace_rays_batch(dz, phi_sets, check_cancel=None, ek=Ek):
-    phi_d1z, phi_d2z, phi_d3z, phi_d4z = phi_sets
-    count = phi_d1z.shape[0]
+    p1, p2, p3, p4 = (np.ascontiguousarray(np.asarray(p, dtype=float).T) for p in phi_sets)
+    steps, count = p1.shape
     vz0 = (2 * ek * q / m) ** 0.5
+    qm = q / m
     r = np.broadcast_to(R0_RANGE, (count, len(R0_RANGE))).copy()
     vz = np.full_like(r, vz0)
     vr = np.zeros_like(r)
-    for i in range(phi_d1z.shape[1]):
+    dt = np.empty_like(r)
+    r2 = np.empty_like(r)
+    for i in range(steps):
         if check_cancel is not None and i % 2000 == 0:
             check_cancel()
-        dt = dz / vz
+        np.divide(dz, vz, out=dt)
         r += vr * dt
-        vr += (-0.5 * phi_d2z[:, i, None] * r
-               + 1 / 16 * phi_d4z[:, i, None] * r ** 3) * q / m * dt
-        vz += (phi_d1z[:, i, None]
-               - 0.25 * phi_d3z[:, i, None] * r * r) * q / m * dt
+        np.multiply(r, r, out=r2)
+        qdt = qm * dt
+        vr += (-0.5 * p2[i, :, None] * r + 0.0625 * p4[i, :, None] * (r * r2)) * qdt
+        vz += (p1[i, :, None] - 0.25 * p3[i, :, None] * r2) * qdt
     return r, vz, vr
 
 
@@ -212,16 +215,18 @@ def calculate_zimg2low_from_df(
     cache = {}
     unique_keys = np.asarray(keys, dtype=float).reshape(-1, 3)
     processed_rows = invalid_rows
-    for start in range(0, len(unique_keys), chunk_size):
+    chunks = [unique_keys[start:start + chunk_size] for start in range(0, len(unique_keys), chunk_size)]
+
+    def _run_chunk(chunk):
         if check_cancel is not None:
             check_cancel()
-        chunk = unique_keys[start:start + chunk_size]
         try:
-            values = _image_traces_batch(chunk, check_cancel)
+            return chunk, _image_traces_batch(chunk, check_cancel), []
         except Exception:
             if check_cancel is not None:
                 check_cancel()
             values = []
+            chunk_errors = []
             for key in chunk:
                 try:
                     values.append(_image_traces_batch([key], check_cancel)[0])
@@ -229,13 +234,18 @@ def calculate_zimg2low_from_df(
                     if check_cancel is not None:
                         check_cancel()
                     values.append(None)
-                    if on_error is not None:
-                        for position in row_positions[tuple(float(v) for v in key)]:
-                            on_error(df_data.index[position], str(exc))
+                    chunk_errors.append((tuple(float(v) for v in key), str(exc)))
+            return chunk, values, chunk_errors
+
+    def _apply_chunk_result(chunk, values, chunk_errors):
+        nonlocal processed_rows
+        if on_error is not None:
+            for key_tuple, msg in chunk_errors:
+                for position in row_positions[key_tuple]:
+                    on_error(df_data.index[position], msg)
         for key, fit in zip(chunk, values):
             key_tuple = tuple(float(value) for value in key)
             cache[key_tuple] = fit
-            fit = cache[key_tuple]
             if fit is None:
                 for position in row_positions[key_tuple]:
                     for field in ('f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image'):
@@ -257,6 +267,10 @@ def calculate_zimg2low_from_df(
         done = min(processed_rows, total_rows)
         if progress is not None:
             progress(done, total_rows)
+
+    for ch in chunks:
+        ch, vals, errs = _run_chunk(ch)
+        _apply_chunk_result(ch, vals, errs)
     for name in ('f_img', 'img_principle_z', 'z_img', 'z_img2low', 'image'):
         output[name] = [np.nan if value is None else value for value in output[name]]
     if progress is not None and total_rows == 0:
@@ -581,8 +595,67 @@ def compute_vig_image(
         if isinstance(value, dict):
             thickness_records[key] = value
             add_input_match(key, label, value)
+    def add_z_low_match(record):
+        nonlocal ref_indices
+        layer_x, layer_y, _ = _record_arrays(record, 'low 表面 z_low')
+        layer_xy = np.column_stack((layer_x, layer_y))
+        if len(layer_xy) > max(2 * len(ref_xy), 5000):
+            # Dense WLI / Fizeau cloud covering a larger area: bbox pre-crop + fast nearest lookup
+            report(0, '匹配诊断：low 表面 z_low（大点云包络盒预裁剪）')
+            margin = max(tolerance_mm * 2.0, 0.05)
+            finite_ref = np.isfinite(ref_xy).all(axis=1)
+            ri = np.flatnonzero(finite_ref)
+            if not len(ri):
+                matched_ref = np.array([], dtype=int)
+                matched_other = np.array([], dtype=int)
+                cropped_count = 0
+                nearest_dist = None
+            else:
+                rx_min, rx_max = float(ref_xy[ri, 0].min()) - margin, float(ref_xy[ri, 0].max()) + margin
+                ry_min, ry_max = float(ref_xy[ri, 1].min()) - margin, float(ref_xy[ri, 1].max()) + margin
+                in_box = (
+                    np.isfinite(layer_xy).all(axis=1)
+                    & (layer_xy[:, 0] >= rx_min) & (layer_xy[:, 0] <= rx_max)
+                    & (layer_xy[:, 1] >= ry_min) & (layer_xy[:, 1] <= ry_max)
+                )
+                oi = np.flatnonzero(in_box)
+                cropped_count = int(len(oi))
+                if not cropped_count:
+                    matched_ref = np.array([], dtype=int)
+                    matched_other = np.array([], dtype=int)
+                    nearest_dist = None
+                else:
+                    cancel_check()
+                    tree = cKDTree(layer_xy[oi])
+                    dist, idx_local = tree.query(ref_xy[ri], k=1)
+                    within = dist <= tolerance_mm
+                    matched_ref = ri[within].astype(int)
+                    matched_other = oi[idx_local[within]].astype(int)
+                    fin_d = dist[np.isfinite(dist)]
+                    nearest_dist = (
+                        dict(min=float(fin_d.min()), median=float(np.median(fin_d)), max=float(fin_d.max()))
+                        if len(fin_d) else None
+                    )
+            step = dict(
+                role='z_low', label='low 表面 z_low', mode='dense_bbox_nearest',
+                reference_finite_points=int(len(ri)), other_finite_points=int(len(layer_xy)),
+                cropped_points=cropped_count, within_tolerance_points=int(len(matched_ref)),
+                accepted_points=int(len(matched_ref)), removed_by_mutual=0,
+                nearest_distance_mm=nearest_dist, common_before=len(ref_indices),
+            )
+            row_map = np.full(n_ref, -1, dtype=int)
+            row_map[matched_ref] = matched_other
+            maps['z_low'] = row_map
+            reports.append(_match_report('low 表面 z_low（大点云预裁剪）', ref_xy, layer_xy, matched_ref, matched_other))
+            ref_indices = ref_indices[row_map[ref_indices] >= 0]
+            step['common_after'] = len(ref_indices)
+            matching_diagnostic['steps'].append(step)
+            publish_diagnostic()
+        else:
+            add_input_match('z_low', 'low 表面 z_low', record)
+
     if isinstance(z_low, dict):
-        add_input_match('z_low', 'low 表面 z_low', z_low)
+        add_z_low_match(z_low)
 
     matching_diagnostic['common_points']=len(ref_indices)
     if not len(ref_indices):

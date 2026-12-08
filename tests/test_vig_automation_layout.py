@@ -41,7 +41,7 @@ def test_watch_layout_stays_readable_with_waiting_and_conflicting_files(tmp_path
         assert d.table.height()==table_height and d.table.height()>=230
         assert d.root.isReadOnly() and d.root.isEnabled()
         assert d.start.isVisible() and d.start.mapTo(d,d.start.rect().bottomRight()).y()<d.height()
-        assert d.table.rowCount()==14 and '待确认' in d.table.item(2,2).text()
+        assert d.table.rowCount()==16 and '待确认' in d.table.item(2,2).text()
         button=d.table.cellWidget(2,1);assert button is not None and button.isVisible()
         assert 'up束区_复测.csv' in button.toolTip()
         assert d.progress.isReadOnly() and '等待文件' in d.progress.text()

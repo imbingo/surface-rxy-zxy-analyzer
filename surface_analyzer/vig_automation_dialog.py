@@ -45,11 +45,13 @@ from .recipe_library import read_recipe
 from .vig_automation import (
     ANGLE_ROLES,
     ANGLE_STAGES,
+    DEFAULT_DISABLED_ROLES,
     DEFAULT_GAP_TOLERANCE_UM,
     KEYWORDS,
     LABELS,
     STAGES,
     VIG_STAGES,
+    ZLOW_ROLES,
     candidates,
     changed_stages,
     checkpoint,
@@ -188,9 +190,18 @@ class VigAutomationDialog(QDialog):
         self._missing_recipes = {}
         self.keywords = {k: self.settings.value('vig_auto/keyword_' + k, v) for k, v in KEYWORDS.items()}
         self.enabled_roles = {
-            k: str(self.settings.value('vig_auto/enabled_' + k, 'true')).lower() != 'false'
+            k: str(self.settings.value(
+                'vig_auto/enabled_' + k,
+                'false' if k in DEFAULT_DISABLED_ROLES else 'true',
+            )).lower() != 'false'
             for k in KEYWORDS
         }
+        self.role_recipe_paths = {
+            k: str(self.settings.value('vig_auto/role_recipe_' + k, '') or '').strip()
+            for k in KEYWORDS
+        }
+        self.role_recipes = {}
+        self.registration_mode_value = str(self.settings.value('vig_auto/registration_mode', 'none') or 'none')
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -347,7 +358,15 @@ class VigAutomationDialog(QDialog):
         self.gap_tolerance.setValue(
             self.settings.value('vig_auto/gap_tolerance_um', DEFAULT_GAP_TOLERANCE_UM, type=float)
         )
-        settings_form.addRow('膜厚 XY 匹配容差（直接相减）', self.gap_tolerance)
+        settings_form.addRow('膜厚 XY 匹配容差（单层/直接）', self.gap_tolerance)
+
+        self.registration_mode = QComboBox()
+        self.registration_mode.addItem('不配准（直接按 XY 配对，默认）', 'none')
+        self.registration_mode.addItem('自动 XY 配准（对齐微小平移）', 'auto')
+        ridx = self.registration_mode.findData(self.registration_mode_value)
+        if ridx >= 0:
+            self.registration_mode.setCurrentIndex(ridx)
+        settings_form.addRow('膜厚配准方式（单层/直接）', self.registration_mode)
 
         self.candidate_policy = QComboBox()
         self.candidate_policy.addItem('人工确认（默认）', 'ask')
@@ -363,9 +382,9 @@ class VigAutomationDialog(QDialog):
         self.watch_mode.setChecked(self.settings.value('vig_auto/watch_mode', False, type=bool))
         settings_form.addRow('运行模式', self.watch_mode)
 
-        self.rules = QPushButton('配置关键词…')
+        self.rules = QPushButton('配置角色勾选、关键词与单层 Recipe…')
         self.rules.clicked.connect(self.edit_keywords)
-        settings_form.addRow('文件角色识别', self.rules)
+        settings_form.addRow('文件角色与单层配方', self.rules)
 
         # --- Run Page (File Matching + Stage Progress) ---
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -612,45 +631,99 @@ class VigAutomationDialog(QDialog):
 
     def edit_keywords(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle('文件名关键词与启用角色')
-        form = QFormLayout(dlg)
+        dlg.setWindowTitle('角色勾选、文件名关键词与单层 Recipe')
+        dlg.resize(760, 620)
+        root_layout = QVBoxLayout(dlg)
         note = QLabel(
             '勾选需要参与扫描与计算的文件角色（取消勾选的角色及其依赖阶段会自动跳过，提速运行）。\n'
-            '多个关键词用空格分隔，文件名须同时包含，顺序不限。\n'
-            '例如：mid 束区，可匹配“束区_0050_mid测试.csv”；束区外自动兼容“非束区”和“束区外”。'
+            '可为每个角色独立指定单层 Recipe（兼容白光/菲索/共聚焦/三坐标不同导入策略）；留空则沿用直接模式。\n'
+            'z_low 默认不勾选：勾选并匹配到文件时优先用该文件（大点云自动包络盒预裁剪配对），否则自动回退三层 Z-Down。'
         )
         note.setWordWrap(True)
-        form.addRow(note)
+        root_layout.addWidget(note)
+
         quick_row = QHBoxLayout()
-        btn_all = QPushButton('全选')
+        btn_common = QPushButton('全选常用')
+        btn_all = QPushButton('全选含 z_low')
         btn_in = QPushButton('仅束区内')
         btn_out = QPushButton('仅束区外')
+        quick_row.addWidget(QLabel('快捷勾选：'))
+        quick_row.addWidget(btn_common)
         quick_row.addWidget(btn_all)
         quick_row.addWidget(btn_in)
         quick_row.addWidget(btn_out)
         quick_row.addStretch()
-        form.addRow('快捷勾选', quick_row)
+        root_layout.addLayout(quick_row)
+
+        single_recipes = []
+        try:
+            for item in self.owner._recipe_library().list_entries():
+                if item.get('kind') == '单层 Recipe':
+                    single_recipes.append((item.get('name') or Path(item['path']).stem, str(item['path'])))
+        except Exception:
+            single_recipes = []
+
+        scroll = QScrollArea(dlg)
+        scroll.setWidgetResizable(True)
+        container = QWidget()
+        form = QFormLayout(container)
+        scroll.setWidget(container)
+        root_layout.addWidget(scroll, 1)
 
         checks = {}
         fields = {}
+        recipe_boxes = {}
         for role, kw in self.keywords.items():
             cb = QCheckBox(LABELS[role])
-            cb.setChecked(self.enabled_roles.get(role, True))
+            cb.setChecked(self.enabled_roles.get(role, role not in DEFAULT_DISABLED_ROLES))
             edit = QLineEdit(kw)
+            edit.setPlaceholderText('空格分隔关键词')
             edit.setEnabled(cb.isChecked())
-            cb.toggled.connect(edit.setEnabled)
+
+            combo = QComboBox()
+            combo.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            combo.installEventFilter(self._no_wheel_filter)
+            combo.addItem('直接模式 / 跟随阶段默认', '')
+            for rname, rpath in single_recipes:
+                combo.addItem(rname, rpath)
+            saved_path = self.role_recipe_paths.get(role, '')
+            if saved_path:
+                idx = combo.findData(saved_path)
+                if idx < 0:
+                    combo.addItem(f'{Path(saved_path).stem} (已保存)', saved_path)
+                    idx = combo.count() - 1
+                combo.setCurrentIndex(idx)
+            combo.setEnabled(cb.isChecked())
+
+            def _toggle_row(checked, e=edit, c=combo):
+                e.setEnabled(checked)
+                c.setEnabled(checked)
+
+            cb.toggled.connect(_toggle_row)
+            row_w = QWidget()
+            row_l = QHBoxLayout(row_w)
+            row_l.setContentsMargins(0, 0, 0, 0)
+            row_l.setSpacing(8)
+            row_l.addWidget(edit, 2)
+            row_l.addWidget(combo, 3)
             checks[role] = cb
             fields[role] = edit
-            form.addRow(cb, edit)
+            recipe_boxes[role] = combo
+            form.addRow(cb, row_w)
 
+        btn_common.clicked.connect(lambda: [cb.setChecked(r not in DEFAULT_DISABLED_ROLES) for r, cb in checks.items()])
         btn_all.clicked.connect(lambda: [cb.setChecked(True) for cb in checks.values()])
-        btn_in.clicked.connect(lambda: [cb.setChecked(not r.endswith('_pre')) for r, cb in checks.items()])
-        btn_out.clicked.connect(lambda: [cb.setChecked(r.endswith('_pre')) for r, cb in checks.items()])
+        btn_in.clicked.connect(
+            lambda: [cb.setChecked((not r.endswith('_pre')) and (r not in DEFAULT_DISABLED_ROLES)) for r, cb in checks.items()]
+        )
+        btn_out.clicked.connect(
+            lambda: [cb.setChecked(r.endswith('_pre') and (r not in DEFAULT_DISABLED_ROLES)) for r, cb in checks.items()]
+        )
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
-        form.addRow(buttons)
+        root_layout.addWidget(buttons)
         if dlg.exec():
             enabled = {k: cb.isChecked() for k, cb in checks.items()}
             values = {k: v.text().strip() for k, v in fields.items()}
@@ -670,6 +743,10 @@ class VigAutomationDialog(QDialog):
                 if v:
                     self.keywords[k] = v
                     self.settings.setValue('vig_auto/keyword_' + k, v)
+            for k, combo in recipe_boxes.items():
+                rpath = str(combo.currentData() or '').strip()
+                self.role_recipe_paths[k] = rpath
+                self.settings.setValue('vig_auto/role_recipe_' + k, rpath)
             for row, role in enumerate(KEYWORDS):
                 if not self.enabled_roles.get(role, True):
                     self.table.setItem(row, 1, QTableWidgetItem('—'))
@@ -714,6 +791,22 @@ class VigAutomationDialog(QDialog):
                 recipe = read_recipe(str(value))
                 validate_single_snapshot(recipe)
                 self.angle_recipes[role] = recipe
+
+        self.role_recipes = {}
+        for role, rpath in self.role_recipe_paths.items():
+            if not rpath or not self.enabled_roles.get(role, True):
+                continue
+            if not Path(rpath).is_file():
+                raise ValueError(
+                    f'{LABELS[role]} 所选单层 Recipe 文件已失效：{rpath}\n'
+                    '请在「配置角色勾选、关键词与单层 Recipe」中重新选择或清空。'
+                )
+            recipe = read_recipe(rpath)
+            validate_single_snapshot(recipe)
+            self.role_recipes[role] = recipe
+
+        self.registration_mode_value = str(self.registration_mode.currentData() or 'none')
+        self.settings.setValue('vig_auto/registration_mode', self.registration_mode_value)
 
         self.normalize_xy = self.zero_xy.isChecked()
         self.settings.setValue('vig_auto/zero_xy', self.normalize_xy)
@@ -958,9 +1051,13 @@ class VigAutomationDialog(QDialog):
         def stage_enabled(stage_key):
             return all(self.enabled_roles.get(r, True) for r in stage_dependencies(stage_key))
 
+        z_low_active_roles = {r for r in ZLOW_ROLES.values() if r in selected}
         dirty = changed_stages(
             state, changed, plans, self.gap_tolerance_mm, self.vig_config,
             self.normalize_xy, self.angle_recipes, reader=self.reader, folder=self.folder,
+            role_recipes=getattr(self, 'role_recipes', None),
+            registration_mode=getattr(self, 'registration_mode_value', 'none'),
+            z_low_active_roles=z_low_active_roles,
         )
         dirty = {s for s in dirty if stage_enabled(s)}
         done = {
@@ -1137,10 +1234,14 @@ class VigAutomationDialog(QDialog):
                 # Continue scheduling remaining independent stages or next material!
                 QTimer.singleShot(0, self.scan)
 
-        stage_selected = (
-            {r: selected[r] for r in stage_dependencies(stage) if r in selected}
-            if stage is not None else selected
-        )
+        if stage is not None:
+            needed_roles = list(stage_dependencies(stage))
+            z_role = ZLOW_ROLES.get(stage)
+            if z_role and z_role in selected:
+                needed_roles.append(z_role)
+            stage_selected = {r: selected[r] for r in needed_roles if r in selected}
+        else:
+            stage_selected = selected
         started = self.owner._run_background_task(
             'VIG自动化 · ' + stage_label,
             lambda progress, event: checkpoint(
@@ -1155,6 +1256,8 @@ class VigAutomationDialog(QDialog):
                 gap_tolerance_mm=self.gap_tolerance_mm,
                 zero_xy=self.normalize_xy,
                 angle_recipes=self.angle_recipes,
+                role_recipes=getattr(self, 'role_recipes', None),
+                registration_mode=getattr(self, 'registration_mode_value', 'none'),
             ),
             lambda _: finish('工作组已保存。', failed=False),
             lambda error: finish(error, failed=True),
