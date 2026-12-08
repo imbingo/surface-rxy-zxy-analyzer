@@ -94,19 +94,57 @@ class StatusText(QPlainTextEdit):
 
 
 class StageProgress(QDialog):
-    def __init__(self, parent, stage, cancel):
+    def __init__(self, parent, stage, cancel, *, steps=None, summary_header=''):
         super().__init__(parent)
         self.setWindowTitle('VIG自动化运行进度 · ' + stage)
-        self.resize(680, 400)
+        self.resize(700, 480 if steps else 400)
         self.started = monotonic()
         self.latest = '准备任务'
         self.cancel = cancel
         layout = QVBoxLayout(self)
+        if summary_header:
+            self.header_label = QLabel(summary_header)
+            self.header_label.setWordWrap(True)
+            self.header_label.setStyleSheet('font-weight: 600;')
+            layout.addWidget(self.header_label)
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.bar = QProgressBar()
         layout.addWidget(self.bar)
+        self.step_list = None
+        if steps:
+            icon_map = {
+                'done': '✓ 已完成',
+                'running': '▶ 执行中',
+                'pending': '○ 待执行',
+                'failed': '✕ 失败',
+                'skipped': '— 已跳过',
+            }
+            done_cnt = sum(1 for _, st in steps if st == 'done')
+            rem_cnt = sum(1 for _, st in steps if st in ('running', 'pending'))
+            total_active = sum(1 for _, st in steps if st != 'skipped')
+            self.step_summary = QLabel(
+                f'执行步骤清单（已完成 {done_cnt} / {total_active} 步 · 含当前剩余 {rem_cnt} 步）'
+            )
+            layout.addWidget(self.step_summary)
+            self.step_list = QListWidget()
+            self.step_list.setMaximumHeight(165)
+            self.step_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+            self.step_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            running_item = None
+            for idx, (label, st) in enumerate(steps, 1):
+                badge = icon_map.get(st, st)
+                item = QListWidgetItem(f'{idx}. [{badge}]  {label}')
+                if st == 'running':
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                    running_item = item
+                self.step_list.addItem(item)
+            if running_item is not None:
+                self.step_list.scrollToItem(running_item)
+            layout.addWidget(self.step_list)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(500)
@@ -1160,7 +1198,34 @@ class VigAutomationDialog(QDialog):
         pending_dirty = dirty - set(cur_failed)
         needs_sync = bool(pending_dirty or (state['done'] and not reports_current(state))) and '__sync__' not in cur_failed
         if stage is not None or needs_sync:
-            self.start_job(selected, plans, stage)
+            step_items = []
+            for k in (*STAGES, *VIG_STAGES, *ANGLE_STAGES):
+                if not stage_enabled(k):
+                    continue
+                deps = stage_dependencies(k)
+                if deps[0].endswith('_pre') and deps[0] not in available:
+                    continue
+                if k in ANGLE_STAGES and k not in angles_expected:
+                    continue
+                if k == stage:
+                    st = 'running'
+                elif k in done:
+                    st = 'done'
+                elif k in cur_failed:
+                    st = 'failed'
+                else:
+                    st = 'pending'
+                step_items.append((LABELS[k], st))
+            if stage is None:
+                step_items.append(('同步更新工作组与报告', 'running'))
+            rem_materials = max(0, len(self.material_queue) - self.material_index - 1)
+            step_header = (
+                f'当前物料：{self.folder.name}（第 {self.material_index + 1} / {len(self.material_queue)} 个'
+                + (f'，后续还有 {rem_materials} 个物料待执行' if rem_materials else '，当前为最后一个物料')
+                + '）'
+                if len(self.material_queue) > 1 else f'当前物料：{self.folder.name}'
+            )
+            self.start_job(selected, plans, stage, step_items=step_items, step_header=step_header)
             return
 
         # No more runnable stages for this material right now
@@ -1210,14 +1275,14 @@ class VigAutomationDialog(QDialog):
         if self.running or was_watching:
             self.scan()
 
-    def start_job(self, selected, plans, stage):
+    def start_job(self, selected, plans, stage, *, step_items=None, step_header=''):
         self.busy = True
         self.table.setEnabled(False)
         self.view.setEnabled(False)
         self.open_workspace.setEnabled(False)
         stage_label = f'{self.folder.name} · {LABELS.get(stage, "更新工作组")}'
         self.notice.setText('正在处理 ' + stage_label)
-        details = StageProgress(self, stage_label, self.stop)
+        details = StageProgress(self, stage_label, self.stop, steps=step_items, summary_header=step_header)
 
         def finish(message='', failed=False, cancelled=False):
             self.busy = False
