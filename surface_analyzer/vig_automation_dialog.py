@@ -669,7 +669,7 @@ class VigAutomationDialog(QDialog):
 
     def edit_keywords(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle('角色勾选、文件名关键词与单层 Recipe')
+        dlg.setWindowTitle('文件名关键词')
         dlg.resize(760, 620)
         root_layout = QVBoxLayout(dlg)
         note = QLabel(
