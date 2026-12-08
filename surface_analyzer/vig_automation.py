@@ -1052,15 +1052,33 @@ def checkpoint_stages(
         last_active = None
         if stage_specs:
             progress(10, f'启动常驻计算进程（共 {len(stage_specs)} 个阶段）')
-            batch_result = process_group(
-                dict(stage='batch', stages=stage_specs),
-                {},
-                run,
-                lambda value, message: progress(10 + int(value * .84), message),
-                cancel,
-                worker='vig_automation',
-                idle_timeout=300,
-            )
+            try:
+                batch_result = process_group(
+                    dict(stage='batch', stages=stage_specs),
+                    {},
+                    run,
+                    lambda value, message: progress(10 + int(value * .84), message),
+                    cancel,
+                    worker='vig_automation',
+                    idle_timeout=300,
+                )
+            except Exception:
+                report_path = run / 'run.json'
+                if report_path.exists():
+                    failure = json.loads(report_path.read_text(encoding='utf-8'))
+                    diagnostic = failure.get('matching_diagnostic')
+                    if diagnostic:
+                        diagnostic = deepcopy(diagnostic)
+                        diagnostic['calculation_error'] = str(failure.get('reason', '')).split('\n\n', 1)[0]
+                        from .recipe_library import atomic_json
+                        stage_tag = stage_specs[0]['stage']
+                        destination = target.parent / ('VIG匹配诊断_' + stage_tag + '_' + uuid.uuid4().hex[:8] + '.json')
+                        try:
+                            atomic_json(destination, diagnostic)
+                            progress(95, '匹配诊断已保存到本地：' + str(destination))
+                        except OSError as error:
+                            progress(95, '匹配诊断未能保存：' + str(error))
+                raise
             stage_results = batch_result.get('stage_results') or {}
             for spec in stage_specs:
                 s = spec['stage']
