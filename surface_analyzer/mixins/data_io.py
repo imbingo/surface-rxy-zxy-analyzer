@@ -5308,6 +5308,7 @@ class DataIOMixin:
             temp_df['Z'] = temp_df['Z'] * unit_m[z_unit]
             if '_z_down' in temp_df.columns:
                 z_down_header = str(z_down_col or '').lower()
+                z_down_unit_inferred = False
                 if re.search(r'(?:[\(\[\s_/]|^)(nm)(?:[\)\]\s]|$)', z_down_header):
                     z_down_unit = 'nm'
                 elif re.search(r'(?:[\(\[\s_/]|^)(mm)(?:[\)\]\s]|$)', z_down_header):
@@ -5316,9 +5317,12 @@ class DataIOMixin:
                     z_down_unit = 'µm'
                 else:
                     z_down_unit = z_unit
+                    z_down_unit_inferred = True
                 temp_df['_z_down'] = temp_df['_z_down'] * unit_m[z_down_unit]
                 self.import_info['z_down_source_field'] = str(z_down_col)
                 self.import_info['z_down_source_unit'] = z_down_unit
+                self.import_info['z_down_unit'] = z_down_unit
+                self.import_info['z_down_unit_inferred'] = bool(z_down_unit_inferred)
             self.import_info['mapped_finite_points'] = int(
                 np.isfinite(temp_df[['X', 'Y', 'Z']].to_numpy(dtype=float)).all(axis=1).sum())
 

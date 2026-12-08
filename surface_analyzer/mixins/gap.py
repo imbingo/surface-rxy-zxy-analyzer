@@ -142,9 +142,31 @@ class GapAnalysisMixin:
             'offset_x': 0.0, 'offset_y': 0.0, 'registration_mode': 'none',
         }
         if '_z_down' in self.df_raw.columns:
-            z_down = self.df_raw['_z_down'].to_numpy(dtype=float)[self.active_idx]
+            z_down = self.df_raw['_z_down'].to_numpy(dtype=float)[self.active_idx].copy()
             if np.isfinite(z_down).any():
-                record['z_down'] = z_down.copy()
+                spatial_summary = getattr(self, 'last_spatial_filter_summary', None)
+                filter_mode = self.cb_filter.currentIndex() if hasattr(self, 'cb_filter') else 0
+                if (filter_mode == 4 and isinstance(spatial_summary, dict)
+                        and spatial_summary.get('sigma_mm') is not None
+                        and hasattr(self, 'spatial_gaussian_filter')):
+                    fin = np.isfinite(z_down)
+                    if int(fin.sum()) >= 3:
+                        active_matrix_rc = None
+                        if ('_matrix_row' in self.df_raw.columns and '_matrix_col' in self.df_raw.columns
+                                and fin.all()):
+                            active_matrix_rc = (
+                                self.df_raw['_matrix_row'].to_numpy(dtype=int)[self.active_idx],
+                                self.df_raw['_matrix_col'].to_numpy(dtype=int)[self.active_idx],
+                            )
+                        smoothed = self.spatial_gaussian_filter(
+                            fx[fin], fy[fin], z_down[fin],
+                            sigma_mm=float(spatial_summary['sigma_mm']),
+                            matrix_rc=active_matrix_rc,
+                            return_summary=False,
+                        )
+                        z_down[fin] = smoothed
+                        record['z_down_filtered'] = True
+                record['z_down'] = z_down
         return record
 
     def set_memory_slot(self, slot):

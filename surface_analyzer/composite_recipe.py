@@ -8,15 +8,20 @@ COMPOSITE_TYPE = 'SurfaceAnalyzerCompositeRecipe'
 COMPOSITE_SCHEMA = 1
 ROLE_LABELS = {'stack': '堆叠总成', 'base1': '单片 1', 'base2': '单片 2',
                'base': '基准面', 'measure': '测量面',
-               'two': '两层总厚', 'three': '三层总厚', 'up': '上电极', 'mid': '中电极', 'low': '下电极'}
+               'two': '两层总厚', 'three': '三层总厚', 'up': '上电极', 'mid': '中电极', 'low': '下电极',
+               'z_low': 'low 表面 z_low'}
 DEFAULT_KEYWORDS = {'stack': '总成', 'base1': '单片1', 'base2': '单片2',
                     'base': '基准', 'measure': '测量',
-                    'two': '两层', 'three': '三层', 'up': '上电极', 'mid': '中电极', 'low': '下电极'}
+                    'two': '两层', 'three': '三层', 'up': '上电极', 'mid': '中电极', 'low': '下电极',
+                    'z_low': 'z_low'}
 
 
 def required_roles(recipe):
     if recipe['module'] == 'vig':
-        return ('two', 'three') + tuple(k for k in ('up','mid','low') if recipe['electrodes'][k]['mode'] == 'file')
+        roles = ('two', 'three') + tuple(k for k in ('up','mid','low') if recipe['electrodes'][k]['mode'] == 'file')
+        if recipe.get('z_low_mode') == 'file' or 'z_low' in (recipe.get('roles') or {}):
+            roles = roles + ('z_low',)
+        return roles
     if recipe['module'] == 'parallelism':
         return ('base', 'measure')
     return ('stack', 'base1', 'base2') if recipe['include_base2'] else ('stack', 'base1')
@@ -121,6 +126,8 @@ def validate_composite(data):
                     raise ValueError(f'{role} 固定厚度必须为 1–5000 µm')
                 if set(setting) != {'mode','value_um'}: raise ValueError('固定电极不能保存文件角色配置')
             elif set(setting) != {'mode'}: raise ValueError('文件电极不能包含固定值以降级')
+        if 'z_low_mode' in data and data['z_low_mode'] not in ('auto', 'file'):
+            raise ValueError('VIG z_low_mode 必须为 auto 或 file')
         if not isinstance(data.get('calculation'),dict): raise ValueError('VIG 计算设置必须为对象')
         tolerance = data['calculation'].get('tolerance_mm')
         if isinstance(tolerance, bool) or not isinstance(tolerance,(int,float)) or not math.isfinite(tolerance) or not .0001 <= tolerance <= 1.:
@@ -180,7 +187,8 @@ def validate_composite(data):
 
 
 def build_composite(module, records, name, *, include_base2=False, registration=None,
-                    keywords=None, policy=None, export=None, app_version='', electrodes=None, calculation=None):
+                    keywords=None, policy=None, export=None, app_version='', electrodes=None, calculation=None,
+                    z_low_mode=None):
     result = dict(recipe_type=COMPOSITE_TYPE, schema_version=COMPOSITE_SCHEMA, module=module,
                   name=name.strip(), include_base2=bool(include_base2) if module=='thickness' else False,
                   app_version=app_version)
@@ -190,6 +198,10 @@ def build_composite(module, records, name, *, include_base2=False, registration=
         if any(not isinstance(v,dict) or v.get('mode') not in ('file','fixed') for v in electrodes.values()):
             raise ValueError('电极模式必须为 file 或 fixed')
         result.update(schema_version=2, electrodes=deepcopy(electrodes), calculation=deepcopy(calculation or {}))
+        if z_low_mode is not None:
+            result['z_low_mode'] = z_low_mode
+        elif records.get('z_low') is not None:
+            result['z_low_mode'] = 'file'
     roles = required_roles(result)
     missing = [ROLE_LABELS[r] for r in roles if not records.get(r) or not records[r].get('single_recipe')]
     if missing:

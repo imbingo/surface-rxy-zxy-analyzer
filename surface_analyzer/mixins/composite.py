@@ -273,9 +273,10 @@ class CompositeMixin:
             export = deepcopy(export or {'csv':True,'report':True})
             export['zero_origin_active_points'] = self._export_origin_zero_active_points_enabled()
             vig = self._vig_composite_module()
-            vig_options = dict(electrodes={key: ({'mode':'file'} if records[key] is not None else
+            vig_options = dict(electrodes={key: ({'mode':'file'} if records.get(key) is not None else
                 {'mode':'fixed','value_um':float(vig.thickness_spins[key].value())}) for key in ('up','mid','low')},
-                calculation={'tolerance_mm':float(vig.tolerance_spin.value())})
+                calculation={'tolerance_mm':float(vig.tolerance_spin.value())},
+                z_low_mode='file' if records.get('z_low') is not None else 'auto')
         recipe=build_composite(module,records,name,include_base2=include_base2,
             registration=registration,keywords=keywords,policy=policy,export=export,app_version=self.APP_VERSION,**vig_options)
         recipe.setdefault('calculation', {})['judgment'] = deepcopy(self._judgment_spec())
@@ -343,7 +344,7 @@ class CompositeMixin:
     def _clear_composite_result(self):
         if getattr(self,'_composite_module',None)=='vig':
             module = self._vig_composite_module()
-            module.slots = dict.fromkeys(('two','three','up','mid','low'))
+            module.slots = dict.fromkeys(('two','three','up','mid','low','z_low'))
             module._invalidate_result(); module._sync_slot_labels()
         elif getattr(self,'_composite_module',None)=='parallelism':self.clear_parallel_surfaces()
         else:self.clear_all_memory_slots()
@@ -369,7 +370,7 @@ class CompositeMixin:
             records=snapshot['records']
             if snapshot['module'] == 'vig':
                 module = self._vig_composite_module()
-                module.slots = {role: records.get(role) for role in ('two','three','up','mid','low')}
+                module.slots = {role: records.get(role) for role in ('two','three','up','mid','low','z_low')}
                 config = payload['recipe']
                 self._set_export_origin_zero_active_points(config['export'].get('zero_origin_active_points',False))
                 for key in ('up','mid','low'):

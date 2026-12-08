@@ -41,6 +41,60 @@ STATE = 'vig-automation.json'
 CACHE = ('snapshot.json', 'snapshot.npz')
 DEFAULT_GAP_TOLERANCE_UM = 0.4
 SOURCE_REPORT_VERSION = 4
+VIG_ZLOW_SCHEMA_VERSION = 2
+
+
+def _file_has_z_down_column(path) -> bool:
+    """Fast header-only check for a Z-Down column without loading point clouds."""
+    if not path:
+        return False
+    p = Path(path)
+    if not p.is_file():
+        return False
+    import re
+    def _matches_z_down(token: str) -> bool:
+        cleaned = re.sub(r'\([^)]*\)|\[[^\]]*\]', '', str(token).strip().strip('"\''))
+        return re.sub(r'[\s_\-]+', '', cleaned).lower() == 'zdown'
+    suffix = p.suffix.lower()
+    try:
+        if suffix in ('.xlsx', '.xls', '.xlsm'):
+            cols = pd.read_excel(p, nrows=0).columns
+            return any(_matches_z_down(c) for c in cols)
+        with p.open('r', encoding='utf-8-sig', errors='ignore') as stream:
+            checked = 0
+            for raw_line in stream:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                checked += 1
+                tokens = re.split(r'[,;\t|]+', line)
+                if len(tokens) == 1:
+                    tokens = line.split()
+                if any(_matches_z_down(tok) for tok in tokens):
+                    return True
+                if checked >= 30:
+                    break
+    except Exception:
+        return False
+    return False
+
+
+def _three_source_has_z_down(state, gap_stage, folder=None) -> bool:
+    three_role = STAGES.get(gap_stage, (None,))[0]
+    if not three_role:
+        return False
+    src = (state.get('sources') or {}).get(three_role) or {}
+    candidates_list = []
+    if folder is not None:
+        rel = src.get('relative') or src.get('name')
+        if rel:
+            candidates_list.append(Path(folder) / rel)
+    if src.get('original_path'):
+        candidates_list.append(Path(src['original_path']))
+    for path in candidates_list:
+        if path.is_file():
+            return _file_has_z_down_column(path)
+    return False
 
 
 def reader_signature(reader):
@@ -113,7 +167,7 @@ def report_recipe_bindings(entries,state,plans,angle_recipes):
     return latest,extra
 
 
-def changed_stages(state, changed, plans, tolerance, config, zero_xy, angle_recipes, reader=None):
+def changed_stages(state, changed, plans, tolerance, config, zero_xy, angle_recipes, reader=None, folder=None):
     dirty = set()
     cur_reader_sig = reader_signature(reader) if reader is not None else None
     for stage, info in state['done'].items():
@@ -134,8 +188,19 @@ def changed_stages(state, changed, plans, tolerance, config, zero_xy, angle_reci
         if (stage in ANGLE_STAGES and any(r not in angle_recipes for r in deps) and cur_reader_sig is not None
                 and info.get('direct_reader') is not None and info.get('direct_reader') != cur_reader_sig):
             dirty.add(stage)
-        if stage in VIG_STAGES and config is not None and info.get('vig_config', state.get('vig_config')) != config:
-            dirty.add(stage)
+        if stage in THREE_STAGES and not info.get('z_down_checked'):
+            if _three_source_has_z_down(state, stage, folder):
+                dirty.add(stage)
+        if stage in VIG_STAGES:
+            if config is not None and info.get('vig_config', state.get('vig_config')) != config:
+                dirty.add(stage)
+            if int(info.get('vig_engine_version', 1)) < VIG_ZLOW_SCHEMA_VERSION:
+                gap = VIG_STAGES[stage]
+                gap_info = state['done'].get(gap, {})
+                if gap_info.get('has_z_down') or _three_source_has_z_down(state, gap, folder):
+                    dirty.add(stage)
+                    if gap in state['done'] and not gap_info.get('z_down_checked'):
+                        dirty.add(gap)
     dirty.update(stage for stage, gap in VIG_STAGES.items() if gap in dirty and stage in state['done'])
     return dirty
 
@@ -487,6 +552,7 @@ def execute_stage(job, files, output, progress):
             progress(95, '保存三层配准快照')
             for record in records.values():
                 record.pop('_gap_xy_tree',None)
+            meta['has_z_down'] = 'z_down' in records['stack']
             save_snapshot(output, dict(records=records, correspondence=result['correspondence']))
         frame = pd.DataFrame({'X':result['x'], 'Y':result['y'], 'Z':result['z'], **result['details']})
         meta['source_recipes']={role:record['single_recipe'] for role,record in zip(roles,records.values())}
@@ -590,7 +656,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                                           original_path=str(path.resolve()))
             entries[role] = WorkspaceFile(dest,reader=reader,sha256=digest,group=folder.name,role=role)
         invalid = changed_stages(state, changed, plans, gap_tolerance_mm, config,
-                                 zero_xy, angle_recipes, reader=reader)
+                                 zero_xy, angle_recipes, reader=reader, folder=folder)
         def save(active):
             report_dir = Path(tempfile.mkdtemp(prefix='reports-', dir=work))
             bindings,variants=report_recipe_bindings(entries,state,plans,angle_recipes)
@@ -791,6 +857,8 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
                                     dependencies=list(deps), zero_xy=zero_xy, xy_origin_method='scan_bbox_center')
         if stage in THREE_STAGES:
             state['done'][stage]['correspondence_version']=1
+            state['done'][stage]['z_down_checked'] = True
+            state['done'][stage]['has_z_down'] = bool(result['details']['metadata'].get('has_z_down'))
         if stage in STAGES:
             state.setdefault('gap_tolerances_mm', {})[stage] = gap_tolerance_mm
             metadata = result['details']['metadata']
@@ -803,6 +871,7 @@ def checkpoint(folder, selections, plans, reader, config, stage, progress, cance
         state['plans'].update(plans)
         if stage in VIG_STAGES:
             state['done'][stage]['vig_config'] = config
+            state['done'][stage]['vig_engine_version'] = VIG_ZLOW_SCHEMA_VERSION
             vig_summary = result['details']['metadata'].get('vig_summary')
             if vig_summary:
                 state['done'][stage]['vig_summary'] = vig_summary
@@ -944,7 +1013,8 @@ def run_material_once(
                     raise ValueError(f'{path.name} 同时匹配 {LABELS[used[path]]} 和 {LABELS[role]}，请修改关键词。')
                 used[path] = role
 
-        dirty = changed_stages(state, changed, plans, gap_tolerance_mm, vig_config, zero_xy, angle_recipes, reader=reader)
+        dirty = changed_stages(state, changed, plans, gap_tolerance_mm, vig_config, zero_xy, angle_recipes,
+                               reader=reader, folder=folder)
         done = {s for s in (*STAGES, *VIG_STAGES, *ANGLE_STAGES)
                 if s in state['done'] and s not in dirty and set(stage_dependencies(s)) <= available}
         next_stage = next((k for k in STAGES if k not in done and k not in failed

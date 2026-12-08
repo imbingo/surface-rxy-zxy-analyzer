@@ -255,7 +255,7 @@ class VigImageModule:
 
     def _sync_slot_labels(self):
         for key, label in self.slot_labels.items():
-            record = self.slots[key]
+            record = self.slots.get(key)
             if record is None:
                 if key in self.thickness_spins:
                     label.setText(f"固定值：{self.thickness_spins[key].value():g} µm")
@@ -656,9 +656,9 @@ class VigImageModule:
 
     def status_text(self):
         def state(key):
-            return '已写入' if self.slots[key] is not None else '未设置'
+            return '已写入' if self.slots.get(key) is not None else '未设置'
         modes = [
-            '逐点' if self.slots[key] is not None else '固定'
+            '逐点' if self.slots.get(key) is not None else '固定'
             for key in ('up', 'mid', 'low')
         ]
         thickness = modes[0] if len(set(modes)) == 1 else '固定/逐点'
@@ -672,11 +672,11 @@ class VigImageModule:
         for control in getattr(self, 'clear_buttons', {}).values():
             control.setEnabled(not busy)
         for key,control in getattr(self, 'thickness_spins', {}).items():
-            control.setEnabled(not busy and self.slots[key] is None)
-            control.setToolTip('当前使用逐点厚度；清除此槽后才使用固定值。' if self.slots[key] is not None else '固定电极厚度（µm）')
+            control.setEnabled(not busy and self.slots.get(key) is None)
+            control.setToolTip('当前使用逐点厚度；清除此槽后才使用固定值。' if self.slots.get(key) is not None else '固定电极厚度（µm）')
         if hasattr(self, 'tolerance_spin'):
             linked_pairs=any(r and r.get('_thickness_correspondence') for r in self.slots.values())
-            needs_xy=not linked_pairs or any(self.slots[k] is not None for k in ('mid','low','z_low'))
+            needs_xy=not linked_pairs or any(self.slots.get(k) is not None for k in ('mid','low','z_low'))
             self.tolerance_spin.setEnabled(not busy and needs_xy)
             self.tolerance_spin.setToolTip('膜厚复用点组不受此容差影响；独立输入或额外 mid/low/z_low 点云使用此容差。')
         if hasattr(self,'slot_labels'):self._sync_slot_labels()
@@ -689,8 +689,8 @@ class VigImageModule:
         if hasattr(self, 'btn_secondary'):
             self.btn_secondary.setEnabled(not busy and self.result is not None)
         if hasattr(self, 'btn_calculate'):
-            self.btn_calculate.setEnabled(not busy and self.slots['two'] is not None
-                                          and self.slots['three'] is not None)
+            self.btn_calculate.setEnabled(not busy and self.slots.get('two') is not None
+                                          and self.slots.get('three') is not None)
 
     def _export_metadata(self):
         payload = self.result

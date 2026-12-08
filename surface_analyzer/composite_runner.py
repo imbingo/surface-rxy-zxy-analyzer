@@ -132,7 +132,7 @@ def execute_group(recipe, files, output, report=lambda value,text:None, *, thick
             module = target._vig_composite_module()
             result = module.compute_snapshot(records, recipe,
                 progress=lambda value,text: report(70+int(value*.18),text))
-            module.slots = {key: records.get(key) for key in ('two','three','up','mid','low')}
+            module.slots = {key: records.get(key) for key in ('two','three','up','mid','low','z_low')}
             module._apply_vig_payload(result)
             for error in result.get('errors', []):
                 warnings.append(f"VIG 点 {error['index']}: {error['message']}")

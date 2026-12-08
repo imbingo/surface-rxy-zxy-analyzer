@@ -1,5 +1,5 @@
 #ifndef ExtensionVersion
-  #define ExtensionVersion "1.4.1"
+  #define ExtensionVersion "1.5.0"
 #endif
 
 [Setup]
@@ -27,4 +27,4 @@ Source: "..\extensions\vig-image\module.py"; DestDir: "{app}"; Flags: ignorevers
 Source: "..\extensions\vig-image\matching_diagnostics.py"; DestDir: "{app}"; Flags: ignoreversion
 
 [Messages]
-WelcomeLabel2=Installs VIG image-plane analysis for Surface Analyzer V5.1.7 or later.%n%nInstall the main application first. Close and restart Surface Analyzer after installing this extension.
+WelcomeLabel2=Installs VIG image-plane analysis for Surface Analyzer V5.1.8 or later.%n%nInstall the main application first. Close and restart Surface Analyzer after installing this extension.

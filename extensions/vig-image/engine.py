@@ -728,9 +728,12 @@ def compute_vig_image(
         'VIG_up': vig_up,
     })
     numeric = df_data.to_numpy(dtype=float)
-    finite_input = np.isfinite(numeric).all(axis=1) & np.isfinite(z_low_raw_um)
+    thickness_finite = np.isfinite(numeric).all(axis=1)
+    z_low_finite = np.isfinite(z_low_raw_um)
+    finite_input = thickness_finite & z_low_finite
     positive = (df_data[['thickness_up','thickness_mid','thickness_low','VIG_low','VIG_up']].to_numpy() > 0).all(axis=1)
     valid_input = finite_input & positive
+    z_low_nan_dropped = int((thickness_finite & positive & ~z_low_finite).sum())
     errors = []
     diagnostics = [{'reference_index': int(i), 'x': float(ref_x[i]), 'y': float(ref_y[i]),
                     'status': 'unmatched',
@@ -745,9 +748,19 @@ def compute_vig_image(
     for j, ref in enumerate(ref_indices):
         diagnostics[int(ref)]['status'] = 'pending' if valid_input[j] else 'invalid_input'
         if not valid_input[j]:
-            reason = '输入包含非有限值' if not finite_input[j] else '电极厚度及 VIG_up / VIG_low 间距必须大于 0'
+            if thickness_finite[j] and positive[j] and not z_low_finite[j]:
+                reason = 'z_low 输入包含非有限值 (NaN)'
+            elif not finite_input[j]:
+                reason = '输入包含非有限值'
+            else:
+                reason = '电极厚度及 VIG_up / VIG_low 间距必须大于 0'
             diagnostics[int(ref)]['reason'] = reason
             errors.append({'index': int(ref), 'x': float(ref_x[ref]), 'y': float(ref_y[ref]), 'stage':'input', 'message':reason})
+    if z_low_nan_dropped > 0:
+        z_low_warn = f'有 {z_low_nan_dropped} 个有效厚度点因 z_low 为 NaN 被剔除。'
+        matching_diagnostic['z_low_nan_dropped'] = z_low_nan_dropped
+        matching_diagnostic['z_low_warning'] = z_low_warn
+        metric_quality['warning'] = (metric_quality['warning'] + ' ' + z_low_warn).strip()
     df_data = df_data.loc[valid_input].reset_index(drop=True)
     if df_data.empty:
         raise ValueError(f'共同匹配 {len(ref_indices)} 点，但无物理有效输入：厚度和间距必须为正有限值')

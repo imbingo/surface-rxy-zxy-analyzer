@@ -6,10 +6,11 @@ import json
 from pathlib import Path
 from time import monotonic
 
-from PyQt6.QtCore import QLockFile, QTimer, QUrl, Qt
+from PyQt6.QtCore import QEvent, QLockFile, QObject, QTimer, QUrl, Qt
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -149,11 +150,22 @@ class StageProgress(QDialog):
             self.cancel()
 
 
+class _NoWheelFilter(QObject):
+    """Block accidental mouse-wheel parameter changes on combo/spin boxes inside dialogs."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Wheel:
+            event.ignore()
+            return True
+        return False
+
+
 class VigAutomationDialog(QDialog):
     def __init__(self, owner):
         super().__init__(owner)
         self.owner = owner
         self.settings = owner.settings
+        self._no_wheel_filter = _NoWheelFilter(self)
         self.setWindowTitle('VIG自动化')
         self.setMinimumSize(760, 560)
         available = self.screen().availableGeometry()
@@ -175,6 +187,10 @@ class VigAutomationDialog(QDialog):
         self.material_summaries = []
         self._missing_recipes = {}
         self.keywords = {k: self.settings.value('vig_auto/keyword_' + k, v) for k, v in KEYWORDS.items()}
+        self.enabled_roles = {
+            k: str(self.settings.value('vig_auto/enabled_' + k, 'true')).lower() != 'false'
+            for k in KEYWORDS
+        }
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -440,6 +456,10 @@ class VigAutomationDialog(QDialog):
         actions.addWidget(self.start)
         layout.addLayout(actions)
 
+        for widget in self.findChildren((QComboBox, QAbstractSpinBox)):
+            widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            widget.installEventFilter(self._no_wheel_filter)
+
         if self._missing_recipes:
             missing_names = '、'.join(LABELS[r] for r in self._missing_recipes)
             self.notice.setText(
@@ -592,35 +612,68 @@ class VigAutomationDialog(QDialog):
 
     def edit_keywords(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle('文件名关键词')
+        dlg.setWindowTitle('文件名关键词与启用角色')
         form = QFormLayout(dlg)
         note = QLabel(
+            '勾选需要参与扫描与计算的文件角色（取消勾选的角色及其依赖阶段会自动跳过，提速运行）。\n'
             '多个关键词用空格分隔，文件名须同时包含，顺序不限。\n'
-            '例如：mid 束区，可匹配“束区_0050_mid测试.csv”。\n'
-            '不区分英文大小写；束区外角色自动同时兼容“非束区”和“束区外”。'
+            '例如：mid 束区，可匹配“束区_0050_mid测试.csv”；束区外自动兼容“非束区”和“束区外”。'
         )
         note.setWordWrap(True)
         form.addRow(note)
-        fields = {k: QLineEdit(v) for k, v in self.keywords.items()}
-        for role, field in fields.items():
-            form.addRow(LABELS[role], field)
+        quick_row = QHBoxLayout()
+        btn_all = QPushButton('全选')
+        btn_in = QPushButton('仅束区内')
+        btn_out = QPushButton('仅束区外')
+        quick_row.addWidget(btn_all)
+        quick_row.addWidget(btn_in)
+        quick_row.addWidget(btn_out)
+        quick_row.addStretch()
+        form.addRow('快捷勾选', quick_row)
+
+        checks = {}
+        fields = {}
+        for role, kw in self.keywords.items():
+            cb = QCheckBox(LABELS[role])
+            cb.setChecked(self.enabled_roles.get(role, True))
+            edit = QLineEdit(kw)
+            edit.setEnabled(cb.isChecked())
+            cb.toggled.connect(edit.setEnabled)
+            checks[role] = cb
+            fields[role] = edit
+            form.addRow(cb, edit)
+
+        btn_all.clicked.connect(lambda: [cb.setChecked(True) for cb in checks.values()])
+        btn_in.clicked.connect(lambda: [cb.setChecked(not r.endswith('_pre')) for r, cb in checks.items()])
+        btn_out.clicked.connect(lambda: [cb.setChecked(r.endswith('_pre')) for r, cb in checks.items()])
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         form.addRow(buttons)
         if dlg.exec():
+            enabled = {k: cb.isChecked() for k, cb in checks.items()}
             values = {k: v.text().strip() for k, v in fields.items()}
-            if (
-                not all(keyword_terms(v) for v in values.values())
-                or len({keyword_terms(v) for v in values.values()}) != len(values)
+            enabled_values = {k: v for k, v in values.items() if enabled[k]}
+            if enabled_values and (
+                not all(keyword_terms(v) for v in enabled_values.values())
+                or len({keyword_terms(v) for v in enabled_values.values()}) != len(enabled_values)
             ):
                 QMessageBox.warning(
-                    self, '关键词', '请为各角色填写非空且不同的关键词组合；仅调整词序、空格或大小写不算不同。'
+                    self, '关键词', '请为已勾选的角色填写非空且不同的关键词组合；仅调整词序、空格或大小写不算不同。'
                 )
                 return
-            self.keywords = values
+            self.enabled_roles = enabled
+            for k, flag in enabled.items():
+                self.settings.setValue('vig_auto/enabled_' + k, 'true' if flag else 'false')
             for k, v in values.items():
-                self.settings.setValue('vig_auto/keyword_' + k, v)
+                if v:
+                    self.keywords[k] = v
+                    self.settings.setValue('vig_auto/keyword_' + k, v)
+            for row, role in enumerate(KEYWORDS):
+                if not self.enabled_roles.get(role, True):
+                    self.table.setItem(row, 1, QTableWidgetItem('—'))
+                    self.table.setItem(row, 2, QTableWidgetItem('已停用（未勾选）'))
 
     def _validate_and_load_settings(self):
         root = self.root.text().strip()
@@ -806,8 +859,8 @@ class VigAutomationDialog(QDialog):
                     raise ValueError(f'{self.folder.name}：该物料正在另一窗口或进程中处理。')
                 self.lock = lock
             self.scan_locked()
-        except (ValueError, OSError, KeyError) as exc:
-            if not self.watch_mode.isChecked() and len(self.material_queue) > 1:
+        except Exception as exc:
+            if (not self.watch_mode.isChecked() or len(self.material_queue) > 1) and len(self.material_queue) > 1:
                 self._advance_material_or_finish(f'{self.folder.name} 失败：{exc}')
                 return
             self.stop()
@@ -816,10 +869,11 @@ class VigAutomationDialog(QDialog):
     def scan_locked(self):
         target = group_path(self.folder)
         state = read_state(target)
-        found = candidates(self.folder, self.keywords)
+        active_keywords = {k: v for k, v in self.keywords.items() if self.enabled_roles.get(k, True)}
+        found = candidates(self.folder, active_keywords) if active_keywords else {}
         plans = self.plans
         policy = str(self.candidate_policy.currentData() or 'ask')
-        watch = self.watch_mode.isChecked()
+        watch = self.watch_mode.isChecked() and len(self.material_queue) <= 1
         selected = {}
         changed = set()
         used = {}
@@ -828,6 +882,11 @@ class VigAutomationDialog(QDialog):
         available = {role for role, paths in found.items() if paths}
 
         for row, role in enumerate(KEYWORDS):
+            if not self.enabled_roles.get(role, True):
+                self.table.removeCellWidget(row, 1)
+                self.table.setItem(row, 1, QTableWidgetItem('—'))
+                self.table.setItem(row, 2, QTableWidgetItem('已停用（未勾选）'))
+                continue
             old = state['sources'].get(role)
             archived = old.get('relative', old['name']) if old else None
             if archived and not matches_role(Path(archived).stem, role, self.keywords[role]):
@@ -836,7 +895,7 @@ class VigAutomationDialog(QDialog):
                 available.add(role)
             options = {}
             stable = True
-            for path in found[role]:
+            for path in found.get(role, ()):
                 stamp = fingerprint(path)
                 new_stamps[path] = stamp
                 if watch:
@@ -850,7 +909,7 @@ class VigAutomationDialog(QDialog):
             if old:
                 options['已归档 · ' + archived] = None
             key = (role, tuple((name, str(value)) for name, value in options.items()))
-            signature = [(p.relative_to(self.folder).as_posix(), new_stamps[p]) for p in found[role]]
+            signature = [(p.relative_to(self.folder).as_posix(), new_stamps[p]) for p in found.get(role, ())]
             choice_id = sha256(json.dumps([str(self.folder), role, signature]).encode()).hexdigest()
             chosen = next(iter(options), None)
             if len(options) > 1:
@@ -896,26 +955,36 @@ class VigAutomationDialog(QDialog):
                 waiting[role] = LABELS[role] + '（' + status + '）'
         self.stamps = new_stamps
 
+        def stage_enabled(stage_key):
+            return all(self.enabled_roles.get(r, True) for r in stage_dependencies(stage_key))
+
         dirty = changed_stages(
             state, changed, plans, self.gap_tolerance_mm, self.vig_config,
-            self.normalize_xy, self.angle_recipes, reader=self.reader,
+            self.normalize_xy, self.angle_recipes, reader=self.reader, folder=self.folder,
         )
+        dirty = {s for s in dirty if stage_enabled(s)}
         done = {
             stage
             for stage in (*STAGES, *VIG_STAGES, *ANGLE_STAGES)
             if stage in state['done'] and stage not in dirty and set(stage_dependencies(stage)) <= available
         }
         cur_failed = {s: msg for (f, s), msg in self.failed_stages.items() if f == self.folder}
-        angles_expected = {stage for stage, roles in ANGLE_STAGES.items() if {roles[0], roles[2]} & available}
-        required = {stage for stage, deps in STAGES.items() if deps[0] in available}
+        angles_expected = {
+            stage for stage, roles in ANGLE_STAGES.items()
+            if stage_enabled(stage) and ({roles[0], roles[2]} & available)
+        }
+        required = {stage for stage, deps in STAGES.items() if stage_enabled(stage) and deps[0] in available}
         if self.vig_config:
-            required.update(stage for stage, gap in VIG_STAGES.items() if gap in required)
+            required.update(stage for stage, gap in VIG_STAGES.items() if stage_enabled(stage) and gap in required)
         required.update(angles_expected)
 
         lines = []
         if len(self.material_queue) > 1:
             lines.append(f'当前物料：{self.folder.name}（{self.material_index + 1}/{len(self.material_queue)}）')
         for k in (*STAGES, *VIG_STAGES, *ANGLE_STAGES):
+            if not stage_enabled(k):
+                lines.append(f'{LABELS[k]}：已跳过（依赖角色未勾选）')
+                continue
             deps = stage_dependencies(k)
             needs = [waiting[r] for r in deps if r in waiting]
             if deps[0].endswith('_pre') and deps[0] not in available:
@@ -961,9 +1030,13 @@ class VigAutomationDialog(QDialog):
         self.open_output.setEnabled(target.exists())
         self.retry_failed.setEnabled(bool(self.failed_stages))
 
-        # Schedule next runnable non-failed stage
+        # Schedule next runnable non-failed enabled stage
         stage = next(
-            (k for k in STAGES if k not in done and k not in cur_failed and set(stage_dependencies(k)) <= selected.keys()),
+            (
+                k for k in STAGES
+                if stage_enabled(k) and k not in done and k not in cur_failed
+                and set(stage_dependencies(k)) <= selected.keys()
+            ),
             None,
         )
         if stage is None and self.vig_config:
@@ -971,7 +1044,8 @@ class VigAutomationDialog(QDialog):
                 (
                     k
                     for k, gap in VIG_STAGES.items()
-                    if gap in done and k not in done and k not in cur_failed and set(stage_dependencies(k)) <= selected.keys()
+                    if stage_enabled(k) and gap in done and k not in done and k not in cur_failed
+                    and set(stage_dependencies(k)) <= selected.keys()
                 ),
                 None,
             )
@@ -980,12 +1054,15 @@ class VigAutomationDialog(QDialog):
                 (
                     k
                     for k, roles in ANGLE_STAGES.items()
-                    if k not in done and k not in cur_failed and set(roles) <= selected.keys()
+                    if stage_enabled(k) and k not in done and k not in cur_failed
+                    and set(roles) <= selected.keys()
                 ),
                 None,
             )
 
-        if stage is not None or dirty or (state['done'] and not reports_current(state)):
+        pending_dirty = dirty - set(cur_failed)
+        needs_sync = bool(pending_dirty or (state['done'] and not reports_current(state))) and '__sync__' not in cur_failed
+        if stage is not None or needs_sync:
             self.start_job(selected, plans, stage)
             return
 
@@ -1009,7 +1086,7 @@ class VigAutomationDialog(QDialog):
             self.notice.setText('本件已完成 · ' + str(target))
             self.stop()
         elif cur_failed:
-            self.notice.setText(f'部分阶段失败（{", ".join(LABELS[k] for k in cur_failed)}），可点击「重试失败阶段」。')
+            self.notice.setText(f'部分阶段失败（{", ".join(LABELS.get(k, k) for k in cur_failed)}），可点击「重试失败阶段」。')
         else:
             prefix = '两层膜厚已保存，可结束本次扫描。' if 'gap2' in done else ''
             if 'gap3_pre' in done and 'three' not in available:
@@ -1048,8 +1125,8 @@ class VigAutomationDialog(QDialog):
         def finish(message='', failed=False, cancelled=False):
             self.busy = False
             self.table.setEnabled(True)
-            if failed and stage is not None:
-                self.failed_stages[(self.folder, stage)] = message or '阶段计算失败'
+            if failed:
+                self.failed_stages[(self.folder, stage if stage is not None else '__sync__')] = message or '阶段计算失败'
                 self.retry_failed.setEnabled(True)
             if cancelled or not self.running:
                 self.stop()
@@ -1086,7 +1163,11 @@ class VigAutomationDialog(QDialog):
         )
         details.open()
         if not started:
-            finish('请等待主控任务完成。', failed=True, cancelled=True)
+            self.busy = False
+            self.table.setEnabled(True)
+            details.finish('', False)
+            if self.running:
+                QTimer.singleShot(100, self.scan)
 
     def view_gap(self):
         try:
