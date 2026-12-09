@@ -725,7 +725,8 @@ class VigAutomationDialog(QDialog):
 
         single_recipes = []
         try:
-            for item in self.owner._recipe_library().list_entries():
+            entries, _ = self.owner._recipe_library().entries()
+            for item in entries:
                 if item.get('kind') == '单层 Recipe':
                     single_recipes.append((item.get('name') or Path(item['path']).stem, str(item['path'])))
         except Exception:
@@ -763,17 +764,24 @@ class VigAutomationDialog(QDialog):
                 combo.setCurrentIndex(idx)
             combo.setEnabled(cb.isChecked())
 
-            def _toggle_row(checked, e=edit, c=combo):
+            browse_btn = QPushButton('浏览…')
+            browse_btn.setToolTip('从磁盘选择单层 Recipe (.json)')
+            browse_btn.setEnabled(cb.isChecked())
+            browse_btn.clicked.connect(lambda _=False, c=combo: self.open_recipe_file(c, True))
+
+            def _toggle_row(checked, e=edit, c=combo, b=browse_btn):
                 e.setEnabled(checked)
                 c.setEnabled(checked)
+                b.setEnabled(checked)
 
             cb.toggled.connect(_toggle_row)
             row_w = QWidget()
             row_l = QHBoxLayout(row_w)
             row_l.setContentsMargins(0, 0, 0, 0)
-            row_l.setSpacing(8)
+            row_l.setSpacing(6)
             row_l.addWidget(edit, 2)
             row_l.addWidget(combo, 3)
+            row_l.addWidget(browse_btn, 0)
             checks[role] = cb
             fields[role] = edit
             recipe_boxes[role] = combo

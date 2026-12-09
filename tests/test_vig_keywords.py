@@ -73,3 +73,38 @@ def test_keyword_dialog_saves_terms_and_rejects_equivalent_roles(tmp_path,monkey
     finally:
         d.close();d.deleteLater();w.close();w.deleteLater()
         app.sendPostedEvents(None,QEvent.Type.DeferredDelete);app.processEvents()
+
+
+def test_keyword_dialog_lists_single_layer_recipes_from_library(tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings, QTimer, QEvent
+    from PyQt6.QtWidgets import QApplication, QComboBox, QDialog
+    from surface_analyzer.app import SurfaceAnalyzerPro
+    from surface_analyzer.vig_automation_dialog import VigAutomationDialog
+
+    app = QApplication.instance() or QApplication([])
+    w = SurfaceAnalyzerPro(settings=QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat))
+    fake_recipe_path = tmp_path / 'fizeau_zlow.json'
+    fake_recipe_path.write_text('{}', encoding='utf-8')
+    lib = w._recipe_library()
+    monkeypatch.setattr(lib, 'entries', lambda: ([{'kind': '单层 Recipe', 'name': '菲索 z_low', 'path': fake_recipe_path}], []))
+    d = VigAutomationDialog(w)
+    found_items = []
+
+    def inspect_and_select():
+        dialog = next(x for x in app.topLevelWidgets() if isinstance(x, QDialog) and x.windowTitle() == '文件名关键词' and x.isVisible())
+        combos = dialog.findChildren(QComboBox)
+        assert combos, 'Expected per-role recipe QComboBox widgets'
+        for idx in range(combos[0].count()):
+            found_items.append((combos[0].itemText(idx), combos[0].itemData(idx)))
+        idx = combos[0].findData(str(fake_recipe_path))
+        assert idx > 0, f'Expected single-layer recipe in dropdown, got {found_items}'
+        combos[0].setCurrentIndex(idx)
+        dialog.accept()
+
+    try:
+        QTimer.singleShot(0, inspect_and_select)
+        d.edit_keywords()
+        assert d.role_recipe_paths['mid'] == str(fake_recipe_path)
+    finally:
+        d.close(); d.deleteLater(); w.close(); w.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete); app.processEvents()
