@@ -108,3 +108,45 @@ def test_keyword_dialog_lists_single_layer_recipes_from_library(tmp_path, monkey
     finally:
         d.close(); d.deleteLater(); w.close(); w.deleteLater()
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete); app.processEvents()
+
+
+def test_open_single_layer_recipe_without_name_and_skip_disabled_role_validation(tmp_path, monkeypatch):
+    import json
+    from PyQt6.QtCore import QSettings, QEvent
+    from PyQt6.QtWidgets import QApplication, QComboBox, QFileDialog
+    from surface_analyzer.app import SurfaceAnalyzerPro
+    from surface_analyzer.vig_automation_dialog import VigAutomationDialog
+
+    app = QApplication.instance() or QApplication([])
+    w = SurfaceAnalyzerPro(settings=QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat))
+    d = VigAutomationDialog(w)
+    try:
+        # 1. Single-layer recipe without top-level 'name' key must NOT crash open_recipe_file
+        from PyQt6.QtWidgets import QMessageBox
+        warnings = []
+        monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **kw: warnings.append(a))
+        single = w._current_recipe_dict()
+        single['column_mapping'] = {'x_col': 'X', 'y_col': 'Y', 'z_col': 'Z'}
+        single.pop('name', None)
+        single_path = tmp_path / 'my_fizeau_recipe.json'
+        single_path.write_text(json.dumps(single, ensure_ascii=False), encoding='utf-8')
+        combo = QComboBox()
+        combo.addItem('直接模式', '')
+        monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *a, **kw: (str(single_path), 'Recipe (*.json)'))
+        d.open_recipe_file(combo, angle=True)
+        assert not warnings, f'Unexpected warning dialog: {warnings}'
+        assert combo.currentData() == str(single_path)
+        assert combo.currentText()
+
+        # 2. Unchecked role with stale missing recipe in angle_selectors must NOT block validation
+        d.root.setText(str(tmp_path))
+        d.code.setText('M001')
+        missing_path = str(tmp_path / 'deleted_recipe.json')
+        d.angle_selectors['three'].addItem('已删除(失效)', missing_path)
+        d.angle_selectors['three'].setCurrentIndex(d.angle_selectors['three'].count() - 1)
+        d.enabled_roles['three'] = False
+        d._validate_and_load_settings()
+        assert 'three' not in d.angle_recipes
+    finally:
+        d.close(); d.deleteLater(); w.close(); w.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete); app.processEvents()

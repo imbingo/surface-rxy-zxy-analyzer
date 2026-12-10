@@ -638,20 +638,27 @@ class VigAutomationDialog(QDialog):
         )
 
     def open_recipe_file(self, selector, angle=False):
+        parent = selector.window() if selector is not None else self
         path, _ = QFileDialog.getOpenFileName(
-            self, '打开单层 Recipe' if angle else '打开膜厚组合 Recipe', '', 'Recipe (*.json)'
+            parent, '打开单层 Recipe' if angle else '打开膜厚组合 Recipe', '', 'Recipe (*.json)'
         )
         if not path:
             return
         try:
             recipe = read_recipe(path)
             (validate_single_snapshot if angle else thickness_recipe)(recipe)
-        except (OSError, ValueError) as error:
-            QMessageBox.warning(self, '无法使用该 Recipe', str(error))
+        except Exception as error:
+            QMessageBox.warning(parent, '无法使用该 Recipe', str(error))
             return
+        label = str(
+            recipe.get('name')
+            or recipe.get('recipe_name')
+            or (recipe.get('meta') or {}).get('name')
+            or Path(path).stem
+        ).strip() or Path(path).stem
         index = selector.findData(path)
         if index < 0:
-            selector.addItem(recipe['name'], path)
+            selector.addItem(label, path)
             index = selector.count() - 1
         selector.setCurrentIndex(index)
 
@@ -844,7 +851,8 @@ class VigAutomationDialog(QDialog):
         for stage, box in self.recipes.items():
             value = box.currentData()
             self.settings.setValue(self._recipe_setting_key(stage, False), str(value or ''))
-            if value:
+            stage_active = all(self.enabled_roles.get(r, True) for r in stage_dependencies(stage))
+            if value and stage_active:
                 if not Path(str(value)).is_file():
                     raise ValueError(
                         f'{LABELS[stage]} 所选 Recipe 文件已失效：{value}\n'
@@ -858,7 +866,7 @@ class VigAutomationDialog(QDialog):
         for role, box in self.angle_selectors.items():
             value = box.currentData()
             self.settings.setValue(self._recipe_setting_key(role, True), str(value or ''))
-            if value:
+            if value and self.enabled_roles.get(role, True):
                 if not Path(str(value)).is_file():
                     raise ValueError(
                         f'{LABELS[role]} 所选单层 Recipe 文件已失效：{value}\n'
