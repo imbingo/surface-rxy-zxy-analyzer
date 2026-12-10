@@ -252,6 +252,17 @@ def test_fix5_and_fix6_vig_summary_sign_exclusive_report_and_incremental_cache(t
 
     # Fix 6a: report_cache persisted for incremental reuse
     assert 'report_cache' in state and 'mid' in state['report_cache']
+    # Verify VIG automation exported CSV contains the complete manual VIG column set
+    entries_out, _ = read_group(target, supported_suffixes())
+    vig_entry = next(e for e in entries_out if e.role == 'vig')
+    vig_csv_cols = list(pd.read_csv(vig_entry.path).columns)
+    for col in (
+        'X', 'Y', 'Z', 'VIG_up_um', 'VIG_low_um',
+        'thickness_up_um', 'thickness_mid_um', 'thickness_low_um',
+        'z_low_um', 'f_img_um', 'img_principle_z_um',
+        'z_img_um', 'z_img2low_um', 'image_um', 'Resid_um',
+    ):
+        assert col in vig_csv_cols, f'Missing column {col} in VIG automation CSV: {vig_csv_cols}'
 
 
 def test_workflow_upgrades_batch_recent_candidates_failure_isolation_and_cli(tmp_path, monkeypatch):

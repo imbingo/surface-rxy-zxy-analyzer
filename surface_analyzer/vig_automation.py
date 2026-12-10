@@ -465,10 +465,23 @@ def execute_stage(job, files, output, progress):
                 inputs['z_low'] = z_low_record
             config = cur_job['config']
             result = module.compute_snapshot(inputs, config, progress=cur_progress)
-            frame = pd.DataFrame({'X': result['x'], 'Y': result['y'], 'Z': np.asarray(result['image']) * .001,
-                                  'VIG_up_um': result['vig_up'], 'VIG_low_um': result['vig_low'],
-                                  'z_low_um': result.get('z_low'), 'z_img_um': result.get('z_img'),
-                                  'z_img2low_um': result.get('z_img2low')})
+            frame = pd.DataFrame({
+                'X': result['x'],
+                'Y': result['y'],
+                'Z': np.asarray(result['image']) * .001,
+                'VIG_up_um': result['vig_up'],
+                'VIG_low_um': result['vig_low'],
+                'thickness_up_um': result.get('t_up'),
+                'thickness_mid_um': result.get('t_mid'),
+                'thickness_low_um': result.get('t_low'),
+                'z_low_um': result.get('z_low'),
+                'f_img_um': result.get('f_img'),
+                'img_principle_z_um': result.get('img_principle_z'),
+                'z_img_um': result.get('z_img'),
+                'z_img2low_um': result.get('z_img2low'),
+                'image_um': result.get('image'),
+                'Resid_um': result.get('resid_um'),
+            })
             plane = result.get('plane') or {}
             vig_summary = dict(
                 rx_urad=float(plane.get('rx', 0.0)) * 1e6,
