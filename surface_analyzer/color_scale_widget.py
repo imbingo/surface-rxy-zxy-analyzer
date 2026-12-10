@@ -194,6 +194,29 @@ class _ColorScalePopover(QFrame):
             self._cmap_buttons[key] = btn
         root.addLayout(cmap_row)
 
+        # Row 4 (main view only): XY filtered-points display mode
+        self._filtered_buttons = {}
+        self.filtered_section = QWidget()
+        fl = QVBoxLayout(self.filtered_section)
+        fl.setContentsMargins(0, 4, 0, 0)
+        fl.setSpacing(4)
+        filt_title = QLabel('XY 滤波剔除点显示')
+        filt_title.setStyleSheet('font-size: 11px; font-weight: 500;')
+        fl.addWidget(filt_title)
+        filt_row = QHBoxLayout()
+        filt_row.setSpacing(4)
+        for fkey, flabel in (('dimmed', '灰显剔除点'), ('hide', '仅显示有效点'), ('raw', '原样混合')):
+            btn = QPushButton(flabel)
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(24)
+            btn.clicked.connect(lambda checked=False, m=fkey: self._on_filtered_mode_clicked(m))
+            filt_row.addWidget(btn)
+            self._filtered_buttons[fkey] = btn
+        fl.addLayout(filt_row)
+        self.filtered_section.setVisible(bool(self.owner._allow_global))
+        root.addWidget(self.filtered_section)
+
     def _apply_theme(self):
         from . import theme as ui_theme
         mgr = ui_theme.manager()
@@ -265,6 +288,11 @@ class _ColorScalePopover(QFrame):
             btn.setChecked(key == mode)
         for key, btn in self._cmap_buttons.items():
             btn.setChecked(key == cfg['cmap'])
+        if getattr(self, '_filtered_buttons', None):
+            fmode = getattr(self.owner, '_filtered_display_mode', 'dimmed')
+            for key, btn in self._filtered_buttons.items():
+                btn.setChecked(key == fmode)
+            self.filtered_section.setVisible(bool(self.owner._allow_global))
 
         unit = self.owner._unit
         self.lbl_custom_unit.setText(unit)
@@ -306,6 +334,10 @@ class _ColorScalePopover(QFrame):
         cfg = self.owner.config()
         cfg['cmap'] = cmap
         self.owner.set_config(cfg, emit=True)
+        self.sync_from_owner()
+
+    def _on_filtered_mode_clicked(self, mode: str):
+        self.owner.set_filtered_display_mode(mode, emit=True)
         self.sync_from_owner()
 
     def _apply_custom(self):
@@ -356,9 +388,12 @@ class ColorScaleButton(QToolButton):
 
     configChanged = pyqtSignal(dict)
     currentIndexChanged = pyqtSignal(int)
+    filteredDisplayModeChanged = pyqtSignal(str)
 
     def __init__(self, parent=None, *, allow_global: bool = True, default_cmap: str = 'turbo'):
         super().__init__(parent)
+        self._allow_global = bool(allow_global)
+        self._filtered_display_mode = 'dimmed'
         self._default_cmap = default_cmap
         self._modes = (
             ('auto', 'global', 'sigma3', 'symmetric', 'custom')
@@ -379,6 +414,17 @@ class ColorScaleButton(QToolButton):
         self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.clicked.connect(self.open_popover)
         self._refresh_button()
+
+    def filtered_display_mode(self) -> str:
+        return self._filtered_display_mode
+
+    def set_filtered_display_mode(self, mode: str, *, emit: bool = False):
+        mode = mode if mode in ('dimmed', 'hide', 'raw') else 'dimmed'
+        if mode == self._filtered_display_mode:
+            return
+        self._filtered_display_mode = mode
+        if emit:
+            self.filteredDisplayModeChanged.emit(mode)
 
     # --- QComboBox compatibility shim for existing callers, Recipes, and tests ---
     def count(self) -> int:

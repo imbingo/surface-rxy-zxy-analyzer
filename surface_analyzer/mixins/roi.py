@@ -31,7 +31,7 @@ from PyQt6.QtGui import QColor, QPixmap, QPainter, QPen, QCursor
 from scipy.spatial import cKDTree
 from ..polynomial import evaluate_polynomial_surface
 from ..smart_roi import build_adaptive_topology, grow_surface_roi, grow_surface_roi_v2
-from ..workers import TaskCancelled
+from ..workers import TaskCancelled, TaskTimedOut, check_task_control
 
 
 
@@ -185,12 +185,14 @@ class ROIMixin:
         return entry
 
     def _get_or_build_smart_topology(self, x, y, z, matrix_rc, sensitivity,
-                                     eligible_mask=None):
+                                     eligible_mask=None, *, cancel_event=None,
+                                     progress=None, deadline=None, store_cache=True):
         key = self._smart_topology_cache_key(
             x, y, z, matrix_rc, sensitivity, eligible_mask)
         cached = self._lookup_smart_topology(key)
         if cached is not None:
             return cached, True
+        check_task_control(cancel_event, deadline, stage='ROI拓扑准备')
         finite = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
         if eligible_mask is not None:
             domain = np.asarray(eligible_mask, dtype=bool)
@@ -205,9 +207,21 @@ class ROIMixin:
         started = time.perf_counter()
         topology = build_adaptive_topology(
             np.asarray(x)[finite_idx], np.asarray(y)[finite_idx],
-            matrix_rc=finite_matrix, sensitivity=sensitivity, delaunay_limit=150000)
-        entry = self._store_smart_topology(
-            key, topology, finite_idx, time.perf_counter() - started)
+            matrix_rc=finite_matrix, sensitivity=sensitivity, delaunay_limit=150000,
+            progress=progress, cancel_event=cancel_event)
+        check_task_control(cancel_event, deadline, stage='ROI拓扑完成')
+        elapsed = time.perf_counter() - started
+        if store_cache:
+            entry = self._store_smart_topology(key, topology, finite_idx, elapsed)
+        else:
+            entry = {
+                'cache_key': key,
+                'topology': topology,
+                'finite_idx': np.asarray(finite_idx, dtype=np.int64).copy(),
+                'point_count': int(len(finite_idx)),
+                'build_seconds': float(elapsed),
+                'hits': 0,
+            }
         return entry, False
 
     def _effective_roi_cache_signature(self, x, y, z, shapes, enabled, matrix_rc,
@@ -224,8 +238,8 @@ class ROIMixin:
                 self._smart_dataset_cache_key(x, y, z, matrix_rc), shape_signature,
                 self._mask_runtime_signature(topology_domain_mask))
 
-    def _get_effective_roi_mask_cached(self, x, y, z, matrix_rc=None,
-                                       roi_shapes=None, roi_enabled=None):
+    def _lookup_effective_roi_mask_cached(self, x, y, z, matrix_rc=None,
+                                          roi_shapes=None, roi_enabled=None):
         self._ensure_smart_roi_cache_state()
         shapes = self.roi_shapes if roi_shapes is None else (roi_shapes or [])
         enabled = self.roi_enabled if roi_enabled is None else bool(roi_enabled)
@@ -237,13 +251,30 @@ class ROIMixin:
         if key == self._effective_roi_mask_cache_key:
             cached = self._effective_roi_mask_cache
             if cached is not None and len(cached) == len(x):
-                return cached
+                return True, key, cached
+        return False, key, None
+
+    def _store_effective_roi_mask_cached(self, key, mask):
+        self._ensure_smart_roi_cache_state()
+        self._effective_roi_mask_cache_key = key
+        self._effective_roi_mask_cache = np.asarray(mask, dtype=bool)
+        return self._effective_roi_mask_cache
+
+    def _get_effective_roi_mask_cached(self, x, y, z, matrix_rc=None,
+                                       roi_shapes=None, roi_enabled=None):
+        hit, key, cached = self._lookup_effective_roi_mask_cached(
+            x, y, z, matrix_rc=matrix_rc, roi_shapes=roi_shapes, roi_enabled=roi_enabled)
+        if hit:
+            return cached
+        shapes = self.roi_shapes if roi_shapes is None else (roi_shapes or [])
+        enabled = self.roi_enabled if roi_enabled is None else bool(roi_enabled)
+        manual_domain = getattr(self, 'manual_mask', None)
+        if manual_domain is not None and len(manual_domain) != len(x):
+            manual_domain = None
         keep = self._roi_keep_mask_for_arrays(
             x, y, z, shapes, enabled, matrix_rc=matrix_rc,
             topology_domain_mask=manual_domain)
-        self._effective_roi_mask_cache_key = key
-        self._effective_roi_mask_cache = np.asarray(keep, dtype=bool)
-        return self._effective_roi_mask_cache
+        return self._store_effective_roi_mask_cached(key, keep)
 
     def _roi_is_active(self, roi_enabled=None, roi_shapes=None):
         enabled = self.roi_enabled if roi_enabled is None else bool(roi_enabled)
@@ -573,9 +604,12 @@ class ROIMixin:
         return keep
 
     def _smart_face_keep_mask_for_arrays(self, x, y, z, roi, matrix_rc=None,
-                                         update_radius=False, eligible_mask=None):
+                                         update_radius=False, eligible_mask=None,
+                                         *, cancel_event=None, progress=None,
+                                         deadline=None, background=False):
         if z is None:
             return np.zeros(len(x), dtype=bool)
+        check_task_control(cancel_event, deadline, stage='智能抓面ROI重建')
         x = np.asarray(x, dtype=float)
         y = np.asarray(y, dtype=float)
         z = np.asarray(z, dtype=float)
@@ -597,7 +631,10 @@ class ROIMixin:
             sensitivity = str(roi.get('sensitivity', 'standard'))
             try:
                 topology_entry, topology_hit = self._get_or_build_smart_topology(
-                    x, y, z, matrix_rc, sensitivity, finite)
+                    x, y, z, matrix_rc, sensitivity, finite,
+                    cancel_event=cancel_event, progress=progress,
+                    deadline=deadline, store_cache=not background)
+                check_task_control(cancel_event, deadline, stage='智能抓面ROI生长')
                 topology = topology_entry['topology']
                 finite_idx = topology_entry['finite_idx']
                 algorithm_version = int(roi.get('smart_algorithm_version', 2) or 2)
@@ -615,13 +652,21 @@ class ROIMixin:
                         sensitivity=sensitivity)
                     growth_stats['algorithm'] = 'v2_legacy_replay'
                 else:
+                    def _grow_cb(val, processed, total):
+                        check_task_control(cancel_event, deadline, stage='智能抓面ROI生长')
+                        if progress is not None:
+                            progress(55 + int(max(0, min(100, val)) * 0.4),
+                                     f"正在重建智能抓面 ROI（已处理 {processed:,} / {total:,} 点）")
                     local_keep = grow_surface_roi(
                         x[finite_idx], y[finite_idx], z[finite_idx],
                         roi.get('seed_x', 0.0), roi.get('seed_y', 0.0),
                         roi.get('z_tolerance_mm', 0.02), topology,
                         mode=str(roi.get('smart_mode', 'surface_following')),
                         sensitivity=sensitivity, stats=growth_stats,
-                        seed_index=local_seed_index)
+                        seed_index=local_seed_index,
+                        progress=_grow_cb if (progress is not None or deadline is not None) else None,
+                        cancel_event=cancel_event)
+                check_task_control(cancel_event, deadline, stage='智能抓面ROI汇总')
                 roi['topology_label'] = topology['topology']
                 roi['topology_method'] = topology['method']
                 roi['topology_fallback_reason'] = topology.get('fallback_reason', '')
@@ -640,18 +685,22 @@ class ROIMixin:
                     'connected_result_count': int(np.sum(local_keep)),
                     **growth_stats,
                 }
-                self.smart_roi_performance = dict(performance)
-                if int(roi.get('id', 0) or 0) > 0:
-                    self._store_smart_roi_mask(
-                        x, y, z, roi, result, matrix_rc,
-                        topology_key=topology_entry['cache_key'], performance=performance,
-                        eligible_mask=finite)
+                if not background:
+                    self.smart_roi_performance = dict(performance)
+                    if int(roi.get('id', 0) or 0) > 0:
+                        self._store_smart_roi_mask(
+                            x, y, z, roi, result, matrix_rc,
+                            topology_key=topology_entry['cache_key'], performance=performance,
+                            eligible_mask=finite)
                 return result
+            except (TaskCancelled, TaskTimedOut):
+                raise
             except Exception as exc:
                 roi['topology_label'] = '拓扑失败'
                 roi['topology_method'] = 'failed'
                 roi['topology_fallback_reason'] = str(exc)
-                self._show_status(f"Smart ROI拓扑失败: {exc}", 12000)
+                if not background:
+                    self._show_status(f"Smart ROI拓扑失败: {exc}", 12000)
                 return np.zeros(len(x), dtype=bool)
         eligible_idx = np.flatnonzero(eligible_mask)
         if len(eligible_idx) < 3:
@@ -737,15 +786,21 @@ class ROIMixin:
 
     def _roi_keep_mask_for_arrays(self, x, y, z=None, roi_shapes=None,
                                   roi_enabled=None, matrix_rc=None,
-                                  topology_domain_mask=None):
+                                  topology_domain_mask=None,
+                                  *, cancel_event=None, progress=None,
+                                  deadline=None, background=False):
         shapes = self.roi_shapes if roi_shapes is None else (roi_shapes or [])
         if not self._roi_is_active(roi_enabled, shapes):
             return np.ones(len(x), dtype=bool)
+        check_task_control(cancel_event, deadline, stage='ROI掩码初始化')
         x = np.asarray(x, dtype=float)
         y = np.asarray(y, dtype=float)
         z = np.asarray(z if z is not None else np.zeros(len(x)), dtype=float)
+        if progress is not None:
+            progress(10, f"正在评估手动 ROI 区域（{len(x):,} 点）")
         manual_keep = self._manual_roi_domain_mask(
             x, y, z, shapes, enabled=True)
+        check_task_control(cancel_event, deadline, stage='ROI有效域准备')
         topology_domain = manual_keep.copy()
         if topology_domain_mask is not None:
             supplied = np.asarray(topology_domain_mask, dtype=bool)
@@ -754,21 +809,26 @@ class ROIMixin:
             topology_domain &= supplied
         topology_domain &= np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
         smart_masks = []
-        for roi in shapes:
-            if not roi.get('enabled', True):
-                continue
-            if roi.get('type') == 'smart_face':
-                smart_masks.append(
-                    self._smart_face_keep_mask_for_arrays(
-                        x, y, z, roi, matrix_rc=matrix_rc,
-                        eligible_mask=topology_domain))
-                continue
+        smart_shapes = [r for r in shapes if r.get('enabled', True) and r.get('type') == 'smart_face']
+        for idx_shape, roi in enumerate(smart_shapes, 1):
+            check_task_control(cancel_event, deadline, stage=f'重建智能抓面 ROI ({idx_shape}/{len(smart_shapes)})')
+            if progress is not None:
+                progress(20 + int((idx_shape - 1) / max(1, len(smart_shapes)) * 70),
+                         f"正在重建智能抓面 ROI {idx_shape}/{len(smart_shapes)}")
+            smart_masks.append(
+                self._smart_face_keep_mask_for_arrays(
+                    x, y, z, roi, matrix_rc=matrix_rc,
+                    eligible_mask=topology_domain,
+                    cancel_event=cancel_event, progress=progress,
+                    deadline=deadline, background=background))
         keep = manual_keep
         if smart_masks:
             keep &= np.logical_or.reduce(smart_masks)
+        if progress is not None:
+            progress(100, f"ROI 掩码重建完成（保留 {int(keep.sum()):,} / {len(x):,} 点）")
         return keep
 
-    def _manual_roi_mask_for_arrays(self, x, y, z, roi):
+    def _manual_roi_mask_for_arrays(self, x, y, z, roi, *, cancel_event=None, deadline=None):
         """Evaluate one manual ROI using its current display-space model."""
         view = str(roi.get('view', 'XY')).upper()
         if view not in ('XY', 'XZ', 'YZ'):
@@ -776,6 +836,28 @@ class ROIMixin:
         second_axis = y if view == 'XY' else self._gate_plot_z(x, y, z, roi)
         first_axis = x if view in ('XY', 'XZ') else y
         cx = float(roi.get('cx', 0.0)); cy = float(roi.get('cy', 0.0))
+        n = len(first_axis)
+        chunk = 250_000
+        if n > chunk and (cancel_event is not None or deadline is not None):
+            out = np.empty(n, dtype=bool)
+            if roi.get('type') == 'circle':
+                r2 = float(roi.get('radius', 0.0)) ** 2
+                for start in range(0, n, chunk):
+                    check_task_control(cancel_event, deadline, stage='评估圆形ROI')
+                    end = min(start + chunk, n)
+                    out[start:end] = ((first_axis[start:end] - cx) ** 2
+                                      + (second_axis[start:end] - cy) ** 2) <= r2
+            else:
+                hw = float(roi.get('width', 0.0)) / 2.0
+                hh = float(roi.get('height', 0.0)) / 2.0
+                xlo, xhi = cx - hw, cx + hw
+                ylo, yhi = cy - hh, cy + hh
+                for start in range(0, n, chunk):
+                    check_task_control(cancel_event, deadline, stage='评估矩形ROI')
+                    end = min(start + chunk, n)
+                    out[start:end] = ((first_axis[start:end] >= xlo) & (first_axis[start:end] <= xhi)
+                                      & (second_axis[start:end] >= ylo) & (second_axis[start:end] <= yhi))
+            return out
         if roi.get('type') == 'circle':
             radius = float(roi.get('radius', 0.0))
             return ((first_axis - cx) ** 2 + (second_axis - cy) ** 2) <= radius ** 2

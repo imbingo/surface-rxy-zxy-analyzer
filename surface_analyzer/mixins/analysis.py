@@ -1,13 +1,14 @@
 """AnalysisMixin extracted from the V3.9.3 application."""
 
 from copy import deepcopy
+import time
 
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 
 from ..polynomial import TERM_POWERS, fit_polynomial_surface, evaluate_polynomial_surface
-from ..workers import TaskCancelled
+from ..workers import TaskCancelled, check_task_control
 
 
 
@@ -208,7 +209,8 @@ class AnalysisMixin:
         return np.abs(resids - med) <= k * 1.4826 * mad
 
     @staticmethod
-    def local_median_filter(x, y, resids, k=12, threshold_mm=0.005, global_threshold_mm=None):
+    def local_median_filter(x, y, resids, k=12, threshold_mm=0.005, global_threshold_mm=None,
+                            *, cancel_event=None, progress=None, deadline=None):
         """局部中位数滤波（邻域比较）+ 全局残差兜底。
 
         判定逻辑：
@@ -232,26 +234,42 @@ class AnalysisMixin:
         if global_threshold_mm is None:
             global_threshold_mm = threshold_mm
 
+        started = time.monotonic()
+        check_task_control(cancel_event, deadline, stage='局部中位数滤波·构建邻域树')
+        if progress is not None:
+            progress(5, f"局部中位数滤波：正在构建 {n:,} 点邻域索引")
+
         xy = np.column_stack([x, y])
         tree = cKDTree(xy)
+        check_task_control(cancel_event, deadline, stage='局部中位数滤波·邻域查询')
 
         # 局部一致性：分块查询最近邻，避免一次性生成 n*(k+1) 的超大索引/距离矩阵。
         local_ok = np.empty(n, dtype=bool)
-        max_query_values = 2_000_000
+        max_query_values = 1_000_000
         batch_size = max(1000, min(n, max_query_values // (kk + 1)))
         for start in range(0, n, batch_size):
+            check_task_control(cancel_event, deadline, stage=f'局部中位数滤波 ({start:,}/{n:,})')
             end = min(start + batch_size, n)
             _, idx = tree.query(xy[start:end], k=kk + 1)
             if idx.ndim == 1:
                 idx = idx[:, None]
             local_med = np.median(resids[idx[:, 1:]], axis=1)
             local_ok[start:end] = np.abs(resids[start:end] - local_med) <= threshold_mm
+            del idx, local_med
+            if progress is not None:
+                pct = 10 + int((end / max(1, n)) * 85)
+                elapsed = time.monotonic() - started
+                progress(pct, f"局部中位数滤波：已处理 {end:,} / {n:,} 点（{elapsed:.1f}s）")
 
+        check_task_control(cancel_event, deadline, stage='局部中位数滤波·全局兜底')
         # 全局兜底：当前点与全局残差中位数比较
         # 用于拦截明显大离群点，尤其是边缘点或成簇坏点。
         global_med = np.median(resids)
         global_ok = np.abs(resids - global_med) <= global_threshold_mm
 
+        if progress is not None:
+            elapsed = time.monotonic() - started
+            progress(100, f"局部中位数滤波完成（{n:,} 点 · {elapsed:.1f}s）")
         return local_ok & global_ok
 
     @classmethod
@@ -352,7 +370,8 @@ class AnalysisMixin:
     def filter_keep_mask(cls, xb, yb, zb, mode, k=12, threshold_mm=0.005,
                          sigma_k=3.0, sigma_iters=5,
                          sigma_residual_order='order1', detrend_order=1,
-                         cancel_event=None, return_summary=False):
+                         cancel_event=None, return_summary=False,
+                         progress=None, deadline=None):
         """按滤波模式返回保留布尔掩码（相对输入点集）。
         mode: 0关闭 / 1 MAD全局 / 2 局部中位数 / 3 迭代σ裁剪。
         主界面与批量处理共用此分发，保证两条路径算法一致。"""
@@ -360,6 +379,7 @@ class AnalysisMixin:
         if mode == 0 or n <= 10:
             mask = np.ones(n, dtype=bool)
             return (mask, None) if return_summary else mask
+        check_task_control(cancel_event, deadline, stage='滤波预处理')
         if mode == 3:
             return cls.sigma_clip_filter(
                 xb, yb, zb, sigma_k=sigma_k, max_iter=sigma_iters,
@@ -373,7 +393,10 @@ class AnalysisMixin:
         if mode == 2:
             mask = cls.local_median_filter(xb, yb, resids, k=k,
                                            threshold_mm=threshold_mm,
-                                           global_threshold_mm=threshold_mm)
+                                           global_threshold_mm=threshold_mm,
+                                           cancel_event=cancel_event,
+                                           progress=progress,
+                                           deadline=deadline)
             return (mask, None) if return_summary else mask
         mask = np.ones(n, dtype=bool)
         return (mask, None) if return_summary else mask

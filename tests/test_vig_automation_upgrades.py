@@ -191,8 +191,14 @@ def test_fix2_and_fix3_nonmodal_no_slot_block_and_pre_only_no_premature_stop(tmp
             },
         )
         dlg.scan_locked()
+        deadline = time.time() + 5.0
+        while (dlg._scan_thread is not None or dlg._scan_retaining_threads) and time.time() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        app.processEvents()
         assert dlg.timer.isActive(), 'Watch mode must NOT stop prematurely when only three_pre arrived'
         assert 'VIG' in dlg.notice.text()
+        dlg.stop()
         dlg.close()
     finally:
         w.close()

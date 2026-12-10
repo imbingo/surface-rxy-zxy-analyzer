@@ -24,6 +24,7 @@ jobs:
             cmd: >-
               python -m pytest -q --timeout=240 --timeout-method=thread
               tests/test_v518_vig_zlow_and_delete_shortcut.py
+              tests/test_v518_stability_and_ux.py
               tests/test_color_scale_controls.py
               tests/test_shared_color_scale.py
               tests/test_roi_color_domains.py

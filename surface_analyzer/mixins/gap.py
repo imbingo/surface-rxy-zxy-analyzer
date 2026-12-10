@@ -90,6 +90,12 @@ class GapAnalysisMixin:
         if hasattr(self, 'btn_gap_select_base2'):
             self.btn_gap_select_base2.setEnabled(self.data_base2 is not None and not busy)
             self.btn_gap_select_base2.setChecked(active == 'base2')
+        if hasattr(self, 'btn_clear_gap_stack'):
+            self.btn_clear_gap_stack.setEnabled(self.data_stack is not None and not busy)
+        if hasattr(self, 'btn_clear_gap_base1'):
+            self.btn_clear_gap_base1.setEnabled(self.data_base1 is not None and not busy)
+        if hasattr(self, 'btn_clear_gap_base2'):
+            self.btn_clear_gap_base2.setEnabled(self.data_base2 is not None and not busy)
         if hasattr(self, 'btn_export_gap_csv'):
             self.btn_export_gap_csv.setEnabled(result_ready and not busy)
         if hasattr(self, 'btn_export_gap_report'):
@@ -196,7 +202,12 @@ class GapAnalysisMixin:
             return
         setattr(self, f"data_{slot}", None)
         if getattr(self, 'gap_active_layer', None) == slot:
-            self.gap_active_layer = 'base1' if slot != 'base1' and self.data_base1 is not None else None
+            if slot != 'base1' and self.data_base1 is not None:
+                self.gap_active_layer = 'base1'
+            elif slot != 'base2' and self.data_base2 is not None:
+                self.gap_active_layer = 'base2'
+            else:
+                self.gap_active_layer = None
         self._invalidate_gap_result()
         self._update_gap_slot_labels()
         self._refresh_gap_registration(preserve_view=False)

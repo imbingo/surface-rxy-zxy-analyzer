@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 import zipfile
 
@@ -18,7 +19,7 @@ import pandas as pd
 from .composite_recipe import supported_suffixes, validate_composite
 from .composite_runner import execute_group, load_snapshot, plain, save_snapshot
 from .file_workspace import WorkspaceFile, fingerprint, read_group, result_details, write_group
-from .workers import sha256_file
+from .workers import check_task_control, sha256_file
 
 ROLE_LABELS = dict(mid='mid', low='low', up='up', two='两层总成',
                    three='三层总成', four='四层总成', sheet4='MSD', z_low='low表面(z_low)')
@@ -308,25 +309,122 @@ def matches_role(stem, role, keyword):
     return True
 
 
-def candidates(folder, keywords):
+def candidates(folder, keywords, *, cancel_event=None, progress=None, deadline=None):
     paths = {role: [] for role in keywords}
+    folder = Path(folder)
+    check_task_control(cancel_event, deadline, stage=f'扫描目录 {folder.name}')
     if folder.is_dir():
         suffixes = supported_suffixes()
+        scanned_dirs = 0
+        scanned_files = 0
+        started = time.monotonic()
+
         def scan_error(error):
             raise error
 
         for root, dirs, files in os.walk(folder, onerror=scan_error):
+            check_task_control(cancel_event, deadline, stage=f'扫描目录 {folder.name}')
+            scanned_dirs += 1
             directory = Path(root)
-            dirs[:] = sorted(d for d in dirs if directory/d != group_path(folder).parent
-                             and (directory/d).resolve() == (directory.resolve()/d))
+            filtered_dirs = []
+            for d in sorted(dirs):
+                check_task_control(cancel_event, deadline, stage=f'扫描目录 {folder.name}')
+                sub = directory / d
+                if sub == group_path(folder).parent:
+                    continue
+                try:
+                    if sub.resolve() == (directory.resolve() / d):
+                        filtered_dirs.append(d)
+                except OSError:
+                    continue
+            dirs[:] = filtered_dirs
             for name in sorted(files):
-                path = directory/name
-                if (path.suffix.lower() not in suffixes or path.is_symlink() or not path.is_file()):
+                scanned_files += 1
+                if scanned_files % 64 == 0:
+                    check_task_control(cancel_event, deadline, stage=f'扫描文件 {folder.name}')
+                    if progress is not None:
+                        elapsed = time.monotonic() - started
+                        progress(35, f"正在扫描 {folder.name}（已查 {scanned_dirs} 目录 / {scanned_files} 文件 · {elapsed:.1f}s）")
+                path = directory / name
+                if path.suffix.lower() not in suffixes:
+                    continue
+                try:
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                except OSError:
                     continue
                 for role, keyword in keywords.items():
                     if matches_role(path.stem, role, keyword):
                         paths[role].append(path)
     return paths
+
+
+def scan_material_folder(folder, keywords, enabled_roles, *, state_reader=None,
+                         cancel_event=None, progress=None, deadline=None):
+    """Run all directory traversal, stat(), and archive state reads off the GUI thread."""
+    folder = Path(folder)
+    started = time.monotonic()
+    check_task_control(cancel_event, deadline, stage=f'检查目录 {folder.name}')
+    if progress is not None:
+        progress(5, f"正在访问目录 {folder.name}…")
+    try:
+        exists = folder.is_dir()
+    except OSError as exc:
+        raise OSError(f"无法访问物料目录 {folder}（网络共享可能已断开或无权限）：{exc}") from exc
+    if not exists:
+        return {
+            'folder': folder,
+            'exists': False,
+            'state': None,
+            'found': {},
+            'stamps': {},
+            'file_errors': {},
+            'elapsed_s': time.monotonic() - started,
+        }
+    check_task_control(cancel_event, deadline, stage=f'读取归档状态 {folder.name}')
+    if progress is not None:
+        progress(15, f"正在读取 {folder.name} 的工作组归档状态…")
+    target = group_path(folder)
+    reader_fn = state_reader or read_state
+    state = reader_fn(target)
+    active_keywords = {k: v for k, v in keywords.items() if enabled_roles.get(k, True)}
+    found = (
+        candidates(folder, active_keywords, cancel_event=cancel_event,
+                   progress=progress, deadline=deadline)
+        if active_keywords else {}
+    )
+    stamps = {}
+    file_errors = {}
+    all_paths = []
+    for paths_list in found.values():
+        all_paths.extend(paths_list)
+    unique_paths = list(dict.fromkeys(all_paths))
+    total_files = len(unique_paths)
+    for idx, path in enumerate(unique_paths, 1):
+        check_task_control(cancel_event, deadline, stage=f'检查文件状态 {path.name}')
+        try:
+            stamps[path] = fingerprint(path)
+        except OSError as exc:
+            # File may be mid-write, locked, or on a flaky network share; mark unstable instead of crashing.
+            stamps[path] = (0, 0)
+            file_errors[path] = str(exc)
+        if progress is not None and (idx == total_files or idx % 16 == 0):
+            pct = 50 + int((idx / max(1, total_files)) * 48)
+            elapsed = time.monotonic() - started
+            progress(pct, f"正在核对文件状态 {idx}/{total_files}（{elapsed:.1f}s）")
+    elapsed = time.monotonic() - started
+    if progress is not None:
+        progress(100, f"目录扫描完成（{total_files} 个候选文件 · {elapsed:.1f}s）")
+    return {
+        'folder': folder,
+        'exists': True,
+        'target_exists': target.exists(),
+        'state': state,
+        'found': found,
+        'stamps': stamps,
+        'file_errors': file_errors,
+        'elapsed_s': elapsed,
+    }
 
 
 def thickness_recipe(recipe):

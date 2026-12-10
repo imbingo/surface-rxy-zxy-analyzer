@@ -1,6 +1,7 @@
 """Watch-mode UI must keep matching files visible while status text grows."""
 import os
 import shutil
+import time
 from pathlib import Path
 from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
@@ -24,6 +25,14 @@ def test_watch_layout_stays_readable_with_waiting_and_conflicting_files(tmp_path
     for name in ['mid束区.csv','low束区.csv','up束区_初测.csv','up束区_复测.csv','mid非束区.csv','low非束区.csv']:
         (folder/name).write_text('X(mm),Y(mm),Z(mm)\n0,0,.1\n1,0,.1\n0,1,.1\n',encoding='utf-8')
     d=VigAutomationDialog(w)
+    def wait_scan():
+        deadline=time.monotonic()+5.0
+        while time.monotonic()<deadline:
+            app.processEvents()
+            if d._scan_thread is None and not d._scan_retaining_threads:
+                return
+            time.sleep(0.01)
+        app.processEvents()
     def shot(name):
         if target:=os.environ.get('VIG_LAYOUT_SCREENSHOTS'):
             out=Path(target);out.mkdir(parents=True,exist_ok=True)
@@ -34,7 +43,7 @@ def test_watch_layout_stays_readable_with_waiting_and_conflicting_files(tmp_path
         d.resize(*size);d.show();app.processEvents()
         before=d.size();table_height=d.table.height()
         d.sections.setCurrentIndex(1)
-        d.start.click();d.scan();app.processEvents()
+        d.start.click();wait_scan();d.scan();wait_scan()
         assert d.timer.isActive() and not d.busy
         assert d.sections.currentIndex()==0
         assert d.size()==before
@@ -47,7 +56,7 @@ def test_watch_layout_stays_readable_with_waiting_and_conflicting_files(tmp_path
         assert d.progress.isReadOnly() and '等待文件' in d.progress.text()
         shot(f'05-scanning-{size[0]}-{theme}.png')
         with patch.object(QInputDialog,'getItem',return_value=('up束区_复测.csv',True)):
-            button.click()
+            button.click();wait_scan()
         assert d.table.item(2,1).text()=='up束区_复测.csv'
         assert d.table.item(2,1).toolTip()=='up束区_复测.csv'
         d.progress.setText('\n'.join('很长的阶段进度与缺失文件说明 '+str(i) for i in range(100)))
@@ -64,4 +73,4 @@ def test_watch_layout_stays_readable_with_waiting_and_conflicting_files(tmp_path
         d.start.click();assert not d.timer.isActive()
         assert not d.root.isReadOnly() and d.zero_xy.isEnabled()
     finally:
-        d.stop();d.close();w.close();d.deleteLater();w.deleteLater();app.processEvents()
+        d.stop();wait_scan();d.close();w.close();d.deleteLater();w.deleteLater();app.processEvents()

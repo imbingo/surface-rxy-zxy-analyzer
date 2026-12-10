@@ -5,8 +5,9 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from time import monotonic
+import uuid
 
-from PyQt6.QtCore import QEvent, QLockFile, QObject, QTimer, QUrl, Qt
+from PyQt6.QtCore import QEvent, QLockFile, QObject, QThread, QTimer, QUrl, Qt
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -21,6 +22,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -42,6 +44,7 @@ from PyQt6.QtWidgets import (
 from .composite_recipe import supported_suffixes, validate_single_snapshot
 from .file_workspace import fingerprint, read_group
 from .recipe_library import read_recipe
+from .workers import FunctionWorker
 from .vig_automation import (
     ANGLE_ROLES,
     ANGLE_STAGES,
@@ -65,6 +68,7 @@ from .vig_automation import (
     recent_material_dirs,
     reports_current,
     resolve_candidate,
+    scan_material_folder,
     stage_dependencies,
     thickness_recipe,
 )
@@ -256,27 +260,58 @@ class VigAutomationDialog(QDialog):
         self.material_index = 0
         self.material_summaries = []
         self._missing_recipes = {}
-        self.keywords = {k: self.settings.value('vig_auto/keyword_' + k, v) for k, v in KEYWORDS.items()}
+        self._scan_thread = None
+        self._scan_worker = None
+        self._scan_generation = 0
+        self._scan_retaining_threads = set()
+        self._closing_dialog = False
+        self.scan_timeout_s = 30.0
+        self._loading_profile = False
+        self.profiles = self._load_profile_list()
+        saved_active = str(self.settings.value('vig_auto/active_profile', 'default') or 'default')
+        if not any(p['id'] == saved_active for p in self.profiles):
+            saved_active = 'default'
+        self.active_profile_id = saved_active
+        self.keywords = {k: self.settings.value(self._pkey('keyword_' + k), v) for k, v in KEYWORDS.items()}
         self.enabled_roles = {
             k: str(self.settings.value(
-                'vig_auto/enabled_' + k,
+                self._pkey('enabled_' + k),
                 'false' if k in DEFAULT_DISABLED_ROLES else 'true',
             )).lower() != 'false'
             for k in KEYWORDS
         }
         self.role_recipe_paths = {
-            k: str(self.settings.value('vig_auto/role_recipe_' + k, '') or '').strip()
+            k: str(self.settings.value(self._pkey('role_recipe_' + k), '') or '').strip()
             for k in KEYWORDS
         }
         self.role_recipes = {}
-        self.registration_mode_value = str(self.settings.value('vig_auto/registration_mode', 'none') or 'none')
+        self.registration_mode_value = str(self.settings.value(self._pkey('registration_mode'), 'none') or 'none')
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
         layout.addLayout(form)
 
+        profile_row = QHBoxLayout()
+        self.profile_combo = QComboBox()
+        self.profile_combo.setMinimumWidth(160)
+        self._refresh_profile_combo()
+        self.profile_combo.currentIndexChanged.connect(self._on_profile_combo_changed)
+        self.btn_profile_new = QPushButton('新建…')
+        self.btn_profile_new.setToolTip('新建自定义物料流程方案（例如 PL、CL），独立保存监控目录、关键词和 Recipe 配置')
+        self.btn_profile_new.clicked.connect(self._on_new_profile_clicked)
+        self.btn_profile_rename = QPushButton('重命名…')
+        self.btn_profile_rename.clicked.connect(self._on_rename_profile_clicked)
+        self.btn_profile_delete = QPushButton('删除')
+        self.btn_profile_delete.clicked.connect(self._on_delete_profile_clicked)
+        profile_row.addWidget(self.profile_combo, 1)
+        profile_row.addWidget(self.btn_profile_new)
+        profile_row.addWidget(self.btn_profile_rename)
+        profile_row.addWidget(self.btn_profile_delete)
+        form.addRow('流程方案', profile_row)
+        self._sync_profile_buttons()
+
         root_row = QHBoxLayout()
-        self.root = QLineEdit(self.settings.value('vig_auto/root', ''))
+        self.root = QLineEdit(self.settings.value(self._pkey('root'), ''))
         browse = self.browse = QPushButton('浏览…')
         browse.clicked.connect(self.pick_root)
         root_row.addWidget(self.root)
@@ -284,7 +319,7 @@ class VigAutomationDialog(QDialog):
         form.addRow('监控目录', root_row)
 
         code_row = QHBoxLayout()
-        self.code = QLineEdit(self.settings.value('vig_auto/code', ''))
+        self.code = QLineEdit(self.settings.value(self._pkey('code'), ''))
         self.code.setPlaceholderText('单个或多个物料编码（逗号分隔，如 A017, A018）')
         self.pick_recent_btn = QPushButton('选择最近物料…')
         self.pick_recent_btn.setToolTip('仅列出监控目录下最近修改的子目录供勾选，不遍历历史目录')
@@ -355,18 +390,18 @@ class VigAutomationDialog(QDialog):
         self.vig_mid_um.setDecimals(3)
         self.vig_mid_um.setRange(0.0, 100000.0)
         self.vig_mid_um.setSuffix(' µm')
-        self.vig_mid_um.setValue(self.settings.value('vig_auto/vig_mid_um', default_mid, type=float))
+        self.vig_mid_um.setValue(self.settings.value(self._pkey('vig_mid_um'), default_mid, type=float))
         self.vig_low_um = QDoubleSpinBox()
         self.vig_low_um.setDecimals(3)
         self.vig_low_um.setRange(0.0, 100000.0)
         self.vig_low_um.setSuffix(' µm')
-        self.vig_low_um.setValue(self.settings.value('vig_auto/vig_low_um', default_low, type=float))
+        self.vig_low_um.setValue(self.settings.value(self._pkey('vig_low_um'), default_low, type=float))
         self.vig_tol_mm = QDoubleSpinBox()
         self.vig_tol_mm.setDecimals(4)
         self.vig_tol_mm.setRange(0.0001, 100.0)
         self.vig_tol_mm.setSingleStep(0.005)
         self.vig_tol_mm.setSuffix(' mm')
-        self.vig_tol_mm.setValue(self.settings.value('vig_auto/vig_tol_mm', default_tol, type=float))
+        self.vig_tol_mm.setValue(self.settings.value(self._pkey('vig_tol_mm'), default_tol, type=float))
         vig_row.addWidget(QLabel('mid'))
         vig_row.addWidget(self.vig_mid_um)
         vig_row.addWidget(QLabel('low'))
@@ -383,21 +418,21 @@ class VigAutomationDialog(QDialog):
         for combo, axis in ((self.direct_x_unit, 'x'), (self.direct_y_unit, 'y'), (self.direct_z_unit, 'z')):
             for unit in ('mm', 'µm', 'nm'):
                 combo.addItem(unit, unit)
-            saved_unit = str(self.settings.value(f'vig_auto/direct_{axis}_unit', 'mm') or 'mm')
+            saved_unit = str(self.settings.value(self._pkey(f'direct_{axis}_unit'), 'mm') or 'mm')
             idx = combo.findData(saved_unit)
             if idx >= 0:
                 combo.setCurrentIndex(idx)
         self.direct_delimiter = QComboBox()
         for label, val in (('自动', ''), ('逗号 (,)', ','), ('制表符', '\t'), ('空格', ' ')):
             self.direct_delimiter.addItem(label, val)
-        saved_delim = str(self.settings.value('vig_auto/direct_delimiter', '') or '')
+        saved_delim = str(self.settings.value(self._pkey('direct_delimiter'), '') or '')
         didx = self.direct_delimiter.findData(saved_delim)
         if didx >= 0:
             self.direct_delimiter.setCurrentIndex(didx)
         self.direct_encoding = QComboBox()
         for label, val in (('自动', ''), ('UTF-8', 'utf-8'), ('UTF-8-SIG', 'utf-8-sig'), ('GBK', 'gbk')):
             self.direct_encoding.addItem(label, val)
-        saved_enc = str(self.settings.value('vig_auto/direct_encoding', '') or '')
+        saved_enc = str(self.settings.value(self._pkey('direct_encoding'), '') or '')
         eidx = self.direct_encoding.findData(saved_enc)
         if eidx >= 0:
             self.direct_encoding.setCurrentIndex(eidx)
@@ -414,7 +449,7 @@ class VigAutomationDialog(QDialog):
         settings_form.addRow('直接模式导入设置', direct_row)
 
         self.zero_xy = QCheckBox('各层有效扫描点集 XY 中心归零')
-        self.zero_xy.setChecked(self.settings.value('vig_auto/zero_xy', False, type=bool))
+        self.zero_xy.setChecked(self.settings.value(self._pkey('zero_xy'), False, type=bool))
         self.zero_xy.setToolTip('列映射后按完整有效扫描点集的 XY 包围盒中心归零，再应用 Recipe ROI、删点和滤波。')
         settings_form.addRow(self.zero_xy)
 
@@ -424,7 +459,7 @@ class VigAutomationDialog(QDialog):
         self.gap_tolerance.setSingleStep(0.1)
         self.gap_tolerance.setSuffix(' µm')
         self.gap_tolerance.setValue(
-            self.settings.value('vig_auto/gap_tolerance_um', DEFAULT_GAP_TOLERANCE_UM, type=float)
+            self.settings.value(self._pkey('gap_tolerance_um'), DEFAULT_GAP_TOLERANCE_UM, type=float)
         )
         settings_form.addRow('膜厚 XY 匹配容差（单层/直接）', self.gap_tolerance)
 
@@ -440,14 +475,14 @@ class VigAutomationDialog(QDialog):
         self.candidate_policy.addItem('人工确认（默认）', 'ask')
         self.candidate_policy.addItem('自动选最新修改时间', 'latest')
         self.candidate_policy.addItem('优先匹配含「复测」（否则最新）', 'retest')
-        saved_policy = str(self.settings.value('vig_auto/candidate_policy', 'ask') or 'ask')
+        saved_policy = str(self.settings.value(self._pkey('candidate_policy'), 'ask') or 'ask')
         pidx = self.candidate_policy.findData(saved_policy)
         if pidx >= 0:
             self.candidate_policy.setCurrentIndex(pidx)
         settings_form.addRow('多候选文件策略', self.candidate_policy)
 
         self.watch_mode = QCheckBox('持续监控模式（每 2 秒自动轮询新文件；默认关闭即单次集中算）')
-        self.watch_mode.setChecked(self.settings.value('vig_auto/watch_mode', False, type=bool))
+        self.watch_mode.setChecked(self.settings.value(self._pkey('watch_mode'), False, type=bool))
         settings_form.addRow('运行模式', self.watch_mode)
 
         self.rules = QPushButton('配置角色勾选、关键词与单层 Recipe…')
@@ -553,8 +588,234 @@ class VigAutomationDialog(QDialog):
                 f'注意：已保存的 Recipe 路径失效（{missing_names}），请在「扫描设置」中重新选择或手动切回直接模式。'
             )
 
+    def _profile_prefix(self, profile_id=None):
+        pid = self.active_profile_id if profile_id is None else profile_id
+        return 'vig_auto/' if (not pid or pid == 'default') else f'vig_auto/profiles/{pid}/'
+
+    def _pkey(self, suffix, profile_id=None):
+        return self._profile_prefix(profile_id) + str(suffix)
+
+    def _load_profile_list(self):
+        raw = str(self.settings.value('vig_auto/profile_list', '') or '').strip()
+        items = []
+        if raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    for entry in parsed:
+                        if isinstance(entry, dict) and entry.get('id') and entry.get('name'):
+                            items.append({'id': str(entry['id']), 'name': str(entry['name'])})
+            except Exception:
+                items = []
+        if not any(p['id'] == 'default' for p in items):
+            items.insert(0, {'id': 'default', 'name': '默认方案'})
+        return items
+
+    def _save_profile_list(self):
+        self.settings.setValue('vig_auto/profile_list', json.dumps(self.profiles, ensure_ascii=False))
+        self.settings.setValue('vig_auto/active_profile', self.active_profile_id)
+
+    def _refresh_profile_combo(self):
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        selected_idx = 0
+        for idx, prof in enumerate(self.profiles):
+            self.profile_combo.addItem(prof['name'], prof['id'])
+            if prof['id'] == self.active_profile_id:
+                selected_idx = idx
+        self.profile_combo.setCurrentIndex(selected_idx)
+        self.profile_combo.blockSignals(False)
+
+    def _sync_profile_buttons(self):
+        is_default = self.active_profile_id == 'default'
+        if hasattr(self, 'btn_profile_delete'):
+            self.btn_profile_delete.setEnabled((not is_default) and len(self.profiles) > 1 and (not self.running))
+        if hasattr(self, 'btn_profile_rename'):
+            self.btn_profile_rename.setEnabled((not is_default) and (not self.running))
+
+    def _save_current_profile_ui(self, profile_id=None):
+        pid = self.active_profile_id if profile_id is None else profile_id
+        self.settings.setValue(self._pkey('root', pid), self.root.text().strip())
+        self.settings.setValue(self._pkey('code', pid), self.code.text().strip())
+        for k in KEYWORDS:
+            self.settings.setValue(self._pkey('enabled_' + k, pid), 'true' if self.enabled_roles.get(k, True) else 'false')
+            self.settings.setValue(self._pkey('keyword_' + k, pid), self.keywords.get(k, KEYWORDS[k]))
+            self.settings.setValue(self._pkey('role_recipe_' + k, pid), self.role_recipe_paths.get(k, ''))
+        for stage, box in self.recipes.items():
+            self.settings.setValue(self._pkey('recipe_' + stage, pid), str(box.currentData() or ''))
+        for role, box in self.angle_selectors.items():
+            self.settings.setValue(self._pkey('angle_recipe_' + role, pid), str(box.currentData() or ''))
+        self.settings.setValue(self._pkey('gap_tolerance_um', pid), self.gap_tolerance.value())
+        self.settings.setValue(self._pkey('registration_mode', pid), str(self.registration_mode.currentData() or 'none'))
+        self.settings.setValue(self._pkey('zero_xy', pid), self.zero_xy.isChecked())
+        for axis, combo in (('x', self.direct_x_unit), ('y', self.direct_y_unit), ('z', self.direct_z_unit)):
+            self.settings.setValue(self._pkey(f'direct_{axis}_unit', pid), str(combo.currentData() or 'mm'))
+        self.settings.setValue(self._pkey('direct_delimiter', pid), str(self.direct_delimiter.currentData() or ''))
+        self.settings.setValue(self._pkey('direct_encoding', pid), str(self.direct_encoding.currentData() or ''))
+        self.settings.setValue(self._pkey('vig_mid_um', pid), self.vig_mid_um.value())
+        self.settings.setValue(self._pkey('vig_low_um', pid), self.vig_low_um.value())
+        self.settings.setValue(self._pkey('vig_tol_mm', pid), self.vig_tol_mm.value())
+        self.settings.setValue(self._pkey('candidate_policy', pid), str(self.candidate_policy.currentData() or 'ask'))
+        self.settings.setValue(self._pkey('watch_mode', pid), self.watch_mode.isChecked())
+
+    def _load_profile_into_ui(self):
+        self._loading_profile = True
+        try:
+            self._missing_recipes.clear()
+            self.keywords = {k: self.settings.value(self._pkey('keyword_' + k), v) for k, v in KEYWORDS.items()}
+            self.enabled_roles = {
+                k: str(self.settings.value(
+                    self._pkey('enabled_' + k),
+                    'false' if k in DEFAULT_DISABLED_ROLES else 'true',
+                )).lower() != 'false'
+                for k in KEYWORDS
+            }
+            self.role_recipe_paths = {
+                k: str(self.settings.value(self._pkey('role_recipe_' + k), '') or '').strip()
+                for k in KEYWORDS
+            }
+            self.registration_mode_value = str(self.settings.value(self._pkey('registration_mode'), 'none') or 'none')
+            self.root.setText(str(self.settings.value(self._pkey('root'), '') or ''))
+            self.code.setText(str(self.settings.value(self._pkey('code'), '') or ''))
+            default_mid, default_low, default_tol = self._default_vig_values()
+            self.vig_mid_um.setValue(self.settings.value(self._pkey('vig_mid_um'), default_mid, type=float))
+            self.vig_low_um.setValue(self.settings.value(self._pkey('vig_low_um'), default_low, type=float))
+            self.vig_tol_mm.setValue(self.settings.value(self._pkey('vig_tol_mm'), default_tol, type=float))
+            for combo, axis in ((self.direct_x_unit, 'x'), (self.direct_y_unit, 'y'), (self.direct_z_unit, 'z')):
+                saved_unit = str(self.settings.value(self._pkey(f'direct_{axis}_unit'), 'mm') or 'mm')
+                idx = combo.findData(saved_unit)
+                combo.setCurrentIndex(idx if idx >= 0 else 0)
+            for combo, key in ((self.direct_delimiter, 'direct_delimiter'), (self.direct_encoding, 'direct_encoding')):
+                saved_val = str(self.settings.value(self._pkey(key), '') or '')
+                idx = combo.findData(saved_val)
+                combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.zero_xy.setChecked(self.settings.value(self._pkey('zero_xy'), False, type=bool))
+            self.gap_tolerance.setValue(
+                self.settings.value(self._pkey('gap_tolerance_um'), DEFAULT_GAP_TOLERANCE_UM, type=float))
+            ridx = self.registration_mode.findData(self.registration_mode_value)
+            self.registration_mode.setCurrentIndex(ridx if ridx >= 0 else 0)
+            pidx = self.candidate_policy.findData(str(self.settings.value(self._pkey('candidate_policy'), 'ask') or 'ask'))
+            self.candidate_policy.setCurrentIndex(pidx if pidx >= 0 else 0)
+            self.watch_mode.setChecked(self.settings.value(self._pkey('watch_mode'), False, type=bool))
+            for selectors, is_angle in ((self.recipes, False), (self.angle_selectors, True)):
+                for role, combo in selectors.items():
+                    combo.blockSignals(True)
+                    combo.setCurrentIndex(0)
+                    self._restore_recipe_selection(combo, role, is_angle)
+                    combo.blockSignals(False)
+            for row, role in enumerate(KEYWORDS):
+                self.table.removeCellWidget(row, 1)
+                self.table.setItem(row, 1, QTableWidgetItem('—'))
+                status = '待扫描' if self.enabled_roles.get(role, True) else '已停用（未勾选）'
+                self.table.setItem(row, 2, QTableWidgetItem(status))
+        finally:
+            self._loading_profile = False
+        self._sync_profile_buttons()
+
+    def create_profile(self, name, *, clone_current=True):
+        clean = str(name or '').strip()
+        if not clean:
+            raise ValueError('流程方案名称不能为空。')
+        if any(p['name'] == clean for p in self.profiles):
+            raise ValueError(f'已存在同名流程方案：{clean}')
+        self._save_current_profile_ui()
+        pid = 'p_' + uuid.uuid4().hex[:8]
+        self.profiles.append({'id': pid, 'name': clean})
+        if clone_current:
+            self._save_current_profile_ui(profile_id=pid)
+        self.active_profile_id = pid
+        self._save_profile_list()
+        self._refresh_profile_combo()
+        self._load_profile_into_ui()
+        return pid
+
+    def switch_profile(self, profile_id):
+        if self.running or profile_id == self.active_profile_id:
+            return
+        if not any(p['id'] == profile_id for p in self.profiles):
+            return
+        self._save_current_profile_ui()
+        self.active_profile_id = profile_id
+        self._save_profile_list()
+        self._refresh_profile_combo()
+        self._load_profile_into_ui()
+
+    def rename_profile(self, profile_id, new_name):
+        clean = str(new_name or '').strip()
+        if not clean or profile_id == 'default':
+            return False
+        if any(p['name'] == clean and p['id'] != profile_id for p in self.profiles):
+            raise ValueError(f'已存在同名流程方案：{clean}')
+        for prof in self.profiles:
+            if prof['id'] == profile_id:
+                prof['name'] = clean
+                self._save_profile_list()
+                self._refresh_profile_combo()
+                return True
+        return False
+
+    def delete_profile(self, profile_id):
+        if profile_id == 'default' or len(self.profiles) <= 1:
+            return False
+        self.profiles = [p for p in self.profiles if p['id'] != profile_id]
+        prefix = self._profile_prefix(profile_id)
+        for key in list(self.settings.allKeys()):
+            if key.startswith(prefix):
+                self.settings.remove(key)
+        if self.active_profile_id == profile_id:
+            self.active_profile_id = self.profiles[0]['id']
+        self._save_profile_list()
+        self._refresh_profile_combo()
+        self._load_profile_into_ui()
+        return True
+
+    def _on_profile_combo_changed(self, _index):
+        if self._loading_profile:
+            return
+        pid = str(self.profile_combo.currentData() or 'default')
+        self.switch_profile(pid)
+
+    def _on_new_profile_clicked(self):
+        name, ok = QInputDialog.getText(self, '新建流程方案', '请输入新流程方案名称（例如 PL、CL）：')
+        if not ok or not name.strip():
+            return
+        reply = QMessageBox.question(
+            self, '新建流程方案',
+            f'是否复制当前方案的目录、关键词和 Recipe 配置到「{name.strip()}」？\n选「否」则从空白默认配置开始。',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        try:
+            self.create_profile(name.strip(), clone_current=(reply == QMessageBox.StandardButton.Yes))
+        except ValueError as exc:
+            QMessageBox.warning(self, '新建失败', str(exc))
+
+    def _on_rename_profile_clicked(self):
+        if self.active_profile_id == 'default':
+            return
+        cur_name = self.profile_combo.currentText()
+        name, ok = QInputDialog.getText(self, '重命名流程方案', '新的方案名称：', text=cur_name)
+        if not ok or not name.strip():
+            return
+        try:
+            self.rename_profile(self.active_profile_id, name.strip())
+        except ValueError as exc:
+            QMessageBox.warning(self, '重命名失败', str(exc))
+
+    def _on_delete_profile_clicked(self):
+        if self.active_profile_id == 'default':
+            return
+        cur_name = self.profile_combo.currentText()
+        reply = QMessageBox.question(
+            self, '删除流程方案', f'确定删除流程方案「{cur_name}」吗？（不会删除硬盘上的物料数据）',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self.delete_profile(self.active_profile_id)
+
     def _recipe_setting_key(self, role, is_angle):
-        return f'vig_auto/{"angle_recipe" if is_angle else "recipe"}_{role}'
+        return self._pkey(f'{"angle_recipe" if is_angle else "recipe"}_{role}')
 
     def _restore_recipe_selection(self, combo, role, is_angle):
         saved = str(self.settings.value(self._recipe_setting_key(role, is_angle), '') or '').strip()
@@ -569,7 +830,11 @@ class VigAutomationDialog(QDialog):
             try:
                 recipe = read_recipe(str(path))
                 (validate_single_snapshot if is_angle else thickness_recipe)(recipe)
-                combo.addItem(recipe['name'], str(path))
+                label = str(
+                    recipe.get('name') or recipe.get('recipe_name')
+                    or (recipe.get('meta') or {}).get('name') or path.stem
+                ).strip() or path.stem
+                combo.addItem(label, str(path))
                 combo.setCurrentIndex(combo.count() - 1)
                 return
             except (OSError, ValueError):
@@ -580,6 +845,8 @@ class VigAutomationDialog(QDialog):
         combo.setCurrentIndex(combo.count() - 1)
 
     def _persist_recipe_selection(self, role, combo, is_angle):
+        if self._loading_profile:
+            return
         value = combo.currentData() or ''
         self.settings.setValue(self._recipe_setting_key(role, is_angle), str(value))
         if not value or (Path(str(value)).is_file() and role in self._missing_recipes):
@@ -617,10 +884,15 @@ class VigAutomationDialog(QDialog):
 
     def _settings_controls(self):
         return (
+            self.profile_combo,
+            self.btn_profile_new,
+            self.btn_profile_rename,
+            self.btn_profile_delete,
             self.browse,
             self.pick_recent_btn,
             self.rules,
             self.gap_tolerance,
+            self.registration_mode,
             self.zero_xy,
             self.watch_mode,
             self.candidate_policy,
@@ -821,15 +1093,15 @@ class VigAutomationDialog(QDialog):
                 return
             self.enabled_roles = enabled
             for k, flag in enabled.items():
-                self.settings.setValue('vig_auto/enabled_' + k, 'true' if flag else 'false')
+                self.settings.setValue(self._pkey('enabled_' + k), 'true' if flag else 'false')
             for k, v in values.items():
                 if v:
                     self.keywords[k] = v
-                    self.settings.setValue('vig_auto/keyword_' + k, v)
+                    self.settings.setValue(self._pkey('keyword_' + k), v)
             for k, combo in recipe_boxes.items():
                 rpath = str(combo.currentData() or '').strip()
                 self.role_recipe_paths[k] = rpath
-                self.settings.setValue('vig_auto/role_recipe_' + k, rpath)
+                self.settings.setValue(self._pkey('role_recipe_' + k), rpath)
             for row, role in enumerate(KEYWORDS):
                 if not self.enabled_roles.get(role, True):
                     self.table.setItem(row, 1, QTableWidgetItem('—'))
@@ -845,7 +1117,7 @@ class VigAutomationDialog(QDialog):
         folders = [material_folder(Path(root).resolve(), code) for code in codes]
 
         self.gap_tolerance_mm = self.gap_tolerance.value() / 1000.0
-        self.settings.setValue('vig_auto/gap_tolerance_um', self.gap_tolerance.value())
+        self.settings.setValue(self._pkey('gap_tolerance_um'), self.gap_tolerance.value())
 
         self.plans = {}
         for stage, box in self.recipes.items():
@@ -890,22 +1162,22 @@ class VigAutomationDialog(QDialog):
             self.role_recipes[role] = recipe
 
         self.registration_mode_value = str(self.registration_mode.currentData() or 'none')
-        self.settings.setValue('vig_auto/registration_mode', self.registration_mode_value)
+        self.settings.setValue(self._pkey('registration_mode'), self.registration_mode_value)
 
         self.normalize_xy = self.zero_xy.isChecked()
-        self.settings.setValue('vig_auto/zero_xy', self.normalize_xy)
+        self.settings.setValue(self._pkey('zero_xy'), self.normalize_xy)
 
         for axis, combo in (('x', self.direct_x_unit), ('y', self.direct_y_unit), ('z', self.direct_z_unit)):
-            self.settings.setValue(f'vig_auto/direct_{axis}_unit', str(combo.currentData() or 'mm'))
-        self.settings.setValue('vig_auto/direct_delimiter', str(self.direct_delimiter.currentData() or ''))
-        self.settings.setValue('vig_auto/direct_encoding', str(self.direct_encoding.currentData() or ''))
+            self.settings.setValue(self._pkey(f'direct_{axis}_unit'), str(combo.currentData() or 'mm'))
+        self.settings.setValue(self._pkey('direct_delimiter'), str(self.direct_delimiter.currentData() or ''))
+        self.settings.setValue(self._pkey('direct_encoding'), str(self.direct_encoding.currentData() or ''))
         self.reader = self._build_direct_reader()
 
-        self.settings.setValue('vig_auto/vig_mid_um', self.vig_mid_um.value())
-        self.settings.setValue('vig_auto/vig_low_um', self.vig_low_um.value())
-        self.settings.setValue('vig_auto/vig_tol_mm', self.vig_tol_mm.value())
-        self.settings.setValue('vig_auto/candidate_policy', str(self.candidate_policy.currentData() or 'ask'))
-        self.settings.setValue('vig_auto/watch_mode', self.watch_mode.isChecked())
+        self.settings.setValue(self._pkey('vig_mid_um'), self.vig_mid_um.value())
+        self.settings.setValue(self._pkey('vig_low_um'), self.vig_low_um.value())
+        self.settings.setValue(self._pkey('vig_tol_mm'), self.vig_tol_mm.value())
+        self.settings.setValue(self._pkey('candidate_policy'), str(self.candidate_policy.currentData() or 'ask'))
+        self.settings.setValue(self._pkey('watch_mode'), self.watch_mode.isChecked())
 
         self.vig_config = None
         try:
@@ -929,8 +1201,8 @@ class VigAutomationDialog(QDialog):
                 f" · XY 容差 {self.vig_config['calculation']['tolerance_mm']:g} mm"
             )
 
-        self.settings.setValue('vig_auto/root', root)
-        self.settings.setValue('vig_auto/code', ', '.join(codes))
+        self.settings.setValue(self._pkey('root'), root)
+        self.settings.setValue(self._pkey('code'), ', '.join(codes))
         return folders
 
     def toggle(self):
@@ -980,9 +1252,17 @@ class VigAutomationDialog(QDialog):
             self.lock.unlock()
             self.lock = None
 
+    def _cancel_scan_worker(self):
+        self._scan_generation += 1
+        if self._scan_worker is not None:
+            self._scan_worker.cancel_event.set()
+        for _th, wk in list(self._scan_retaining_threads):
+            wk.cancel_event.set()
+
     def stop(self):
         self.timer.stop()
         self.running = False
+        self._cancel_scan_worker()
         if self.busy:
             self.start.setEnabled(False)
             self.owner._cancel_background_task()
@@ -990,6 +1270,7 @@ class VigAutomationDialog(QDialog):
         self._release_lock()
         for control in (self.root, self.code, *self._settings_controls()):
             control.setEnabled(True)
+        self._sync_profile_buttons()
         self.root.setReadOnly(False)
         self.code.setReadOnly(False)
         self.start.setEnabled(True)
@@ -998,8 +1279,21 @@ class VigAutomationDialog(QDialog):
 
     def reject(self):
         self.stop()
+        if self._scan_retaining_threads:
+            self._closing_dialog = True
+            self.notice.setText('正在取消目录扫描，完成后将自动关闭窗口…')
+            return
         if not self.busy:
             super().reject()
+
+    def closeEvent(self, event):
+        self.stop()
+        if self.busy or self._scan_retaining_threads:
+            self._closing_dialog = True
+            self.notice.setText('正在安全停止后台任务，完成后将自动关闭窗口…')
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def _advance_material_or_finish(self, current_summary):
         self.material_summaries.append(current_summary)
@@ -1016,7 +1310,7 @@ class VigAutomationDialog(QDialog):
         self.stop()
 
     def scan(self):
-        if self.busy or (not self.running and not self.timer.isActive()):
+        if self.busy or self._scan_thread is not None or (not self.running and not self.timer.isActive()):
             return
         if self.owner._workspace_busy():
             if self.running and not self.timer.isActive():
@@ -1043,11 +1337,100 @@ class VigAutomationDialog(QDialog):
             self.stop()
             self.notice.setText(str(exc))
 
-    def scan_locked(self):
-        target = group_path(self.folder)
-        state = read_state(target)
-        active_keywords = {k: v for k, v in self.keywords.items() if self.enabled_roles.get(k, True)}
-        found = candidates(self.folder, active_keywords) if active_keywords else {}
+    def scan_locked(self, *, synchronous=None):
+        run_sync = (not self.isVisible()) if synchronous is None else bool(synchronous)
+        folder_snap = Path(self.folder)
+        keywords_snap = dict(self.keywords)
+        enabled_snap = dict(self.enabled_roles)
+        if run_sync:
+            snapshot = scan_material_folder(
+                folder_snap, keywords_snap, enabled_snap, state_reader=read_state)
+            self._apply_scan_snapshot(snapshot)
+            return
+
+        if self._scan_thread is not None:
+            return
+        self._scan_generation += 1
+        gen = self._scan_generation
+        timeout_s = float(getattr(self, 'scan_timeout_s', 30.0) or 30.0)
+        deadline = monotonic() + timeout_s if timeout_s > 0 else None
+
+        def work(progress, cancel_event):
+            return scan_material_folder(
+                folder_snap, keywords_snap, enabled_snap,
+                state_reader=read_state,
+                cancel_event=cancel_event, progress=progress, deadline=deadline)
+
+        thread = QThread()
+        worker = FunctionWorker(work, timeout_s=timeout_s)
+        worker.moveToThread(thread)
+        self._scan_thread = thread
+        self._scan_worker = worker
+        pair = (thread, worker)
+        self._scan_retaining_threads.add(pair)
+        cleaned = [False]
+
+        def _on_progress(_pct, msg):
+            if gen != self._scan_generation or self._closing_dialog:
+                return
+            if msg:
+                self.notice.setText(str(msg))
+
+        def _on_success(snapshot):
+            if gen != self._scan_generation or self._closing_dialog:
+                return
+            if not self.running and not self.timer.isActive():
+                return
+            try:
+                self._apply_scan_snapshot(snapshot)
+            except Exception as exc:
+                self._handle_scan_error(str(exc))
+
+        def _on_error(msg):
+            if gen != self._scan_generation or self._closing_dialog:
+                return
+            self._handle_scan_error(msg)
+
+        def _cleanup_once():
+            if cleaned[0]:
+                return
+            cleaned[0] = True
+            self._scan_retaining_threads.discard(pair)
+            if self._scan_thread is thread:
+                self._scan_thread = None
+                self._scan_worker = None
+            worker.deleteLater()
+            thread.deleteLater()
+            if self._closing_dialog and not self._scan_retaining_threads and not self.busy:
+                QTimer.singleShot(0, self.close)
+
+        worker.progress.connect(_on_progress)
+        worker.succeeded.connect(_on_success)
+        worker.failed.connect(_on_error)
+        worker.finished.connect(thread.quit)
+        thread.finished.connect(_cleanup_once)
+        thread.started.connect(worker.run)
+        self.notice.setText(f'正在后台扫描 {folder_snap.name}…')
+        thread.start()
+
+    def _handle_scan_error(self, message):
+        if (not self.watch_mode.isChecked() or len(self.material_queue) > 1) and len(self.material_queue) > 1:
+            self._advance_material_or_finish(f'{self.folder.name} 扫描失败：{message}')
+            return
+        self.stop()
+        self.notice.setText(f'扫描失败：{message}')
+
+    def _apply_scan_snapshot(self, snapshot):
+        if not snapshot.get('exists', False):
+            if not self.watch_mode.isChecked():
+                self._advance_material_or_finish(f'{self.folder.name}：目录不存在')
+                return
+            self.notice.setText('等待物料目录 ' + str(self.folder))
+            return
+        state = snapshot['state']
+        found = snapshot['found']
+        snap_stamps = snapshot['stamps']
+        file_errors = snapshot.get('file_errors') or {}
         plans = self.plans
         policy = str(self.candidate_policy.currentData() or 'ask')
         watch = self.watch_mode.isChecked() and len(self.material_queue) <= 1
@@ -1073,9 +1456,11 @@ class VigAutomationDialog(QDialog):
             options = {}
             stable = True
             for path in found.get(role, ()):
-                stamp = fingerprint(path)
+                stamp = snap_stamps.get(path, (0, 0))
                 new_stamps[path] = stamp
-                if watch:
+                if path in file_errors:
+                    stable = False
+                elif watch:
                     stable &= self.stamps.get(path) == stamp and stamp[0] > 0
                 else:
                     stable &= stamp[0] > 0
@@ -1207,8 +1592,10 @@ class VigAutomationDialog(QDialog):
         self.progress.setText('\n'.join(lines))
 
         self.view.setEnabled(bool({'gap2', 'gap2_pre'} & done))
-        self.open_workspace.setEnabled(target.exists())
-        self.open_output.setEnabled(target.exists())
+        target = group_path(self.folder)
+        target_exists = bool(snapshot.get('target_exists', False))
+        self.open_workspace.setEnabled(target_exists)
+        self.open_output.setEnabled(target_exists)
         self.retry_failed.setEnabled(bool(self.failed_stages))
 
         # Schedule all runnable non-failed enabled stages in topological order for batched execution

@@ -19,7 +19,7 @@ class XYRasterController(QObject):
         self.future = None
         self.cache = OrderedDict()
         self.image = self.overlay = None
-        self.scatter = self.scatter_roi = None
+        self.scatter = self.scatter_roi = self.scatter_filtered = None
         self.z_limits = (0., 1.)
         self.cmap = 'turbo'
         self.detail_mode = False
@@ -46,18 +46,18 @@ class XYRasterController(QObject):
         self.scan_grid = None
         self.cache.clear()
         self.timer.stop()
-        for artist in (self.image, self.overlay, self.scatter, self.scatter_roi):
+        for artist in (self.image, self.overlay, self.scatter, self.scatter_roi, self.scatter_filtered):
             if artist is not None and artist.axes is not None:
                 artist.remove()
-        self.image = self.overlay = self.scatter = self.scatter_roi = None
+        self.image = self.overlay = self.scatter = self.scatter_roi = self.scatter_filtered = None
         self.detail_mode = False
         for cid in self.callbacks:
             self.ax.callbacks.disconnect(cid)
         self.callbacks = []
 
-    def bind(self, x, y, z, roi, mode, z_limits=None, cmap='turbo'):
+    def bind(self, x, y, z, roi, mode, z_limits=None, cmap='turbo', filtered=None):
         # Advanced-indexed arrays passed by caller are owned display snapshots.
-        self.source = (x, y, z, roi)
+        self.source = (x, y, z, roi, filtered)
         finite = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
         self.z_limits = (float(z[finite].min()), float(z[finite].max())) if finite.any() else (0., 1.)
         if z_limits is not None:
@@ -81,7 +81,7 @@ class XYRasterController(QObject):
             raise ValueError('Unknown XY display mode')
         self.mode = mode
         # Hide the previous mode while a new display is prepared, not the ROI aids.
-        for artist in (self.image, self.overlay, self.scatter, self.scatter_roi):
+        for artist in (self.image, self.overlay, self.scatter, self.scatter_roi, self.scatter_filtered):
             if artist is not None:
                 artist.set_visible(False)
         self.owner.canvas.title_xy.setText('XY 俯视图')
@@ -107,11 +107,11 @@ class XYRasterController(QObject):
         if key in self.cache:
             self.apply(self.cache[key])
             return
-        x, y, z, roi = self.source
+        x, y, z, roi, filtered = self.source
         self.job_generation = self.generation
         self.job_key = key
         self.future = self.executor.submit(build_xy_display, x, y, z, key[2], key[3],
-                                           roi, self.mode, self.scan_grid, key[4])
+                                           roi, self.mode, self.scan_grid, key[4], filtered)
         self.poll.start()
 
     def finish(self):
@@ -153,23 +153,28 @@ class XYRasterController(QObject):
         self.image.set_visible(not self.detail_mode)
         self.overlay.set_visible(not self.detail_mode)
         if self.detail_mode:
-            x, y, z, roi = self.source
+            x, y, z, roi, filtered = self.source
             idx = result.detail_indices
             idx = idx[np.isfinite(z[idx])]
-            offsets = np.column_stack((x[idx], y[idx]))
+            offsets = np.column_stack((x[idx], y[idx])) if len(idx) else np.empty((0, 2))
             selected = np.zeros(len(idx), dtype=bool) if roi is None else np.asarray(roi)[idx]
+            is_filt = np.zeros(len(idx), dtype=bool) if filtered is None else np.asarray(filtered)[idx]
+            valid = ~is_filt
             if self.scatter is None:
+                self.scatter_filtered = self.ax.scatter([], [], s=9, c='#94a3b8',
+                                                        edgecolors='none', alpha=0.38, zorder=1.5)
                 self.scatter = self.ax.scatter([], [], c=[], s=9, cmap=self.cmap,
                                                vmin=self.z_limits[0], vmax=self.z_limits[1],
                                                edgecolors='none', alpha=1., zorder=2)
                 self.scatter_roi = self.ax.scatter([], [], s=9, c='#6b7280',
                                                    edgecolors='none', alpha=.72, zorder=4)
-            self.scatter.set_offsets(offsets)
-            self.scatter.set_array(z[idx])
+            self.scatter_filtered.set_offsets(offsets[is_filt] if np.any(is_filt) else np.empty((0, 2)))
+            self.scatter.set_offsets(offsets[valid] if np.any(valid) else np.empty((0, 2)))
+            self.scatter.set_array(z[idx[valid]] if np.any(valid) else np.empty((0,)))
             self.scatter.set_cmap(self.cmap)
             self.scatter.set_clim(*self.z_limits)
-            self.scatter_roi.set_offsets(offsets[selected])
-        for artist in (self.scatter, self.scatter_roi):
+            self.scatter_roi.set_offsets(offsets[selected] if np.any(selected) else np.empty((0, 2)))
+        for artist in (self.scatter, self.scatter_roi, self.scatter_filtered):
             if artist is not None:
                 artist.set_visible(self.detail_mode)
         self.ax.set_xlim(limits[0], emit=False)

@@ -57,12 +57,12 @@ def aligned_grid(extent, size, grid):
     return tuple(output), tuple(counts)
 
 
-def build_xy_display(x, y, z, extent, size, roi=None, mode='height', grid=None, detail=False):
+def build_xy_display(x, y, z, extent, size, roi=None, mode='height', grid=None, detail=False, filtered=None):
     if mode not in ('height', 'points'):
         raise ValueError('Unknown XY display mode')
     x, y, z = map(np.asarray, (x, y, z))
     if mode == 'points':
-        result = build_xy_raster(x, y, z, extent, (1, 1), roi)
+        result = build_xy_raster(x, y, z, extent, (1, 1), roi, filtered=filtered)
         visible = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z) &
                    (x >= extent[0]) & (x <= extent[1]) &
                    (y >= extent[2]) & (y <= extent[3]))
@@ -75,7 +75,7 @@ def build_xy_display(x, y, z, extent, size, roi=None, mode='height', grid=None, 
     # seams where small nonlinear axis errors cross bin boundaries.
     display_grid = (grid[0]*1.08/1.25, grid[1]*1.08/1.25, *grid[2:]) if detail else grid
     bounds, bins = aligned_grid(extent, size, display_grid)
-    result = build_xy_raster(x, y, z, bounds, bins, roi)
+    result = build_xy_raster(x, y, z, bounds, bins, roi, filtered=filtered)
     visible = (np.isfinite(x) & np.isfinite(y) & (x >= extent[0]) &
                (x <= extent[1]) & (y >= extent[2]) & (y <= extent[3]))
     return replace(result, visible_count=int(visible.sum()), scan_grid=grid)

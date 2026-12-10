@@ -19,9 +19,10 @@ class Raster:
     z_limits: tuple
     detail_indices: np.ndarray | None = None
     scan_grid: tuple | None = None
+    filtered_count: np.ndarray | None = None
 
 
-def build_xy_raster(x, y, z, extent, size, roi=None):
+def build_xy_raster(x, y, z, extent, size, roi=None, filtered=None):
     """Bins include both outer edges; imshow extent denotes pixel edges, in mm."""
     x, y, z = (np.asarray(a) for a in (x, y, z))
     if x.ndim != 1 or x.shape != y.shape or x.shape != z.shape:
@@ -37,8 +38,17 @@ def build_xy_raster(x, y, z, extent, size, roi=None):
     flat = iy*nx + ix
     count = np.bincount(flat, minlength=nx*ny).reshape(ny, nx)
     finite = np.isfinite(zv)
-    z_count = np.bincount(flat[finite], minlength=nx*ny).reshape(ny, nx)
-    sums = np.bincount(flat[finite], weights=zv[finite], minlength=nx*ny).reshape(ny, nx)
+    filtered_count = None
+    valid_for_z = finite
+    if filtered is not None:
+        filt = np.asarray(filtered, dtype=bool)
+        if filt.shape != x.shape:
+            raise ValueError('Filtered mask must match input points')
+        filt_vis = filt[visible]
+        filtered_count = np.bincount(flat[filt_vis], minlength=nx*ny).reshape(ny, nx)
+        valid_for_z = finite & ~filt_vis
+    z_count = np.bincount(flat[valid_for_z], minlength=nx*ny).reshape(ny, nx)
+    sums = np.bincount(flat[valid_for_z], weights=zv[valid_for_z], minlength=nx*ny).reshape(ny, nx)
     mean = np.full((ny, nx), np.nan)
     np.divide(sums, z_count, out=mean, where=z_count > 0)
     if roi is None:
@@ -48,12 +58,12 @@ def build_xy_raster(x, y, z, extent, size, roi=None):
         if roi.shape != x.shape:
             raise ValueError('ROI must match input points')
         roi_count = np.bincount(flat[roi[visible]], minlength=nx*ny).reshape(ny, nx)
-    limits = (float(zv[finite].min()), float(zv[finite].max())) if finite.any() else (0., 1.)
+    limits = (float(zv[valid_for_z].min()), float(zv[valid_for_z].max())) if valid_for_z.any() else (0., 1.)
     visible_count = int(visible.sum())
     # Bounded, exact source indices prepared off the GUI thread. No resampling.
     detail = np.flatnonzero(visible) if visible_count <= MAX_DETAIL_POINTS else None
     return Raster((xmin, xmax, ymin, ymax), count, z_count, mean, roi_count,
-                  len(x), visible_count, limits, detail)
+                  len(x), visible_count, limits, detail, filtered_count=filtered_count)
 
 
 def raster_rgba(raster, mode='height', z_limits=None, cmap='turbo'):
@@ -65,4 +75,8 @@ def raster_rgba(raster, mode='height', z_limits=None, cmap='turbo'):
     rgba = colormap(Normalize(low, high)(values))
     empty = raster.z_count == 0
     rgba[empty, 3] = 0.
+    if raster.filtered_count is not None:
+        only_filtered = empty & (raster.filtered_count > 0)
+        if np.any(only_filtered):
+            rgba[only_filtered] = (0.58, 0.64, 0.72, 0.38)
     return rgba
