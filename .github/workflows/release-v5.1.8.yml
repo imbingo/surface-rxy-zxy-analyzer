@@ -6,6 +6,10 @@ on:
         description: 'Publish GitHub Release after all checks pass'
         type: boolean
         default: true
+      skip_tests:
+        description: 'Skip already-verified test shards and only build, verify EXE, and publish'
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -14,17 +18,21 @@ concurrency:
 jobs:
   test:
     name: Test (${{ matrix.shard }})
+    if: ${{ inputs.skip_tests != true }}
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
+          - shard: v518-stability-and-ux
+            cmd: >-
+              python -m pytest -q --timeout=240 --timeout-method=thread
+              tests/test_v518_stability_and_ux.py
+              tests/test_v518_vig_zlow_and_delete_shortcut.py
           - shard: core-and-v518
             cmd: >-
               python -m pytest -q --timeout=240 --timeout-method=thread
-              tests/test_v518_vig_zlow_and_delete_shortcut.py
-              tests/test_v518_stability_and_ux.py
               tests/test_color_scale_controls.py
               tests/test_shared_color_scale.py
               tests/test_roi_color_domains.py
@@ -136,7 +144,7 @@ jobs:
   publish:
     name: Publish Verified Release
     needs: [test, build-and-verify]
-    if: ${{ inputs.publish != false }}
+    if: ${{ always() && inputs.publish != false && needs.build-and-verify.result == 'success' && (needs.test.result == 'success' || (inputs.skip_tests == true && needs.test.result == 'skipped')) }}
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
