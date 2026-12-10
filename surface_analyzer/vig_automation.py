@@ -42,7 +42,7 @@ LABELS = {key + suffix: label + '·' + region
                              'vig': 'VIG像面', 'gap4': '四层膜厚 Rx/Ry'}.items()}
 STATE = 'vig-automation.json'
 CACHE = ('snapshot.json', 'snapshot.npz')
-DEFAULT_GAP_TOLERANCE_UM = 0.4
+DEFAULT_GAP_TOLERANCE_UM = 500.0
 SOURCE_REPORT_VERSION = 4
 VIG_ZLOW_SCHEMA_VERSION = 2
 

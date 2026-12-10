@@ -63,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--vig-mid-um", type=float, default=None, help="VIG mid 固定厚度 (µm)")
     parser.add_argument("--vig-low-um", type=float, default=None, help="VIG low 固定厚度 (µm)")
     parser.add_argument("--vig-tol-mm", type=float, default=0.01, help="VIG XY 匹配容差 (mm)")
-    parser.add_argument("--vig-gap-tolerance-um", type=float, default=0.4, help="膜厚直接相减 XY 容差 (µm)")
+    parser.add_argument("--vig-gap-tolerance-um", type=float, default=500.0, help="膜厚直接相减 XY 容差 (µm)")
     parser.add_argument("--vig-zero-xy", action="store_true", help="各层有效扫描点集 XY 中心归零")
     parser.add_argument("--vig-candidate-policy", default="latest", choices=("ask", "latest", "retest"),
                         help="多候选文件消歧策略")
