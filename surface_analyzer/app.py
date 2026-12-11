@@ -1132,7 +1132,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
         self.roi_region_list.clear()
         for index, roi in enumerate(self.roi_shapes):
             view = roi.get('view', 'XY')
-            kind = 'Smart' if roi.get('type') == 'smart_face' else view
+            kind = 'Smart' if roi.get('type') == 'smart_face' else view + ' · ' + {'rect':'矩形','circle':'圆','point':'点','line':'线'}.get(roi.get('type'),'矩形')
             item = QListWidgetItem(f"{kind}    {roi.get('name', 'ROI')}")
             item.setToolTip(self.cb_roi_select.itemText(index))
             item.setData(Qt.ItemDataRole.UserRole, roi.get('id'))
@@ -1476,6 +1476,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
         btn = QPushButton()
         btn.setObjectName("poseTileActive" if active else "poseTile")
         btn.setFixedHeight(52)
+        btn.setAccessibleName(label)
         btn.clicked.connect(slot)
         if tooltip:
             btn.setToolTip(tooltip)
@@ -1681,28 +1682,25 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
             ("CW", "顺时针90°", self.add_cw90, False, "物料顺时针旋转90°：顶部点转到右侧"),
             ("CCW", "逆时针90°", self.add_ccw90, False, "物料逆时针旋转90°：顶部点转到左侧"),
             ("180", "旋转180°", self.add_rot180, False, "物料旋转180°"),
+            ("RZ", "Rz 校正", self.open_rz_dialog, False, "输入任意角度或两点定向，校正物料的面内转角"),
             ("X/Y", "X-Y对调", self.add_swap, False, "X、Y 轴对调"),
-            ("Y", "前后翻转", self.add_flipx, False, "X轴翻转(前后) = Y 镜像"),
-            ("X", "左右翻转", self.add_flipy, False, "Y轴翻转(左右) = X 镜像"),
+            ("Y", "前后翻转", self.add_flipx, False, "厚度模式：Y 镜像，Z 保持不变"),
+            ("X", "左右翻转", self.add_flipy, False, "厚度模式：X 镜像，Z 保持不变"),
+            ("Z", "高度翻面", self.open_height_flip_menu, False, "面型高度：仅 Z 反向，或绕 X/Y 翻面；点击选择方式"),
             ("⊕", "平移归零", self.add_origin, False, "中心归零(0,0)：X,Y 包围盒中心对齐"),
             ("↶", "撤销", self.undo_transform, False, "撤销上一步姿态变换"),
         ]
         for i, (icon, name, func, active, tip) in enumerate(tiles):
             tile = self._pose_tile(icon, name, func, active, tip)
-            if name == "平移归零":
-                self.pose_origin_tile = tile
-            grid_trans.addWidget(tile, i // 4, i % 4)
-
+            if name == "平移归零": self.pose_origin_tile = tile
+            if icon == "RZ": self.btn_rz = tile
+            if icon == "Z": self.btn_height_flip = tile
+            if i < 8:
+                grid_trans.addWidget(tile, i // 4, i % 4)
+            else:
+                grid_trans.addWidget(tile, 2, (i - 8) * 2, 1, 2)
+        for column in range(4): grid_trans.setColumnStretch(column, 1)
         tl.addLayout(grid_trans)
-        self.btn_rz = QPushButton("角度校正 Rz…")
-        self.btn_rz.clicked.connect(self.open_rz_dialog)
-        pose_extra = QHBoxLayout()
-        pose_extra.addWidget(self.btn_rz)
-        self.btn_height_flip = QPushButton("高度翻面…")
-        self.btn_height_flip.setToolTip("面型高度翻面；可仅反转 Z，或绕 X/Y 轴翻面。旧厚度翻转不变。")
-        self.btn_height_flip.clicked.connect(self.open_height_flip_menu)
-        pose_extra.addWidget(self.btn_height_flip)
-        tl.addLayout(pose_extra)
         self.lbl_pipeline = QLabel("变换路径: 原始状态")
         self.lbl_pipeline.setObjectName("pipelineNote")
         self.lbl_pipeline.setWordWrap(True)

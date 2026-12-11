@@ -150,7 +150,9 @@ class ROIToolsMixin:
         def accept():
             if self._roi_task_busy():error.setText('任务正在运行，请稍后重试。');return
             candidate=dict(roi);candidate.update({key:spin.value() for key,spin in fields.items()})
+            next_id=self.roi_next_id
             cleaned=self._clean_roi_shapes([candidate])
+            self.roi_next_id=next_id
             if not cleaned:error.setText('区域参数无效：线段端点不能重合，尺寸必须为正。');return
             result=cleaned[0]
             if create:self._add_roi_shape(result)

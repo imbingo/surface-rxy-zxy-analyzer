@@ -27,9 +27,13 @@ for roi in [dict(type='circle',cx=-15,cy=9,radius=2.5),dict(type='line',cx=-10,c
 def capture(name):
  QTest.qWait(500)
  deadline=time.monotonic()+20
- while w.xy_raster.future is not None and time.monotonic()<deadline:QTest.qWait(30)
+ while (w.xy_raster.future is not None or w.xy_raster.timer.isActive()) and time.monotonic()<deadline:QTest.qWait(30)
  assert w.grab().save(str(out/name))
 w.roi_region_list.setCurrentRow(1);capture('01-roi-line-coordinates.png')
+saved_recipe=w._current_recipe_dict();w.clear_rois(update=True);height_before=w.last_metrics.copy()
+w._apply_height_flip('TURNOVER_X');capture('07-height-turnover-x.png');height_after=w.last_metrics.copy()
+assert abs(height_before['mean_z']+height_after['mean_z'])<1e-10
+w.undo_transform();w.apply_recipe(saved_recipe,remap_current_data=False,show_message=False)
 w.roi_region_list.setCurrentRow(0);w.canvas.set_focused_view('XY');capture('02-roi-circle-xy.png')
 w.set_theme_preference('dark',persist=False);capture('03-roi-dark.png');w.set_theme_preference('light',persist=False)
 w.workflow_tabs.setCurrentIndex(1);w.open_rz_dialog();dialog=w._rz_dialog
@@ -43,9 +47,10 @@ def capture_flip_menu():
  popup=app.activePopupWidget()
  if popup is not None:
   shot=w.grab();painter=QPainter(shot);painter.drawPixmap(popup.mapTo(w,QPoint(0,0)),popup.grab());painter.end();shot.save(str(out/'06-height-flip-options.png'));popup.close()
+capture('08-pose-tiles-light.png')
+w.set_theme_preference('dark',persist=False);capture('09-pose-tiles-dark.png');w.set_theme_preference('light',persist=False)
 QTimer.singleShot(150,capture_flip_menu);w.open_height_flip_menu()
-w.clear_rois(update=True);w._apply_height_flip('TURNOVER_X');w.canvas.set_focused_view(None);capture('07-height-turnover-x.png')
-(out/'preview-verification.json').write_text(json.dumps({'roi_types':[r['type'] for r in w.roi_shapes],'pipeline':w.transform_pipeline,'effective_points':len(w.active_idx),'metrics':w.last_metrics},ensure_ascii=False,indent=2,default=str))
+(out/'preview-verification.json').write_text(json.dumps({'height_flip_before':height_before,'height_flip_after':height_after,'roi_types':[r['type'] for r in w.roi_shapes],'pipeline':w.transform_pipeline,'effective_points':len(w.active_idx),'metrics':w.last_metrics},ensure_ascii=False,indent=2,default=str))
 w.xy_raster.timer.stop();w.xy_raster.poll.stop();w.xy_raster.executor.shutdown(wait=True,cancel_futures=True)
 w.close();app.processEvents()
 from PyQt6 import sip

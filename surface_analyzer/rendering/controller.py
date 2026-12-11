@@ -125,7 +125,12 @@ class XYRasterController(QObject):
             if self.job_generation == self.generation:
                 self.owner._show_status(f'XY显示失败：{exc}', 5000)
             return
-        if self.source is None or self.job_generation != self.generation or self.job_key != self.key():
+        if self.source is None:
+            return
+        if self.job_generation != self.generation or self.job_key != self.key():
+            # Layout/focus changes can invalidate a completed viewport without
+            # another limits callback. Always schedule the latest bounded job.
+            self.request()
             return
         self.cache[self.job_key] = result
         while len(self.cache) > 2:

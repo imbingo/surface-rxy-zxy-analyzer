@@ -1,4 +1,4 @@
-"""Font-independent line icons for the eight pose operations."""
+"""Font-independent line icons for pose operations."""
 from PyQt6.QtCore import QByteArray, Qt
 from PyQt6.QtGui import QIcon, QPainter, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
@@ -8,6 +8,8 @@ from .theme import icon_color
 
 def pose_pixmap(key):
     paths = {
+        'RZ': 'M5 18h14 M8 21V5 M8 18l9-9 M13 4a7 7 0 0 1 7 7 M20 6v5h-5',
+        'Z': 'M5 4h14 M5 20h14 M12 7v10 M9 10l3-3 3 3 M9 14l3 3 3-3',
         'CW': 'M19 9a7 7 0 1 1-4-4 M19 3v6h-6',
         'CCW': 'M5 9a7 7 0 1 0 4-4 M5 3v6h6',
         '180': 'M5 8a8 8 0 0 1 14 0 M19 3v5h-5 M19 16a8 8 0 0 1-14 0 M5 21v-5h5',

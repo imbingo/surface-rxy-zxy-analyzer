@@ -200,3 +200,35 @@ def test_height_flip_ui_undo_recipe_and_metrics(window):
     w.apply_recipe(recipe,remap_current_data=False,show_message=False)
     assert w.last_metrics['mean_z']==pytest.approx(-before['mean_z'])
     pd.testing.assert_frame_equal(raw,w.df_raw)
+
+def test_stale_xy_viewport_reschedules_instead_of_remaining_blank(window):
+    from concurrent.futures import Future
+    from surface_analyzer.rendering.raster import build_xy_raster
+    w,app=window;controller=w.xy_raster
+    # A real completed XY raster, invalidated only by the next viewport key.
+    x,y,z=w.get_final_transformed_data(w.df_raw)
+    result=build_xy_raster(x,y,-z,(-3,3,-3,3),(50,50))
+    controller.timer.stop();controller.poll.stop()
+    if controller.future is not None:
+        controller.future.result(timeout=10)
+    old_key=controller.key();controller.job_key=old_key;controller.job_generation=controller.generation
+    future=Future();future.set_result(result);controller.future=future
+    w.canvas.ax_xy.set_xlim(-2.5,2.5,emit=False)
+    controller.finish()
+    assert controller.future is None and controller.timer.isActive()
+    # The next real job paints signed heights after the viewport settles.
+    deadline=time.monotonic()+10
+    while time.monotonic()<deadline:
+        app.processEvents();time.sleep(.01)
+        if controller.result is not None and not controller.timer.isActive() and controller.future is None:break
+    assert controller.result is not None and controller.source is not None
+
+def test_pose_tools_use_existing_tiles_in_both_themes(window):
+    w,app=window
+    for theme in ('light','dark'):
+        w.set_theme_preference(theme,persist=False)
+        for button,name in ((w.btn_rz,'Rz 校正'),(w.btn_height_flip,'高度翻面')):
+            assert button.objectName()=='poseTile' and button.height()==52
+            assert button.accessibleName()==name
+            icons=[label for label in button.findChildren(__import__('PyQt6.QtWidgets',fromlist=['QLabel']).QLabel) if label.objectName()=='poseIcon']
+            assert icons and not icons[0].pixmap().isNull()
