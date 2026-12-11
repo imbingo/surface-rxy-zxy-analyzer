@@ -841,7 +841,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
             self.canvas.xy_mode, self.canvas.xy_resolution,
             self.btn_export_report, self.module_rail, self.top_import_button, self.btn_point_query, self.btn_open, self.btn_reset_all, self.btn_batch, self.btn_apply_map, self.btn_save,
             self.btn_calc_gap, self.btn_calc_parallel, self.btn_import_recipe, self.btn_other,
-            self.btn_roi_mouse, self.cb_roi_shape, self.btn_roi_edit, self.btn_roi_precise, self.btn_rz, self.btn_del, self.btn_undo_del,
+            self.btn_roi_mouse, self.cb_roi_shape, self.btn_roi_edit, self.btn_roi_precise, self.btn_rz, self.btn_height_flip, self.btn_del, self.btn_undo_del,
         ]
         for optional_control in (
                 getattr(self, 'adjustment_panel', None),
@@ -1696,7 +1696,13 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
         tl.addLayout(grid_trans)
         self.btn_rz = QPushButton("角度校正 Rz…")
         self.btn_rz.clicked.connect(self.open_rz_dialog)
-        tl.addWidget(self.btn_rz)
+        pose_extra = QHBoxLayout()
+        pose_extra.addWidget(self.btn_rz)
+        self.btn_height_flip = QPushButton("高度翻面…")
+        self.btn_height_flip.setToolTip("面型高度翻面；可仅反转 Z，或绕 X/Y 轴翻面。旧厚度翻转不变。")
+        self.btn_height_flip.clicked.connect(self.open_height_flip_menu)
+        pose_extra.addWidget(self.btn_height_flip)
+        tl.addLayout(pose_extra)
         self.lbl_pipeline = QLabel("变换路径: 原始状态")
         self.lbl_pipeline.setObjectName("pipelineNote")
         self.lbl_pipeline.setWordWrap(True)
@@ -2777,6 +2783,9 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
 
     def _update_pipeline_label(self):
         action_names = {
+            "FLIPZ": "高度Z反向（Z=−Z）",
+            "TURNOVER_X": "绕X翻面（Y镜像，Z反向）",
+            "TURNOVER_Y": "绕Y翻面（X镜像，Z反向）",
             "CW90": "物料顺时针90°",
             "CCW90": "物料逆时针90°",
             "ROT180": "物料旋转180°",

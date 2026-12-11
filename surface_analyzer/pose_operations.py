@@ -2,6 +2,7 @@
 import math
 import re
 LEGACY_ACTIONS = frozenset(('CW90','CCW90','ROT180','SWAP','FLIPX','FLIPY','ORIGIN(0,0)'))
+HEIGHT_FLIPS = frozenset(('FLIPZ', 'TURNOVER_X', 'TURNOVER_Y'))
 _RZ = re.compile(r'^RZ\(([^,]+),([^,]+),([^,\)]+)(?:,FOLLOW)?\)$')
 
 def parse_rz(action):
@@ -16,7 +17,7 @@ def parse_rz(action):
     return values
 
 def valid_action(action):
-    if isinstance(action,str) and action in LEGACY_ACTIONS:
+    if isinstance(action,str) and action in LEGACY_ACTIONS | HEIGHT_FLIPS:
         return True
     try:
         parse_rz(action)

@@ -4,7 +4,7 @@ import math
 import numpy as np
 from PyQt6.QtCore import Qt,QSignalBlocker
 from PyQt6.QtWidgets import (QWidget,QLabel,QPushButton,QVBoxLayout,QHBoxLayout,QFormLayout,
- QDialog,QDialogButtonBox,QDoubleSpinBox,QComboBox,QMessageBox)
+ QDialog,QDialogButtonBox,QDoubleSpinBox,QComboBox,QMessageBox,QMenu)
 from .pose_operations import rz_action,parse_rz,rotate_xy
 
 TYPES=('rect','smart_face','circle','point','line')
@@ -248,3 +248,29 @@ class ROIToolsMixin:
         if isinstance(action,str) and action.startswith('RZ(') and action.endswith(',FOLLOW)'):
             degrees,cx,cy=parse_rz(action)
             self.roi_shapes=follow_rois(self.roi_shapes,-degrees,cx,cy)
+
+
+    def open_height_flip_menu(self):
+        if self.df_raw is None or self._roi_task_busy():
+            self._show_status('请先载入数据并等待当前任务结束。',5000);return
+        menu=QMenu(self)
+        for text,action in [('仅 Z 正负反向（XY 不变）','FLIPZ'),('绕 X 轴翻面（Y 镜像 + Z 反向）','TURNOVER_X'),('绕 Y 轴翻面（X 镜像 + Z 反向）','TURNOVER_Y')]:
+            item=menu.addAction(text)
+            item.triggered.connect(lambda checked=False,value=action:self._apply_height_flip(value))
+        menu.exec(self.btn_height_flip.mapToGlobal(self.btn_height_flip.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def _apply_height_flip(self,action):
+        if self._roi_task_busy() or self.df_raw is None:return
+        from .pose_operations import HEIGHT_FLIPS
+        if action not in HEIGHT_FLIPS:raise ValueError('未知高度翻面操作')
+        if self.roi_shapes:
+            choice=QMessageBox.question(self,'高度翻面与已有区域',
+                '本操作以 Z=0 为基准将 Z 取负，不自动扣除厚度或归零。\n'
+                '现有 ROI 保持坐标并重新选点；XZ/YZ 或残差区域可能需要重建。\n'
+                '建议先校正姿态，再创建 ROI。是否继续？',
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if choice!=QMessageBox.StandardButton.Yes:return
+        self._append_transform(action)
+        self._show_status('高度翻面完成：Z 已反向，原始数据未修改；旧厚度翻转行为保持不变。',10000)

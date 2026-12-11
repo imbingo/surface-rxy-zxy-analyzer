@@ -171,3 +171,32 @@ def test_cli_accepts_rz_without_changing_legacy_operations():
     from surface_analyzer.cli import build_parser
     args=build_parser().parse_args(['--transform','CW90','--transform','RZ(-1.25,0,0)'])
     assert args.transform==['CW90','RZ(-1.25,0,0)']
+
+@pytest.mark.parametrize('action',['FLIPZ','TURNOVER_X','TURNOVER_Y'])
+def test_signed_height_flip_preserves_raw_points_and_is_its_own_inverse(action):
+    x=np.array([10.,11.,13.,12.]);y=np.array([20.,24.,23.,21.]);z=.65+.001*x-.002*y
+    raw=(x.copy(),y.copy(),z.copy())
+    a,b,c=AnalysisMixin._apply_transform_pipeline(x,y,z,[action])
+    np.testing.assert_array_equal(c,-z)
+    np.testing.assert_array_equal(a,23-x if action=='TURNOVER_Y' else x)
+    np.testing.assert_array_equal(b,44-y if action=='TURNOVER_X' else y)
+    result=AnalysisMixin._apply_transform_pipeline(a,b,c,[action])
+    for before,after in zip(raw,result):np.testing.assert_allclose(before,after,atol=1e-14)
+    for before,after in zip(raw,(x,y,z)):np.testing.assert_array_equal(before,after)
+    _,_,thickness_z=AnalysisMixin._apply_transform_pipeline(x,y,z,['FLIPX','FLIPY'])
+    np.testing.assert_array_equal(thickness_z,z)
+
+def test_height_flip_ui_undo_recipe_and_metrics(window):
+    w,app=window;before=w.last_metrics.copy();raw=w.df_raw.copy(deep=True)
+    w._apply_height_flip('FLIPZ')
+    assert w.last_metrics['mean_z']==pytest.approx(-before['mean_z'])
+    assert w.last_metrics['rx']==pytest.approx(-before['rx'])
+    assert w.last_metrics['ry']==pytest.approx(-before['ry'])
+    assert w.last_metrics['pv']==pytest.approx(before['pv'])
+    assert w.last_metrics['ttv']==pytest.approx(before['ttv'])
+    recipe=json.loads(json.dumps(w._current_recipe_dict()));assert recipe['schema_version']==12
+    w.undo_processing();assert w.last_metrics['mean_z']==pytest.approx(before['mean_z'])
+    w.redo_processing();assert w.last_metrics['mean_z']==pytest.approx(-before['mean_z'])
+    w.apply_recipe(recipe,remap_current_data=False,show_message=False)
+    assert w.last_metrics['mean_z']==pytest.approx(-before['mean_z'])
+    pd.testing.assert_frame_equal(raw,w.df_raw)

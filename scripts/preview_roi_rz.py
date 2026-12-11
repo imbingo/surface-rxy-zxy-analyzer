@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import numpy as np,pandas as pd
 from matplotlib import font_manager
 from PyQt6.QtWidgets import QApplication,QComboBox,QDialogButtonBox,QPushButton
-from PyQt6.QtCore import QSettings,QPoint
+from PyQt6.QtCore import QSettings,QPoint,QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtGui import QPainter
 from surface_analyzer.app import SurfaceAnalyzerPro
@@ -39,6 +39,12 @@ w._rz_point_receiver(-15,-9);w._rz_point_receiver(15,-6.375)
 QTest.qWait(200);dialog.move(w.mapToGlobal(QPoint(1060,190)));QTest.qWait(300)
 shot=w.grab();painter=QPainter(shot);painter.drawPixmap(dialog.mapTo(w,QPoint(0,0)),dialog.grab());painter.end();shot.save(str(out/'04-rz-two-point-preview.png'))
 dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Apply).click();QTest.qWait(100);capture('05-rz-applied.png')
+def capture_flip_menu():
+ popup=app.activePopupWidget()
+ if popup is not None:
+  shot=w.grab();painter=QPainter(shot);painter.drawPixmap(popup.mapTo(w,QPoint(0,0)),popup.grab());painter.end();shot.save(str(out/'06-height-flip-options.png'));popup.close()
+QTimer.singleShot(150,capture_flip_menu);w.open_height_flip_menu()
+w.clear_rois(update=True);w._apply_height_flip('TURNOVER_X');w.canvas.set_focused_view(None);capture('07-height-turnover-x.png')
 (out/'preview-verification.json').write_text(json.dumps({'roi_types':[r['type'] for r in w.roi_shapes],'pipeline':w.transform_pipeline,'effective_points':len(w.active_idx),'metrics':w.last_metrics},ensure_ascii=False,indent=2,default=str))
 w.xy_raster.timer.stop();w.xy_raster.poll.stop();w.xy_raster.executor.shutdown(wait=True,cancel_futures=True)
 w.close();app.processEvents()

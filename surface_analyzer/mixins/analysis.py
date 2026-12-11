@@ -463,13 +463,15 @@ class AnalysisMixin:
         闭合性：CW90×4=恒等、CW90×2=ROT180、FLIPX+FLIPY=ROT180。
         用法注意：①选对变换要对准实际装夹/翻面动作（|tilt| 幅值恒定，抓不出选错按钮的 90° 偏差）；
                   ②Rx/Ry 绝对正负号需用已知楔形方向的标准件实测标定一次。"""
+        # FLIPZ / TURNOVER_X / TURNOVER_Y explicitly represent signed surface height,
+        # unlike legacy thickness-only XY mirrors; their height reference is Z=0.
         x = np.asarray(x, dtype=float)
         y = np.asarray(y, dtype=float)
         z = np.asarray(z, dtype=float)
         if not pipeline:
             return x, y, z
         # Transform expressions create their own outputs; z is immutable for
-        # every supported pose operation and can remain a shared view.
+        # legacy XY-only pose operations. Explicit height flips allocate -z.
         from ..pose_operations import parse_rz, rotate_xy, valid_action
         for action in pipeline:
             if not valid_action(action):
@@ -480,7 +482,13 @@ class AnalysisMixin:
                 continue
             xmin, xmax = np.min(x), np.max(x)
             ymin, ymax = np.min(y), np.max(y)
-            if action == "ROT180":
+            if action == "FLIPZ":
+                z = -z
+            elif action == "TURNOVER_X":
+                y, z = ymin + ymax - y, -z
+            elif action == "TURNOVER_Y":
+                x, z = xmin + xmax - x, -z
+            elif action == "ROT180":
                 x, y = xmin + xmax - x, ymin + ymax - y
             elif action == "CW90":      # 物料顺时针旋转90°: 顶部点 -> 右侧（主动旋转）
                 x, y = xmin + (y - ymin), ymin + (xmax - x)

@@ -11,6 +11,9 @@ on:
       - 'surface_analyzer/mixins/roi.py'
       - 'surface_analyzer/mixins/recipe.py'
       - 'tests/test_roi_shapes_and_rz.py'
+concurrency:
+  group: roi-rz-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

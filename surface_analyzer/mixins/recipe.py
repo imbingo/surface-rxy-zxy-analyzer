@@ -158,7 +158,7 @@ class RecipeMixin:
 
     def _current_recipe_dict(self):
         """导出当前界面参数，不包含测量数据本身。"""
-        extended_geometry = any(str(a).startswith('RZ(') for a in self.transform_pipeline) or any(r.get('type') in ('point','line') or r.get('angle_deg',0) for r in self.roi_shapes)
+        extended_geometry = any(str(a).startswith('RZ(') or a in ('FLIPZ','TURNOVER_X','TURNOVER_Y') for a in self.transform_pipeline) or any(r.get('type') in ('point','line') or r.get('angle_deg',0) for r in self.roi_shapes)
         return {
             'recipe_type': 'SurfaceRxyZxyAnalyzerRecipe',
             'schema_version': 12 if extended_geometry else ((11 if getattr(self, 'worksheet_data', None) else 10) if getattr(self, 'derived_columns', []) else 9),

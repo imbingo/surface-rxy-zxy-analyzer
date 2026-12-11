@@ -53,7 +53,7 @@ def validate_geometry(roi):
     elif typ in ('circle','point'):keys+=['radius'];positive=['radius']
     else:keys+=['x2','y2','band_width'];positive=['band_width']
     try:
-        values=[float(roi[k]) for k in keys]
+        values=[float(roi.get(k,0) if k in ('cx','cy') else roi[k]) for k in keys]
         if not np.isfinite(values).all() or any(float(roi[k])<=0 for k in positive):raise ValueError()
         if typ=='line' and np.hypot(roi['x2']-roi['cx'],roi['y2']-roi['cy'])<=1e-12:raise ValueError()
         if not np.isfinite(float(roi.get('angle_deg',0))):raise ValueError()
