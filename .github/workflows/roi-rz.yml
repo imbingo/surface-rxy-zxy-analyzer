@@ -1,0 +1,41 @@
+name: Verify ROI tools and Rz correction
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, codex/roi-rz-tools]
+    paths:
+      - '.github/workflows/roi-rz.yml'
+      - 'surface_analyzer/roi_tools.py'
+      - 'surface_analyzer/roi_geometry.py'
+      - 'surface_analyzer/pose_operations.py'
+      - 'surface_analyzer/mixins/roi.py'
+      - 'surface_analyzer/mixins/recipe.py'
+      - 'tests/test_roi_shapes_and_rz.py'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONIOENCODING: utf-8
+      ROI_RZ_SCREENSHOTS: .qa/roi-rz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Verify shapes, Recipe, undo and original rectangle workflow
+        run: python -m pytest -q --timeout=240 --timeout-method=thread tests/test_roi_shapes_and_rz.py tests/test_roi_color_domains.py tests/test_edit_history.py tests/test_v518_stability_and_ux.py
+      - name: Capture actual application
+        run: python scripts/preview_roi_rz.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ROI-Rz-Windows-verification
+          path: .qa/roi-rz
+          include-hidden-files: true

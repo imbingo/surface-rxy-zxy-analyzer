@@ -61,6 +61,7 @@ from .mixins.parallelism import ParallelismMixin
 from .mixins.recipe import RecipeMixin
 from .mixins.composite import CompositeMixin
 from .mixins.roi import ROIMixin
+from .roi_tools import ROIToolsMixin
 from .mixins.reporting import ReportingMixin
 from .mixins.judgment import JudgmentMixin
 from .widgets import AdaptiveMetricLabel, ResponsiveMetricLayout
@@ -81,7 +82,7 @@ from .mixins.file_workspace import FileWorkspaceMixin
 from .edit_history import ProcessingHistoryMixin, ProcessingKeys
 
 
-class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
+class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
     background_status = pyqtSignal(str, int)
     APP_VERSION = APP_VERSION
     SLOT_EMPTY_STYLE = "color: #7b8590; font-weight: 400;"
@@ -840,7 +841,7 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
             self.canvas.xy_mode, self.canvas.xy_resolution,
             self.btn_export_report, self.module_rail, self.top_import_button, self.btn_point_query, self.btn_open, self.btn_reset_all, self.btn_batch, self.btn_apply_map, self.btn_save,
             self.btn_calc_gap, self.btn_calc_parallel, self.btn_import_recipe, self.btn_other,
-            self.btn_roi_mouse, self.btn_del, self.btn_undo_del,
+            self.btn_roi_mouse, self.cb_roi_shape, self.btn_roi_edit, self.btn_roi_precise, self.btn_rz, self.btn_del, self.btn_undo_del,
         ]
         for optional_control in (
                 getattr(self, 'adjustment_panel', None),
@@ -1693,6 +1694,9 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
             grid_trans.addWidget(tile, i // 4, i % 4)
 
         tl.addLayout(grid_trans)
+        self.btn_rz = QPushButton("角度校正 Rz…")
+        self.btn_rz.clicked.connect(self.open_rz_dialog)
+        tl.addWidget(self.btn_rz)
         self.lbl_pipeline = QLabel("变换路径: 原始状态")
         self.lbl_pipeline.setObjectName("pipelineNote")
         self.lbl_pipeline.setWordWrap(True)
@@ -1825,20 +1829,13 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
         rg.setColumnStretch(1, 1)
 
         self.cb_roi_shape = NoWheelComboBox(roi_group)
-        self.cb_roi_shape.addItems(["矩形 ROI", "智能抓面"])
+        self.cb_roi_shape.addItems(["矩形 ROI", "智能抓面", "圆形 ROI", "点 ROI", "线 ROI"])
         self.cb_roi_shape.currentIndexChanged.connect(self._sync_roi_input_state)
-        self.cb_roi_shape.hide()
+        self.cb_roi_shape.setAccessibleName("创建区域类型")
         roi_tools = QHBoxLayout()
+        roi_tools.addWidget(QLabel("创建区域"))
+        roi_tools.addWidget(self.cb_roi_shape, 1)
         self.roi_tool_buttons = []
-        for label, index in (("Smart ROI", 1), ("矩形 ROI", 0)):
-            tool = QPushButton(label)
-            tool.setObjectName("roiTool")
-            tool.setCheckable(True)
-            tool.setChecked(index == self.cb_roi_shape.currentIndex())
-            tool.clicked.connect(lambda checked=False, target=index: self.cb_roi_shape.setCurrentIndex(target))
-            self.roi_tool_buttons.append((tool, index))
-            roi_tools.addWidget(tool)
-        self.cb_roi_shape.currentIndexChanged.connect(self._sync_roi_tool_buttons)
         rg.addLayout(roi_tools, 1, 0, 1, 2)
 
         self.btn_roi_mouse = QPushButton("开始框选 ROI")
@@ -1878,10 +1875,11 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
         self.lbl_roi_info.setWordWrap(True)
         rg.addWidget(self.lbl_roi_info, 6, 0, 1, 2)
 
-        self.chk_roi_advanced = QCheckBox("高级 / 精确输入")
+        self._install_roi_inspector(rg)
+        self.chk_roi_advanced = QCheckBox("抓面参数")
         self.chk_roi_advanced.setToolTip("展开后可通过中心坐标和宽高精确创建矩形 ROI。")
         self.chk_roi_advanced.stateChanged.connect(self._sync_roi_input_state)
-        rg.addWidget(self.chk_roi_advanced, 7, 0, 1, 2)
+        rg.addWidget(self.chk_roi_advanced, 8, 0, 1, 2)
 
         self.roi_advanced_widget = QWidget()
         adv = QGridLayout(self.roi_advanced_widget)
@@ -1952,7 +1950,7 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
         self.btn_roi_add_input.setObjectName("accentSoftBtn")
         self.btn_roi_add_input.clicked.connect(self.add_roi_from_inputs)
         adv.addWidget(self.btn_roi_add_input, 9, 0, 1, 2)
-        rg.addWidget(self.roi_advanced_widget, 8, 0, 1, 2)
+        rg.addWidget(self.roi_advanced_widget, 9, 0, 1, 2)
         ll.addWidget(roi_group)
         self._sync_roi_input_state()
         self._refresh_roi_ui(update=False)
@@ -2689,7 +2687,12 @@ class SurfaceAnalyzerPro(ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMi
 
     def undo_transform(self):
         if self.transform_pipeline:
-            action = self.transform_pipeline.pop()
+            action = self.transform_pipeline[-1]
+            try:
+                self._undo_rz_follow(action)
+            except ValueError as exc:
+                QMessageBox.warning(self, '无法撤销旋转', str(exc)); return
+            self.transform_pipeline.pop()
             self._invalidate_smart_roi_runtime_cache(
                 topology=True, masks=True, reason='撤销姿态变换')
             self.update_analysis()

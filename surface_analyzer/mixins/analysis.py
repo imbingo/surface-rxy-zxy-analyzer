@@ -470,7 +470,14 @@ class AnalysisMixin:
             return x, y, z
         # Transform expressions create their own outputs; z is immutable for
         # every supported pose operation and can remain a shared view.
+        from ..pose_operations import parse_rz, rotate_xy, valid_action
         for action in pipeline:
+            if not valid_action(action):
+                raise ValueError(f"未知姿态变换: {action}")
+            if action.startswith("RZ("):
+                degrees, cx, cy = parse_rz(action)
+                x, y = rotate_xy(x, y, degrees, cx, cy)
+                continue
             xmin, xmax = np.min(x), np.max(x)
             ymin, ymax = np.min(y), np.max(y)
             if action == "ROT180":

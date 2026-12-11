@@ -55,8 +55,13 @@ def build_parser() -> argparse.ArgumentParser:
                         choices=("order1", "order2", "order3", "follow_detrend"))
     parser.add_argument("--gaussian-sigma-mm", type=float, default=0.05)
     parser.add_argument("--max-points", type=int, default=100_000)
-    parser.add_argument("--transform", action="append", default=[],
-                        choices=("CW90", "CCW90", "ROT180", "SWAP", "FLIPX", "FLIPY", "ORIGIN(0,0)"))
+    def pose_argument(value):
+        from .pose_operations import valid_action
+        if not valid_action(value):
+            raise argparse.ArgumentTypeError('未知姿态变换；Rz格式为 RZ(角度,中心X,中心Y)')
+        return value
+    parser.add_argument("--transform", action="append", default=[], type=pose_argument,
+                        help="姿态操作，含 RZ(角度,中心X,中心Y)，坐标单位mm")
     parser.add_argument("--vig-run", action="store_true", help="无界面单次集中运行 VIG 自动化批算")
     parser.add_argument("--vig-root", help="VIG 自动化监控根目录")
     parser.add_argument("--vig-code", action="append", default=[], help="要计算的物料编码（可重复或逗号分隔）")

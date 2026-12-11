@@ -158,9 +158,10 @@ class RecipeMixin:
 
     def _current_recipe_dict(self):
         """导出当前界面参数，不包含测量数据本身。"""
+        extended_geometry = any(str(a).startswith('RZ(') for a in self.transform_pipeline) or any(r.get('type') in ('point','line') or r.get('angle_deg',0) for r in self.roi_shapes)
         return {
             'recipe_type': 'SurfaceRxyZxyAnalyzerRecipe',
-            'schema_version': (11 if getattr(self, 'worksheet_data', None) else 10) if getattr(self, 'derived_columns', []) else 9,
+            'schema_version': 12 if extended_geometry else ((11 if getattr(self, 'worksheet_data', None) else 10) if getattr(self, 'derived_columns', []) else 9),
             'worksheet': copy.deepcopy(getattr(self, 'worksheet_data', None)) if getattr(self, 'derived_columns', []) else None,
             'derived_columns': list(getattr(self, 'derived_columns', [])),
             'adjustment_config': self.adjustment_panel.fixture(),
@@ -381,9 +382,9 @@ class RecipeMixin:
             schema_version = int(recipe.get('schema_version', 1) or 1)
         except (TypeError, ValueError, OverflowError):
             schema_version = 1
-        if schema_version > 11:
+        if schema_version > 12:
             raise ValueError(
-                f"该 Recipe schema {schema_version} 高于当前支持的 schema 11，"
+                f"该 Recipe schema {schema_version} 高于当前支持的 schema 12，"
                 "为避免覆盖未知字段，已停止加载。")
         from ..adjustment_panel import validate_fixture, default_fixture
         # Validate formula/source compatibility before changing workspace settings.
@@ -432,7 +433,11 @@ class RecipeMixin:
         if remap_current_data and self.absolute_raw_df is not None:
             self.apply_mapping(preserve_analysis_settings=True)
         valid_actions = {'CW90', 'CCW90', 'ROT180', 'SWAP', 'FLIPX', 'FLIPY', 'ORIGIN(0,0)'}
-        self.transform_pipeline = [a for a in (recipe.get('transform_pipeline', []) or []) if a in valid_actions]
+        from ..pose_operations import valid_action
+        actions = recipe.get('transform_pipeline', []) or []
+        if not all(valid_action(a) for a in actions):
+            raise ValueError('Recipe包含不支持的姿态变换，请升级软件或检查Recipe')
+        self.transform_pipeline = list(actions)
         self._invalidate_smart_roi_runtime_cache(
             topology=True, masks=True, reason='Recipe姿态或ROI定义已更新')
         self._update_pipeline_label()

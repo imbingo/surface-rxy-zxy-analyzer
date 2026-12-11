@@ -32,6 +32,7 @@ from scipy.spatial import cKDTree
 from ..polynomial import evaluate_polynomial_surface
 from ..smart_roi import build_adaptive_topology, grow_surface_roi, grow_surface_roi_v2
 from ..workers import TaskCancelled, TaskTimedOut, check_task_control
+from ..pose_operations import valid_action
 
 
 
@@ -285,6 +286,10 @@ class ROIMixin:
     def _roi_shape_label(roi):
         name = roi.get('name', 'ROI')
         view = str(roi.get('view', 'XY')).upper()
+        if roi.get('type') == 'point':
+            return f"{name}: {view}点 X={roi.get('cx',0):.4f}, Y={roi.get('cy',0):.4f}, 捕获r={roi.get('radius',0):.4f} mm"
+        if roi.get('type') == 'line':
+            return f"{name}: {view}线 ({roi.get('cx',0):.4f},{roi.get('cy',0):.4f})→({roi.get('x2',0):.4f},{roi.get('y2',0):.4f}), 带宽={roi.get('band_width',0):.4f} mm"
         if roi.get('type') == 'circle':
             return (f"{name}: {view}圆形 c1={roi.get('cx', 0):.4f}, c2={roi.get('cy', 0):.4f}, "
                     f"r={roi.get('radius', 0):.4f}")
@@ -313,7 +318,7 @@ class ROIMixin:
         for i, raw in enumerate(shapes or [], start=1):
             try:
                 typ = str(raw.get('type', 'rect'))
-                if typ not in ('rect', 'circle', 'smart_face'):
+                if typ not in ('rect', 'circle', 'point', 'line', 'smart_face'):
                     continue
                 roi = {
                     'id': int(raw.get('id', i)),
@@ -382,14 +387,23 @@ class ROIMixin:
                     roi['display_mode'] = str(raw.get('display_mode', 'raw_z_mm'))
                     roi['display_plane_coeffs'] = raw.get('display_plane_coeffs')
                     roi['display_polynomial_model'] = raw.get('display_polynomial_model')
-                if typ == 'circle':
+                if typ != 'smart_face' and not np.isfinite([roi['cx'],roi['cy']]).all():
+                    continue
+                if typ in ('circle', 'point'):
                     roi['radius'] = max(float(raw.get('radius', 0.0)), 0.0)
-                    if roi['radius'] <= 0:
+                    if not np.isfinite(roi['radius']) or roi['radius'] <= 0:
+                        continue
+                elif typ == 'line':
+                    roi.update(x2=float(raw['x2']), y2=float(raw['y2']), band_width=float(raw['band_width']))
+                    if (not np.isfinite([roi['x2'],roi['y2'],roi['band_width']]).all()
+                            or roi['band_width'] <= 0 or np.hypot(roi['x2']-roi['cx'],roi['y2']-roi['cy']) <= 1e-12):
                         continue
                 elif typ == 'rect':
+                    roi['angle_deg'] = float(raw.get('angle_deg', 0))
+                    if not np.isfinite(roi['angle_deg']): continue
                     roi['width'] = max(float(raw.get('width', 0.0)), 0.0)
                     roi['height'] = max(float(raw.get('height', 0.0)), 0.0)
-                    if roi['width'] <= 0 or roi['height'] <= 0:
+                    if not np.isfinite([roi['width'],roi['height']]).all() or roi['width'] <= 0 or roi['height'] <= 0:
                         continue
                 max_id = max(max_id, roi['id'])
                 cleaned.append(roi)
@@ -764,7 +778,7 @@ class ROIMixin:
             keep &= inside
         return keep
 
-    def _manual_roi_domain_mask(self, x, y, z, shapes, enabled=True):
+    def _manual_roi_domain_mask(self, x, y, z, shapes, enabled=True, *, eligible=None, cancel_event=None, deadline=None):
         """Union inside each manual view, intersection across active views."""
         if not enabled:
             return np.ones(len(x), dtype=bool)
@@ -777,7 +791,7 @@ class ROIMixin:
             if view not in manual_by_view:
                 view = 'XY'
             manual_by_view[view].append(
-                self._manual_roi_mask_for_arrays(x, y, z, roi))
+                self._manual_roi_mask_for_arrays(x, y, z, roi, eligible=eligible, cancel_event=cancel_event, deadline=deadline))
         keep = np.ones(len(x), dtype=bool)
         for masks in manual_by_view.values():
             if masks:
@@ -792,6 +806,10 @@ class ROIMixin:
         shapes = self.roi_shapes if roi_shapes is None else (roi_shapes or [])
         if not self._roi_is_active(roi_enabled, shapes):
             return np.ones(len(x), dtype=bool)
+        if topology_domain_mask is None:
+            candidate_domain = getattr(self, 'manual_mask', None)
+            if candidate_domain is not None and len(candidate_domain) == len(x):
+                topology_domain_mask = candidate_domain
         check_task_control(cancel_event, deadline, stage='ROI掩码初始化')
         x = np.asarray(x, dtype=float)
         y = np.asarray(y, dtype=float)
@@ -799,7 +817,7 @@ class ROIMixin:
         if progress is not None:
             progress(10, f"正在评估手动 ROI 区域（{len(x):,} 点）")
         manual_keep = self._manual_roi_domain_mask(
-            x, y, z, shapes, enabled=True)
+            x, y, z, shapes, enabled=True, eligible=topology_domain_mask, cancel_event=cancel_event, deadline=deadline)
         check_task_control(cancel_event, deadline, stage='ROI有效域准备')
         topology_domain = manual_keep.copy()
         if topology_domain_mask is not None:
@@ -810,6 +828,12 @@ class ROIMixin:
         topology_domain &= np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
         smart_masks = []
         smart_shapes = [r for r in shapes if r.get('enabled', True) and r.get('type') == 'smart_face']
+        manual_shapes = [r for r in shapes if r.get('enabled', True) and r.get('type') != 'smart_face']
+        if smart_shapes and manual_shapes and all(r.get('type') == 'point' for r in manual_shapes):
+            # A point is a query into the reconstructed face, not a one-point topology.
+            topology_domain = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
+            if topology_domain_mask is not None:
+                topology_domain &= np.asarray(topology_domain_mask, dtype=bool)
         for idx_shape, roi in enumerate(smart_shapes, 1):
             check_task_control(cancel_event, deadline, stage=f'重建智能抓面 ROI ({idx_shape}/{len(smart_shapes)})')
             if progress is not None:
@@ -828,43 +852,13 @@ class ROIMixin:
             progress(100, f"ROI 掩码重建完成（保留 {int(keep.sum()):,} / {len(x):,} 点）")
         return keep
 
-    def _manual_roi_mask_for_arrays(self, x, y, z, roi, *, cancel_event=None, deadline=None):
-        """Evaluate one manual ROI using its current display-space model."""
+    def _manual_roi_mask_for_arrays(self, x, y, z, roi, *, cancel_event=None, deadline=None, eligible=None):
+        from ..roi_geometry import geometry_mask
         view = str(roi.get('view', 'XY')).upper()
-        if view not in ('XY', 'XZ', 'YZ'):
-            view = 'XY'
-        second_axis = y if view == 'XY' else self._gate_plot_z(x, y, z, roi)
-        first_axis = x if view in ('XY', 'XZ') else y
-        cx = float(roi.get('cx', 0.0)); cy = float(roi.get('cy', 0.0))
-        n = len(first_axis)
-        chunk = 250_000
-        if n > chunk and (cancel_event is not None or deadline is not None):
-            out = np.empty(n, dtype=bool)
-            if roi.get('type') == 'circle':
-                r2 = float(roi.get('radius', 0.0)) ** 2
-                for start in range(0, n, chunk):
-                    check_task_control(cancel_event, deadline, stage='评估圆形ROI')
-                    end = min(start + chunk, n)
-                    out[start:end] = ((first_axis[start:end] - cx) ** 2
-                                      + (second_axis[start:end] - cy) ** 2) <= r2
-            else:
-                hw = float(roi.get('width', 0.0)) / 2.0
-                hh = float(roi.get('height', 0.0)) / 2.0
-                xlo, xhi = cx - hw, cx + hw
-                ylo, yhi = cy - hh, cy + hh
-                for start in range(0, n, chunk):
-                    check_task_control(cancel_event, deadline, stage='评估矩形ROI')
-                    end = min(start + chunk, n)
-                    out[start:end] = ((first_axis[start:end] >= xlo) & (first_axis[start:end] <= xhi)
-                                      & (second_axis[start:end] >= ylo) & (second_axis[start:end] <= yhi))
-            return out
-        if roi.get('type') == 'circle':
-            radius = float(roi.get('radius', 0.0))
-            return ((first_axis - cx) ** 2 + (second_axis - cy) ** 2) <= radius ** 2
-        half_width = float(roi.get('width', 0.0)) / 2.0
-        half_height = float(roi.get('height', 0.0)) / 2.0
-        return ((first_axis >= cx - half_width) & (first_axis <= cx + half_width)
-                & (second_axis >= cy - half_height) & (second_axis <= cy + half_height))
+        first = x if view in ('XY', 'XZ') else y
+        second = y if view == 'XY' else self._gate_plot_z(x, y, z, roi)
+        return geometry_mask(first, second, roi, eligible=eligible,
+                             cancel_event=cancel_event, deadline=deadline)
 
     def _sync_roi_input_state(self):
         if not hasattr(self, 'cb_roi_shape'):
@@ -939,6 +933,7 @@ class ROIMixin:
                 self.cb_roi_select.setCurrentIndex(idx)
         self.cb_roi_select.blockSignals(False)
         self._sync_roi_region_list()
+        if hasattr(self, '_update_roi_details'): self._update_roi_details()
         active = self._roi_is_active()
         if effective_roi_mask is not None:
             self.last_roi_keep_count = int(np.asarray(effective_roi_mask, dtype=bool).sum())
@@ -1141,9 +1136,19 @@ class ROIMixin:
             alpha = 0.95 if enabled else 0.55
             cx = float(roi.get('cx', 0.0))
             cy = float(roi.get('cy', 0.0))
-            if typ == 'circle':
+            if typ in ('circle', 'point'):
+                if typ == 'point': ax.plot(cx,cy,marker='+',color=edge,zorder=5)
                 patch = MplCircle((cx, cy), float(roi.get('radius', 0.0)), fill=False,
                                   edgecolor=edge, linewidth=1.8, linestyle=style, alpha=alpha)
+            elif typ == 'line':
+                from matplotlib.patches import Polygon
+                x2,y2=roi['x2'],roi['y2'];dx,dy=x2-cx,y2-cy
+                length=np.hypot(dx,dy);off=np.array([-dy,dx])/length*roi['band_width']/2
+                points=np.array([[cx,cy],[x2,y2]])
+                patch=Polygon([points[0]+off,points[1]+off,points[1]-off,points[0]-off],fill=False,edgecolor=edge,linewidth=1.8,linestyle=style,alpha=alpha)
+                ax.plot([cx,x2],[cy,y2],color=edge,linestyle='--',linewidth=1,zorder=4)
+                for ex,ey in ((cx,cy),(x2,y2)):
+                    ax.add_patch(MplCircle((ex,ey),roi['band_width']/2,fill=False,edgecolor=edge,linestyle=':',alpha=.5))
             elif typ == 'smart_face':
                 sx = float(roi.get('seed_x', 0.0))
                 sy = float(roi.get('seed_y', 0.0))
@@ -1156,7 +1161,7 @@ class ROIMixin:
             else:
                 w = float(roi.get('width', 0.0))
                 h = float(roi.get('height', 0.0))
-                patch = MplRectangle((cx - w / 2.0, cy - h / 2.0), w, h, fill=False,
+                patch = MplRectangle((cx - w / 2.0, cy - h / 2.0), w, h, angle=float(roi.get('angle_deg',0)), rotation_point='center', fill=False,
                                      edgecolor=edge, linewidth=1.8, linestyle=style, alpha=alpha)
             patch.set_zorder(3)
             ax.add_patch(patch)
@@ -1309,7 +1314,7 @@ class ROIMixin:
                 'bounds': {'x_min': min(x_min, x_max), 'x_max': max(x_min, x_max),
                            'y_min': min(y_min, y_max), 'y_max': max(y_min, y_max)},
                 'axis_units': str(raw.get('axis_units', 'mm/mm')),
-                'transform_pipeline': [a for a in (raw.get('transform_pipeline', []) or []) if a in valid_actions],
+                'transform_pipeline': [a for a in (raw.get('transform_pipeline', []) or []) if valid_action(a)],
                 'display_mode': display_mode,
                 'display_plane_coeffs': coeffs,
                 'display_polynomial_model': polynomial_model,
@@ -1490,6 +1495,8 @@ class ROIMixin:
             self._restore_plot_home_view('3D', event)
 
     def on_canvas_click(self, event):
+        if self._handle_roi_rz_click(event):
+            return
         button = getattr(getattr(event, 'button', None), 'value', getattr(event, 'button', None))
         if button == 1 and bool(getattr(event, 'dblclick', False)):
             axes = {
@@ -1869,7 +1876,12 @@ class ROIMixin:
         x1, y1, x2, y2 = eclick.xdata, eclick.ydata, erelease.xdata, erelease.ydata
         if None in (x1, y1, x2, y2): return
 
-        if self.selection_mode == 'roi_smart':
+        if self.selection_mode in ('roi_smart', 'roi_point', 'rz_axis'):
+            return
+        if self.selection_mode in ('roi_circle', 'roi_line'):
+            if view_type != 'XY':
+                self._show_status('点、线和圆形区域请在 XY 视图创建；XZ/YZ 可继续框选矩形。', 5000); return
+            self._create_drag_roi(x1,y1,x2,y2)
             return
 
         if self.selection_mode == 'roi_rect':

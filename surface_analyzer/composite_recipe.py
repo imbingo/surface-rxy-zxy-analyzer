@@ -69,8 +69,8 @@ def validate_single_snapshot(data):
         raise ValueError('单层 Recipe 单位无效')
     if data['input'].get('layout_mode') not in ('point_table', 'pixel_xy', 'height_matrix', 'zygo_xyz'):
         raise ValueError('单层 Recipe 导入类型无效')
-    if any(action not in ('CW90','CCW90','ROT180','SWAP','FLIPX','FLIPY','ORIGIN(0,0)')
-           for action in data.get('transform_pipeline', [])):
+    from .pose_operations import valid_action
+    if any(not valid_action(action) for action in data.get('transform_pipeline', [])):
         raise ValueError('单层 Recipe 包含未知姿态变换')
     bounds = {'filter': {'mode_index': (0,4), 'neighbor_k': (3,200),
                          'threshold_um': (.01,10000), 'sigma_k': (1.,6.),
@@ -93,8 +93,10 @@ def validate_single_snapshot(data):
     validate_fixture(data.get('adjustment_config',default_fixture()))
     if data['input'].get('pitch_source','auto') not in ('auto','manual'):
         raise ValueError('未知 Pitch 来源')
+    from .roi_geometry import validate_geometry
     for shape in data['roi'].get('shapes',[]):
-        if shape.get('type','rect') not in ('rect','circle','smart_face'):
+        validate_geometry(shape)
+        if shape.get('type','rect') not in ('rect','circle','point','line','smart_face'):
             raise ValueError('未知 ROI 类型')
         if shape.get('type','rect')=='rect':
             if any(not isinstance(shape.get(k),(int,float)) or not math.isfinite(shape[k]) or shape[k]<=0 for k in ('width','height')):
