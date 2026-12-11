@@ -50,7 +50,7 @@ def capture_flip_menu():
 capture('08-pose-tiles-light.png')
 w.set_theme_preference('dark',persist=False);capture('09-pose-tiles-dark.png');w.set_theme_preference('light',persist=False)
 QTimer.singleShot(150,capture_flip_menu);w.open_height_flip_menu()
-(out/'preview-verification.json').write_text(json.dumps({'height_flip_before':height_before,'height_flip_after':height_after,'roi_types':[r['type'] for r in w.roi_shapes],'pipeline':w.transform_pipeline,'effective_points':len(w.active_idx),'metrics':w.last_metrics},ensure_ascii=False,indent=2,default=str))
+(out/'preview-verification.json').write_text(json.dumps({'height_flip_before':height_before,'height_flip_after':height_after,'roi_types':[r['type'] for r in w.roi_shapes],'pipeline':w.transform_pipeline,'effective_points':len(w.active_idx),'metrics':w.last_metrics},ensure_ascii=False,indent=2,default=str),encoding='utf-8')
 w.xy_raster.timer.stop();w.xy_raster.poll.stop();w.xy_raster.executor.shutdown(wait=True,cancel_futures=True)
 w.close();app.processEvents()
 from PyQt6 import sip

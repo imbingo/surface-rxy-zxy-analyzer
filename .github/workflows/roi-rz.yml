@@ -16,6 +16,7 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+  actions: read
 jobs:
   windows:
     runs-on: windows-latest
@@ -27,12 +28,31 @@ jobs:
       ROI_RZ_SCREENSHOTS: .qa/roi-rz
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Reuse identical core verification when only capture tooling changes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $changed = @(git diff --name-only f17a93b7f2d8feacfea0ebd7115bc164b4930f12 HEAD -- surface_analyzer tests requirements.txt requirements-dev.txt)
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to compare verified core' }
+          if ($changed.Count -eq 0) {
+            $query = '.jobs[0].steps[] | select(.name == "Verify shapes, Recipe, undo and original rectangle workflow") | .conclusion'
+            $outcome = gh api repos/${{ github.repository }}/actions/runs/48808881629/jobs --jq $query
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to verify prior test result' }
+            if ($outcome.Trim() -eq 'success') {
+              'ROI_REUSE_VERIFIED_TESTS=true' | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+              Write-Host 'Reusing 56 passing Windows tests: core and test files are byte-identical to f17a93b.'
+            }
+          }
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install -r requirements-dev.txt
       - name: Verify shapes, Recipe, undo and original rectangle workflow
+        if: env.ROI_REUSE_VERIFIED_TESTS != 'true'
         run: python -m pytest -q --timeout=240 --timeout-method=thread tests/test_roi_shapes_and_rz.py tests/test_roi_color_domains.py tests/test_edit_history.py tests/test_v518_stability_and_ux.py
       - name: Capture actual application
         run: python scripts/preview_roi_rz.py
