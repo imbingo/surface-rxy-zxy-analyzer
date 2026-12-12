@@ -4086,16 +4086,22 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
         rz = getattr(self, "_rz_dialog", None)
         if rz is not None:
             rz.close()
-        # Cancel any running VIG automation scan worker if dialog is open.
-        vig_dlg = getattr(self, '_vig_automation_dialog', None)
-        if vig_dlg is not None:
+        # Scanner threads belong to automation dialogs, not _task_thread.
+        # Keep the parent and all dialog QObjects alive until their threads finish.
+        automation = [dialog for dialog in self.findChildren(QDialog)
+                      if hasattr(dialog, '_scan_retaining_threads')]
+        registered = getattr(self, '_vig_automation_dialog', None)
+        if registered is not None and registered not in automation:
+            automation.append(registered)
+        for dialog in automation:
             try:
-                if hasattr(vig_dlg, '_cancel_scan_worker'):
-                    vig_dlg._cancel_scan_worker()
+                dialog.close()
             except RuntimeError:
                 pass
+        scanning = any(bool(getattr(dialog, '_scan_retaining_threads', ()))
+                       or getattr(dialog, '_scan_thread', None) is not None for dialog in automation)
         has_running = (
-            self._task_thread is not None
+            scanning or self._task_thread is not None
             or bool(getattr(self, '_retaining_threads', None))
             or getattr(self, '_composite_running', False)
         )

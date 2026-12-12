@@ -9,6 +9,22 @@ import sys
 import pytest
 
 
+@pytest.fixture(scope='session', autouse=True)
+def keep_qapplication_alive():
+    """Qt permits one QApplication: retain its Python owner for the full suite.
+
+    GUI function tests otherwise drop the last strong reference between cases.
+    Collecting the application/theme-manager cycle can tear down Qt underneath
+    widgets created by the next case (a native Windows exit, without a traceback).
+    The real launcher retains its application throughout app.exec().
+    """
+    import os
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
 @pytest.fixture(autouse=True)
 def dispose_closed_analyzer_windows():
     yield

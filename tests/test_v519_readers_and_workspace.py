@@ -143,3 +143,39 @@ def test_native_docks_fit_focus_float_and_builtin_module(tmp_path):
         w.canvas.float_view('XY');w.canvas._docks['XY'].close();app.processEvents()
         assert w.canvas._docks['XY'].isVisible() and not w.canvas._docks['XY'].isFloating()
     finally:w.close();app.processEvents()
+
+
+def test_main_close_waits_for_independently_created_vig_scan(tmp_path,monkeypatch):
+    from PyQt6.QtTest import QTest
+    from surface_analyzer import vig_automation_dialog as vad
+    app=QApplication.instance() or QApplication([])
+    w=SurfaceAnalyzerPro(settings=QSettings(str(tmp_path/'app.ini'),QSettings.Format.IniFormat))
+    w.show()
+    entered,release=threading.Event(),threading.Event()
+    def scan(*args,**kwargs):
+        entered.set()
+        release.wait(2)
+        return {}
+    monkeypatch.setattr(vad,'scan_material_folder',scan)
+    # Do not register _vig_automation_dialog: the parent must discover all dialogs.
+    dialog=vad.VigAutomationDialog(w)
+    dialog.folder=tmp_path
+    try:
+        dialog.scan_locked(synchronous=False)
+        end=time.monotonic()+3
+        while not entered.is_set() and time.monotonic()<end:QTest.qWait(10)
+        assert entered.is_set()
+        dialog.busy=True  # A stale UI flag must not block exit after actual workers finish.
+        assert w.close() is False
+        assert not w._window_destroyed and w._closing_after_task
+        assert dialog._scan_worker.cancel_event.is_set()
+        release.set()
+        end=time.monotonic()+5
+        while not w._window_destroyed and time.monotonic()<end:QTest.qWait(10)
+        assert w._window_destroyed
+        assert not dialog._scan_retaining_threads
+    finally:
+        release.set()
+        end=time.monotonic()+3
+        while dialog._scan_retaining_threads and time.monotonic()<end:QTest.qWait(10)
+        w.close();app.processEvents()

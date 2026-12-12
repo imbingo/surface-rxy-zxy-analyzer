@@ -90,6 +90,9 @@ class OpticalToolsMixin:
         if image is not None:
             self.optical_hint.setText(image.mapping_status+' · 仅定位；无高度处不参与计算')
             self.optical_hint.setToolTip(image.notes+'\n关联仅保留在当前会话，Recipe 和工作组导出暂不包含底图。')
+        else:
+            self.optical_hint.setText('尚未关联底图；计算仍使用当前有效高度点。')
+            self.optical_hint.setToolTip('关联同源图片后，请确认物理范围与方向。')
         self.optical_alpha.setEnabled(options['mode']=='overlay')
 
     def _optical_display_changed(self,*_):

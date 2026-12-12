@@ -28,5 +28,5 @@ if __name__=='__main__':
         paths=paths[offset::2]
     print(args.group, len(paths), 'test files', flush=True)
     if not paths:raise SystemExit('No test files selected')
-    raise SystemExit(subprocess.call([sys.executable,'-m','pytest','-q','--timeout=240',
+    raise SystemExit(subprocess.call([sys.executable,'-X','faulthandler','-m','pytest','-v','--timeout=240',
         '--timeout-method=thread','--maxfail=5',*paths]))
