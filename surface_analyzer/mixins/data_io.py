@@ -43,7 +43,7 @@ from ..config import (MISSING_TEXT_TOKENS as _CONFIG_MISSING_TEXT_TOKENS,
 from ..delimited_text import detect_delimiter, tokenize_delimited_line
 from ..data_scale import scale_summary
 from ..dialog_paths import dialog_initial_path, remember_dialog_path
-from ..format_extensions import FormatRegistry, ReadContext
+from ..format_extensions import FormatRegistry, ReadContext, BUILTIN_INSTRUMENT_SUFFIXES
 from ..plotting import DEFAULT_3D_AZIMUTH, DEFAULT_3D_ELEVATION
 from ..import_preflight import IMPORT_GUARD_POLICY, validate_selected_layout
 from ..text_scan import prefix_lines, blank_record, PrefixSearchLimitError
@@ -170,6 +170,7 @@ class DataIOMixin:
             combo.setCurrentText(value)
         return False
 
+    INSTRUMENT_SUFFIXES = BUILTIN_INSTRUMENT_SUFFIXES
     TEXT_SUFFIXES = ('.csv', '.txt', '.tsv', '.dat', '.asc', '.xyz')
     EXCEL_SUFFIXES = ('.xlsx', '.xls', '.xlsm')
 

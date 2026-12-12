@@ -225,7 +225,7 @@ def build_composite(module, records, name, *, include_base2=False, registration=
 def supported_suffixes():
     from .format_extensions import FormatRegistry
     from .mixins.data_io import DataIOMixin
-    suffixes=set(DataIOMixin.TEXT_SUFFIXES+DataIOMixin.EXCEL_SUFFIXES)
+    suffixes=set(DataIOMixin.TEXT_SUFFIXES+DataIOMixin.EXCEL_SUFFIXES+DataIOMixin.INSTRUMENT_SUFFIXES)
     for entry in FormatRegistry().entries():
         if entry.get('status') == 'ready':
             suffixes.update(entry.get('suffixes',[]))

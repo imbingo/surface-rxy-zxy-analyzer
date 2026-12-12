@@ -276,3 +276,48 @@ def test_generic_pixel_nodata_bounds_saved_before_z_drop(window,tmp_path,monkeyp
     grid=w.import_info['source_grid']
     assert grid['shape']==[4,5] and grid['origin']==[0.,0.]
     assert grid['pitch']==pytest.approx([.1,.2])
+
+
+def test_native_plux_drag_drop_and_append_work_without_extension(window,tmp_path,monkeypatch):
+    import time
+    from PyQt6.QtCore import QMimeData,QPoint,QPointF,QUrl,Qt
+    from PyQt6.QtGui import QDragEnterEvent,QDropEvent
+    from surface_analyzer.format_extensions import FormatRegistry
+    from surface_analyzer.composite_recipe import supported_suffixes
+    w,app=window;path=tmp_path/'wafer.PLUX';make_plux(path)
+    monkeypatch.setattr(FormatRegistry,'entries',lambda self:[])
+    assert FormatRegistry().reader_for('.plux') is None
+    assert '.plux' in supported_suffixes()
+    assert '*.plux' in FormatRegistry().file_filter()
+    assert w._is_supported_drop_file(str(path))
+    mime=QMimeData();mime.setUrls([QUrl.fromLocalFile(str(path))])
+    enter=QDragEnterEvent(QPoint(10,10),Qt.DropAction.CopyAction,mime,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+    w.dragEnterEvent(enter);assert enter.isAccepted()
+    drop=QDropEvent(QPointF(10,10),Qt.DropAction.CopyAction,mime,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+    w.dropEvent(drop);assert drop.isAccepted()
+    deadline=time.monotonic()+40
+    while w._task_thread is not None or w._pending_sigma_reanalysis:
+        assert time.monotonic()<deadline
+        app.processEvents();time.sleep(.005)
+    app.processEvents()
+    assert [entry.path for entry in w._workspace_files]==[path]
+    assert w.import_info['builtin_instrument']=='sensofar_plux'
+    assert w.optical_overlay is not None and w.last_metrics is not None
+
+
+def test_folder_preview_includes_native_plux_without_extension(window,tmp_path,monkeypatch):
+    from PyQt6.QtWidgets import QDialog,QListWidget
+    from surface_analyzer.format_extensions import FormatRegistry
+    w,app=window;path=tmp_path/'wafer.plux';make_plux(path)
+    Image.new('RGB',(40,32)).save(tmp_path/'optical.png')
+    monkeypatch.setattr(FormatRegistry,'entries',lambda self:[])
+    listed=[];appended=[]
+    def execute(dialog):
+        listing=dialog.findChild(QListWidget)
+        listed.extend(listing.item(i).text() for i in range(listing.count()))
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(QDialog,'exec',execute)
+    monkeypatch.setattr(w,'append_workspace_files',lambda paths:appended.extend(paths))
+    monkeypatch.setattr('surface_analyzer.mixins.file_workspace.remember_dialog_path',lambda *a,**k:None)
+    w._preview_workspace_folder(tmp_path)
+    assert listed==['wafer.plux'] and appended==[path]

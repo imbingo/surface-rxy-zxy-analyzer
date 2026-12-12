@@ -2,6 +2,7 @@
 import json
 import os
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -28,7 +29,23 @@ def run(output=None):
             xml=f'<ROOT><GENERAL><IMAGE_SIZE_X>{w}</IMAGE_SIZE_X><IMAGE_SIZE_Y>{h}</IMAGE_SIZE_Y><FOV_X>100</FOV_X><FOV_Y>100</FOV_Y></GENERAL><LAYER_0><FILENAME_Z>LAYER_0.raw</FILENAME_Z></LAYER_0></ROOT>'
             with zipfile.ZipFile(path,'w') as f:
                 f.writestr('index.xml',xml);f.writestr('LAYER_0.raw',z.tobytes());f.writestr('LAYER_0.stack.raw',texture.tobytes())
-            assert window.load_path(path) and window.optical_overlay is not None
+            # Exercise the real drag/drop -> workspace append entry, not only
+            # the private reader path; PLUX must not require an old extension.
+            from PyQt6.QtCore import QMimeData,QPoint,QPointF,QUrl,Qt
+            from PyQt6.QtGui import QDragEnterEvent,QDropEvent
+            assert window._is_supported_drop_file(str(path))
+            mime=QMimeData();mime.setUrls([QUrl.fromLocalFile(str(path))])
+            enter=QDragEnterEvent(QPoint(1,1),Qt.DropAction.CopyAction,mime,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+            window.dragEnterEvent(enter);assert enter.isAccepted()
+            drop=QDropEvent(QPointF(1,1),Qt.DropAction.CopyAction,mime,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
+            window.dropEvent(drop);assert drop.isAccepted()
+            deadline=time.monotonic()+45
+            while window._task_thread is not None or window._pending_sigma_reanalysis:
+                if time.monotonic()>deadline:raise TimeoutError('PLUX public import timed out')
+                application.processEvents();time.sleep(.005)
+            application.processEvents()
+            assert window.optical_overlay is not None and window.last_metrics is not None
+            payload['plux_public_drop']=True
             np.testing.assert_allclose(window.df_raw.Z,np.arange(10,80)*.001)
             before=window.active_idx.copy();metrics=dict(window.last_metrics)
             for mode in ('optical','height','overlay'):

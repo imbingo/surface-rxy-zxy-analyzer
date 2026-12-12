@@ -14,6 +14,8 @@ from .version import APP_VERSION
 from .workers import TaskCancelled
 
 API_VERSION = 1
+# Native binary formats must be accepted without an optional reader extension.
+BUILTIN_INSTRUMENT_SUFFIXES = (".plux",)
 
 
 def extension_root():
@@ -139,5 +141,6 @@ class FormatRegistry:
     def file_filter(self):
         suffixes = sorted({s for e in self.entries() if e['status'] == 'ready'
                            for s in e['suffixes']})
-        base = '*.plux *.csv *.txt *.tsv *.dat *.asc *.xyz *.xlsx *.xls *.xlsm'
+        base = ' '.join('*' + suffix for suffix in BUILTIN_INSTRUMENT_SUFFIXES)
+        base += ' *.csv *.txt *.tsv *.dat *.asc *.xyz *.xlsx *.xls *.xlsm'
         return f"Data ({base} {' '.join('*' + s for s in suffixes)});;All Files (*)"
