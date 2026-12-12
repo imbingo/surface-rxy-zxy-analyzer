@@ -91,8 +91,19 @@ class OpticalToolsMixin:
         def success(result):
             if self._df_version!=revision or str(self.import_info.get('source_path',''))!=source:return
             image,size=result
+            matched_grid = None
+            # Pixel dimensions identify either a phase crop or a full-camera
+            # image. Do not stretch a camera photo onto a smaller height crop.
+            for candidate in (grid, self.import_info.get('camera_grid')):
+                if candidate and tuple(reversed(candidate['shape'])) == tuple(size):
+                    matched_grid = candidate
+                    break
+            linked_extent = (grid_extent(matched_grid['shape'],matched_grid['pitch'],matched_grid['origin'])
+                             if matched_grid else extent)
+            status = ('网格尺寸匹配（请核对同源与方向）' if matched_grid
+                      else '待确认：请核对全视野范围与方向')
             try:
-                self.optical_overlay=OpticalOverlay(image,extent,(str(path),),'external_single','待确认：请核对全视野范围与方向',
+                self.optical_overlay=OpticalOverlay(image,linked_extent,(str(path),),'external_single',status,
                     f'原图 {size[0]}×{size[1]}；仅当完整视野和坐标范围一致时可直接使用。散点包围框只作初始猜测。')
             except ValueError as exc:
                 self._show_status(str(exc),10000);return

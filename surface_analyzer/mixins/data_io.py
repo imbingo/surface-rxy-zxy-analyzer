@@ -3940,7 +3940,7 @@ class DataIOMixin:
         note_parts = [
             f"Zygo {phase_width}×{phase_height}",
             f"有效 {valid_count:,}", f"缺测 {missing_count:,}", f"坏行 {bad_count:,}",
-            f"Pitch {pitch_x:g}/{pitch_y:g}µm（手动）",
+            f"Pitch {pitch_x:g}/{pitch_y:g}µm（{pitch_source}）",
             f"CameraRes {camera_res_um:.4g}µm/点",
         ]
         if pitch_warning:
@@ -3989,6 +3989,24 @@ class DataIOMixin:
             'metadata': metadata,
             'notes': ' | '.join(note_parts),
         })
+        # Numerical points may omit No Data, but optical mapping must retain
+        # the entire declared pixel lattice, including blank borders and holes.
+        pitch_mm = [pitch_x / 1000., pitch_y / 1000.]
+        self.import_info['source_grid'] = dict(
+            shape=[phase_height, phase_width], pitch=pitch_mm, origin=[0., 0.])
+        # XYZ coordinates above are local to PhaseOrigin; a full-camera photo
+        # therefore starts at the negative phase offset in that same frame.
+        try:
+            camera_dims = shlex.split(header[8], posix=True)
+            camera_width, camera_height = map(int, camera_dims[:2])
+            if (camera_width > 0 and camera_height > 0 and origin_x >= 0 and origin_y >= 0
+                    and origin_x + phase_width <= camera_width
+                    and origin_y + phase_height <= camera_height):
+                self.import_info['camera_grid'] = dict(
+                    shape=[camera_height, camera_width], pitch=pitch_mm,
+                    origin=[-origin_x*pitch_mm[0], -origin_y*pitch_mm[1]])
+        except (ValueError, IndexError):
+            pass  # Missing camera FOV does not invalidate usable height data.
         self.last_import_note = '；'.join(note_parts) + ('。' + pitch_warning if pitch_warning else '')
         return frame
 
@@ -5337,6 +5355,13 @@ class DataIOMixin:
                 if not self.import_info.get('sampled', False):
                     temp_df['_topology_row'] = matrix_row
                     temp_df['_topology_col'] = matrix_col
+                if not self.import_info.get('sampled', False) and np.any(valid_xy):
+                    dx = float(self.height_matrix_pitch_x_um) / 1000.
+                    dy = float(self.height_matrix_pitch_y_um) / 1000.
+                    self.import_info['source_grid'] = dict(
+                        shape=[matrix_rows, matrix_cols], pitch=[dx, dy],
+                        origin=[(float(px.min())-float(getattr(self,'pixel_origin_x',0.)))*dx,
+                                (float(py.min())-float(getattr(self,'pixel_origin_y',0.)))*dy])
                 self.import_info.update({
                     'input_semantics': 'pixel_xy',
                     'sampling_pitch_x_um': float(self.height_matrix_pitch_x_um),

@@ -209,3 +209,70 @@ def test_unmapped_new_file_cannot_repaint_previous_optical(window,tmp_path,monke
     assert w.df_raw is None and w.import_info['mapping_required']
     assert w.optical_overlay is None and w.xy_raster.optical_artist is None
     assert w.xy_raster.source is None
+
+
+def make_zygo_xyz(path):
+    ox,oy,w,h=7,11,9,8
+    header=['Zygo XYZ Data File - Format 1','0 3 0 0 "test"',f'0 0 {w} {h} 0 255',f'{ox} {oy} {w} {h}',
+        '""','""','""','0 0.5 6.328e-7 0 1 0 0.0001 0','20 25','0 0 0 0','0 0 0 0','0 0','1 5 0','#']
+    lines=[]
+    for r in range(h):
+        for c in range(w):
+            value=f'{1+c*.1+r*.2:.3f}' if 2<=c<7 and 2<=r<6 else 'No Data'
+            lines.append(f'{ox+c} {oy+r} {value}')
+    path.write_text('\n'.join(header+lines+['#'])+'\n')
+
+
+@pytest.mark.parametrize('sampled',[False,True])
+def test_xyz_nodata_preserves_full_grid_before_sampling(window,tmp_path,sampled):
+    w,app=window;path=tmp_path/'border.xyz';make_zygo_xyz(path)
+    w.input_layout_mode='zygo_xyz';w.pitch_source='auto';w.auto_sample_large_text=sampled
+    w.large_text_import_limit=8 if sampled else 1000
+    frame=w._read_table(path)
+    assert w.import_info['missing_points']==52
+    grid=w.import_info['source_grid']
+    assert grid['shape']==[8,9] and grid['origin']==[0.,0.]
+    assert grid['pitch']==pytest.approx([.1,.1])
+    assert len(frame)<20 if sampled else len(frame)==72
+    assert grid_extent(grid['shape'],grid['pitch'],grid['origin'])==pytest.approx([-.05,.85,-.05,.75])
+    camera=w.import_info['camera_grid']
+    assert camera['shape']==[25,20]
+    assert grid_extent(camera['shape'],camera['pitch'],camera['origin'])==pytest.approx([-.75,1.25,-1.15,1.35])
+
+
+def test_xyz_nodata_does_not_shrink_linked_camera_image(window,tmp_path,monkeypatch):
+    from PyQt6.QtWidgets import QFileDialog
+    w,app=window;path=tmp_path/'border.xyz';make_zygo_xyz(path)
+    w.input_layout_mode='zygo_xyz';w.pitch_source='auto';w.auto_sample_large_text=False
+    assert w.load_path(path)
+    assert len(w.absolute_raw_df)==72 and len(w.df_raw)==20
+    assert np.isfinite(w.df_raw.Z).all() and w.df_raw.X.min()==pytest.approx(.2)
+    before=w.active_idx.copy();metrics=deepcopy(w.last_metrics)
+    photo=tmp_path/'full-camera.png';Image.new('L',(20,25),150).save(photo)
+    monkeypatch.setattr(QFileDialog,'getOpenFileName',lambda *a,**k:(str(photo),''))
+    def run_task(name,task,success,*args,**kwargs):
+        success(task(lambda *a:None,threading.Event()));return True
+    monkeypatch.setattr(w,'_run_background_task',run_task)
+    w._choose_optical_image()
+    assert w.optical_overlay.base_extent==pytest.approx([-.75,1.25,-1.15,1.35])
+    assert w.optical_overlay.mapping_status.startswith('网格尺寸匹配')
+    assert metrics==w.last_metrics;np.testing.assert_array_equal(before,w.active_idx)
+
+
+def test_generic_pixel_nodata_bounds_saved_before_z_drop(window,tmp_path,monkeypatch):
+    w,app=window;path=tmp_path/'pixels.csv'
+    lines=['PixelX,PixelY,Z (mm)']
+    for r in range(4):
+        for c in range(5):
+            value=str(1+c*.1+r*.2) if 0<r<3 and 0<c<4 else 'No Data'
+            lines.append(f'{10+c},{20+r},{value}')
+    path.write_text('\n'.join(lines))
+    w.input_layout_mode='pixel_xy';w.pitch_source='manual'
+    w.height_matrix_pitch_x_um=100.;w.height_matrix_pitch_y_um=200.
+    w.pixel_origin_x=10.;w.pixel_origin_y=20.;w.auto_sample_large_text=False
+    monkeypatch.setattr(w,'_workflow_notice',lambda *a,**k:None)
+    assert w.load_path(path)
+    assert len(w.df_raw)==6
+    grid=w.import_info['source_grid']
+    assert grid['shape']==[4,5] and grid['origin']==[0.,0.]
+    assert grid['pitch']==pytest.approx([.1,.2])
