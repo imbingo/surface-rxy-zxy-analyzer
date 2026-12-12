@@ -1029,7 +1029,7 @@ class ROIMixin:
         if hasattr(self, 'btn_roi_mouse'):
             self.btn_roi_mouse.blockSignals(True)
             self.btn_roi_mouse.setChecked(False)
-            self.btn_roi_mouse.setText("开始智能抓面" if self.cb_roi_shape.currentIndex() == 1 else "开始框选 ROI")
+            self._sync_roi_input_state()
             self.btn_roi_mouse.blockSignals(False)
         if show_message:
             self.statusBar().showMessage("已退出 ROI 框选，恢复为删除点框选模式。", 4000)
@@ -1143,7 +1143,9 @@ class ROIMixin:
             elif typ == 'line':
                 from matplotlib.patches import Polygon
                 x2,y2=roi['x2'],roi['y2'];dx,dy=x2-cx,y2-cy
-                length=np.hypot(dx,dy);off=np.array([-dy,dx])/length*roi['band_width']/2
+                length=np.hypot(dx,dy)
+                if length <= 1e-12:continue
+                off=np.array([-dy,dx])/length*roi['band_width']/2
                 points=np.array([[cx,cy],[x2,y2]])
                 patch=Polygon([points[0]+off,points[1]+off,points[1]-off,points[0]-off],fill=False,edgecolor=edge,linewidth=1.8,linestyle=style,alpha=alpha)
                 ax.plot([cx,x2],[cy,y2],color=edge,linestyle='--',linewidth=1,zorder=4)

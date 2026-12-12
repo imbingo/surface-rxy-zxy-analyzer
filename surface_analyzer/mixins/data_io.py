@@ -127,7 +127,7 @@ class DataIOMixin:
         if valid.sum() < 3:
             QMessageBox.warning(self, '有效点不足', 'X、Y、派生 Z 同时有效的点少于 3 个，当前数据未修改。')
             return False
-        fields = ('absolute_raw_df', 'derived_columns', 'worksheet_data', 'df_raw', 'manual_mask',
+        fields = ('optical_overlay', 'optical_options', 'absolute_raw_df', 'derived_columns', 'worksheet_data', 'df_raw', 'manual_mask',
                   'active_idx', 'last_metrics', 'current_coeffs', 'import_info',
                   'temp_selected_mask', 'manual_delete_operations', '_manual_delete_mask_history',
                   'pending_delete_operation', 'n_filtered', 'last_sigma_summary',
@@ -176,6 +176,7 @@ class DataIOMixin:
     @staticmethod
     def _input_layout_label(layout_mode):
         return {
+            'sensofar_plux': 'Sensofar PLUX', 'fizeau_asc': '菲索 ASC',
             'point_table': 'XYZ物理坐标',
             'pixel_xy': 'Pixel XY / 像素XY',
             'height_matrix': 'Z Matrix / 高度矩阵',
@@ -185,6 +186,7 @@ class DataIOMixin:
     @staticmethod
     def _input_layout_short_label(layout_mode):
         return {
+            'sensofar_plux': 'PLUX', 'fizeau_asc': '菲索 ASC',
             'point_table': 'XYZ',
             'pixel_xy': 'Pixel XY',
             'height_matrix': 'Z矩阵',
@@ -628,6 +630,8 @@ class DataIOMixin:
         cb_input_layout.addItem("Pixel XY / 像素XY", "pixel_xy")
         cb_input_layout.addItem("Z Matrix / 高度矩阵", "height_matrix")
         cb_input_layout.addItem("Zygo XYZ（兼容）", "zygo_xyz")
+        cb_input_layout.addItem('Sensofar PLUX（高度＋图像）', 'sensofar_plux')
+        cb_input_layout.addItem('菲索 ASC（相位＋强度图）', 'fizeau_asc')
         layout_index = cb_input_layout.findData(getattr(self, 'input_layout_mode', 'point_table'))
         cb_input_layout.setCurrentIndex(layout_index if layout_index >= 0 else 0)
         cb_input_layout.setToolTip(
@@ -4414,14 +4418,25 @@ class DataIOMixin:
 
     def _read_extension_table(self, entry, path, progress=None, cancel_event=None):
         result = FormatRegistry().read(entry, path, ReadContext(progress, cancel_event))
+        return self._instrument_result_table(result, entry, path, progress, cancel_event)
+
+    def _read_builtin_instrument(self, path, kind, progress=None, cancel_event=None):
+        from ..readers import plux, fizeau_asc
+        reader = plux if kind == 'sensofar_plux' else fizeau_asc
+        result = reader.read(path, ReadContext(progress, cancel_event))
+        entry = dict(name='Sensofar PLUX' if kind == 'sensofar_plux' else '菲索 ASC', id=kind, version='builtin')
+        return self._instrument_result_table(result, entry, path, progress, cancel_event)
+
+    def _instrument_result_table(self, result, entry, path, progress=None, cancel_event=None):
         self._check_cancel(cancel_event)
         info = self.import_info
         info.update({
-            'source_format': entry['name'], 'format_extension_id': entry['id'],
+            'source_format': entry['name'], 'format_extension_id': entry['id'] if entry['version'] != 'builtin' else '',
+            'builtin_instrument': entry['id'] if entry['version'] == 'builtin' else '',
             'format_extension_version': entry['version'], 'format_extension_api': 1,
             'format_extension_layer': result.get('layer_id', ''),
             'metadata': result.get('metadata', {}), 'notes': result.get('notes', ''),
-            'strategy': '格式扩展读取', 'parser_engine': entry['id'],
+            'strategy': '内置仪器格式读取' if entry['version'] == 'builtin' else '格式扩展读取', 'parser_engine': entry['id'],
             'header_auto_mapping': {'x': 0, 'y': 1, 'z': 2},
             'header_unit_hints': {'x': 'mm', 'y': 'mm', 'z': 'mm'},
             'count_mapping': ['X', 'Y', 'Z'],
@@ -4470,6 +4485,16 @@ class DataIOMixin:
             info.update({'source_record_rows': len(result['z']),
                          'source_valid_rows': len(frame), 'input_layout_mode': 'point_table'})
         self._check_cancel(cancel_event)
+        if result['kind'] == 'height_matrix':
+            from ..optical_overlay import OpticalOverlay, grid_extent
+            grid = dict(shape=[rows, cols], pitch=[result['pitch_x_mm'],result['pitch_y_mm']], origin=list(origin))
+            info['source_grid'] = grid
+            image = result.get('optical_image')
+            if image is not None:
+                frame.attrs['optical_overlay'] = OpticalOverlay(image=image,
+                    base_extent=tuple(result.get('optical_extent') or grid_extent(grid['shape'],grid['pitch'],grid['origin'])),
+                    source_paths=(str(path),),source_kind='plux_embedded' if entry['id']=='sensofar_plux' else 'asc_embedded',
+                    mapping_status='文件标定（首次使用请核对方向）',notes=result.get('optical_image_source',''))
         self.last_import_note = info['notes']
         return self._enforce_analysis_input_cap(frame, reader=entry['name'])
 
@@ -4487,6 +4512,15 @@ class DataIOMixin:
         if progress is not None:
             progress(5, "正在识别文件类型和编码")
         suffix = Path(path).suffix.lower()
+        selected = getattr(self, 'input_layout_mode', 'point_table')
+        if suffix == '.plux' or selected == 'sensofar_plux':
+            return self._read_builtin_instrument(path, 'sensofar_plux', progress, cancel_event)
+        is_fizeau = False
+        if suffix in ('.asc', '.dat', '.txt'):
+            with open(path, 'rb') as probe:
+                is_fizeau = probe.readline(512).decode('utf-8-sig',errors='replace').strip() == 'Zygo ASCII Data File - Format 2'
+        if is_fizeau or selected == 'fizeau_asc':
+            return self._read_builtin_instrument(path, 'fizeau_asc', progress, cancel_event)
         # Extensions cannot override built-in text/Excel semantics.
         if suffix and suffix not in self.TEXT_SUFFIXES + self.EXCEL_SUFFIXES:
             entry = FormatRegistry().reader_for(suffix)
@@ -4779,6 +4813,9 @@ class DataIOMixin:
         q.setdefault('sampled', False)
         q.setdefault('label', '抽样估计' if q['estimated'] else '全量计算')
         q.setdefault('warning', '输入包含估计值，请核对结果质量。' if q['estimated'] else '')
+        self.optical_overlay = None
+        self.optical_options = self._default_optical_options()
+        self._sync_optical_controls()
         self.import_info = {'source_path': '', 'source_sha256': '', 'strategy': '内存结果编辑副本',
             'source_format': (metadata or {}).get('result_type', 'VIG image'), 'input_layout_mode': 'point_table',
             'import_rows': len(self.df_raw), 'valid_rows': len(self.df_raw),
@@ -4824,7 +4861,7 @@ class DataIOMixin:
             previous_info = copy.deepcopy(getattr(self, 'import_info', {}))
             previous_note = str(getattr(self, 'last_import_note', ''))
             state_names = (
-                'absolute_raw_df', 'derived_columns', 'worksheet_data', 'df_raw', 'manual_mask', 'temp_selected_mask',
+                'optical_overlay', 'optical_options', 'absolute_raw_df', 'derived_columns', 'worksheet_data', 'df_raw', 'manual_mask', 'temp_selected_mask',
                 'manual_delete_operations', '_manual_delete_mask_history',
                 'pending_delete_operation', 'active_idx', 'transform_pipeline',
                 'current_coeffs', 'current_source_name', 'n_filtered', 'last_metrics',
@@ -4987,6 +5024,10 @@ class DataIOMixin:
                 self.import_info = copy.deepcopy(_parsed_payload['import_info'])
                 self.last_import_note = str(_parsed_payload['last_import_note'])
 
+            self.optical_overlay = self.absolute_raw_df.attrs.pop('optical_overlay', None)
+            self.optical_options = self._default_optical_options()
+            self._sync_optical_controls()
+
             if _file_result is not None:
                 provenance = _file_result['metadata']
                 self.import_info.update(memory_result=True, memory_quality=_file_result['quality'],
@@ -5020,7 +5061,7 @@ class DataIOMixin:
             manual_indices = tuple(int(getattr(self, name, 0) or 0) - 1
                                    for name in ('import_x_col', 'import_y_col', 'import_z_col'))
             manual_mapping = all(index >= 0 for index in manual_indices)
-            if self.import_info.get('format_extension_id'):
+            if self.import_info.get('format_extension_id') or self.import_info.get('builtin_instrument'):
                 self.cb_x_col.setCurrentText('X')
                 self.cb_y_col.setCurrentText('Y')
                 self.cb_z_col.setCurrentText('Z')
@@ -5176,7 +5217,7 @@ class DataIOMixin:
             return
         try:
             derived_z = self.cb_z_col.currentText() in {d['name'] for d in getattr(self, 'derived_columns', [])}
-            if self.import_info.get('format_extension_id'):
+            if self.import_info.get('format_extension_id') or self.import_info.get('builtin_instrument'):
                 # Reader API already returns physical mm. Stale CSV/Pixel
                 # overrides and Recipes must not rescale it a second time.
                 columns = [(self.cb_x_col, 'X'), (self.cb_y_col, 'Y')]
@@ -5209,7 +5250,7 @@ class DataIOMixin:
                     self.import_info.get('mapping_z_col', inferred_names[2])]
             generic_pixel = (
                 getattr(self, 'input_layout_mode', 'point_table') == 'pixel_xy'
-                and not self.import_info.get('format_extension_id')
+                and not self.import_info.get('format_extension_id') and not self.import_info.get('builtin_instrument')
                 and self.import_info.get('source_format') != 'Zygo XYZ Data File - Format 1')
             temp_df = pd.DataFrame()
             temp_df['X'] = pd.to_numeric(self.absolute_raw_df[xc], errors='coerce')

@@ -67,7 +67,7 @@ def validate_single_snapshot(data):
         raise ValueError('单层 Recipe 的 X/Y/Z 映射必须为三个不同的非空列名')
     if any(data['units'].get(f'{axis}_unit') not in ('mm', 'µm', 'nm') for axis in 'xyz'):
         raise ValueError('单层 Recipe 单位无效')
-    if data['input'].get('layout_mode') not in ('point_table', 'pixel_xy', 'height_matrix', 'zygo_xyz'):
+    if data['input'].get('layout_mode') not in ('point_table', 'pixel_xy', 'height_matrix', 'zygo_xyz', 'sensofar_plux', 'fizeau_asc'):
         raise ValueError('单层 Recipe 导入类型无效')
     from .pose_operations import valid_action
     if any(not valid_action(action) for action in data.get('transform_pipeline', [])):

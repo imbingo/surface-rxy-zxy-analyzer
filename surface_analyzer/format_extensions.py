@@ -139,5 +139,5 @@ class FormatRegistry:
     def file_filter(self):
         suffixes = sorted({s for e in self.entries() if e['status'] == 'ready'
                            for s in e['suffixes']})
-        base = '*.csv *.txt *.tsv *.dat *.asc *.xyz *.xlsx *.xls *.xlsm'
+        base = '*.plux *.csv *.txt *.tsv *.dat *.asc *.xyz *.xlsx *.xls *.xlsm'
         return f"Data ({base} {' '.join('*' + s for s in suffixes)});;All Files (*)"

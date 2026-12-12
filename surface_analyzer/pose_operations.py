@@ -34,3 +34,47 @@ def rotate_xy(x,y,degrees,cx,cy):
     angle = math.radians(degrees)
     c,s = math.cos(angle),math.sin(angle)
     return cx+c*(x-cx)-s*(y-cy), cy+s*(x-cx)+c*(y-cy)
+
+
+def evaluate_pose(x, y, z, pipeline, *, return_affine=False):
+    """Evaluate points and the exact XY affine using their real per-stage bounds.
+
+    Bounds are evaluated on the same full input as analysis, never on three
+    synthetic corners or on a filtered/ROI subset.
+    """
+    import numpy as np
+    x, y, z = (np.asarray(a, dtype=float) for a in (x, y, z))
+    matrix = np.eye(3)
+    for action in pipeline:
+        if not valid_action(action):
+            raise ValueError(f'未知姿态变换: {action}')
+        step = np.eye(3)
+        if action.startswith('RZ('):
+            degrees, cx, cy = parse_rz(action)
+            angle = math.radians(degrees)
+            c, s = math.cos(angle), math.sin(angle)
+            step[:2] = [[c, -s, cx-c*cx+s*cy], [s, c, cy-s*cx-c*cy]]
+        elif action not in ('FLIPZ', 'SWAP') and len(x):
+            xmin, xmax, ymin, ymax = np.min(x), np.max(x), np.min(y), np.max(y)
+            if action in ('FLIPX', 'TURNOVER_X'):
+                step[:2] = [[1, 0, 0], [0, -1, ymin+ymax]]
+            elif action in ('FLIPY', 'TURNOVER_Y'):
+                step[:2] = [[-1, 0, xmin+xmax], [0, 1, 0]]
+            elif action == 'ROT180':
+                step[:2] = [[-1, 0, xmin+xmax], [0, -1, ymin+ymax]]
+            elif action == 'CW90':
+                step[:2] = [[0, 1, xmin-ymin], [-1, 0, ymin+xmax]]
+            elif action == 'CCW90':
+                step[:2] = [[0, -1, xmin+ymax], [1, 0, ymin-xmin]]
+            elif action == 'ORIGIN(0,0)':
+                step[:2, 2] = [-(xmin/2+xmax/2), -(ymin/2+ymax/2)]
+        if action == 'SWAP':
+            step[:2] = [[0, 1, 0], [1, 0, 0]]
+        # Identity terms are skipped to preserve zero-copy paths and avoid 0*NaN.
+        if not np.array_equal(step, np.eye(3)):
+            x, y = (step[0,0]*x+step[0,1]*y+step[0,2],
+                    step[1,0]*x+step[1,1]*y+step[1,2])
+        if action in HEIGHT_FLIPS:
+            z = -z
+        matrix = step @ matrix
+    return (x, y, z, matrix) if return_affine else (x, y, z)

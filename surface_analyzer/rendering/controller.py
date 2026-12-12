@@ -18,6 +18,7 @@ class XYRasterController(QObject):
         self.source = None
         self.future = None
         self.cache = OrderedDict()
+        self.optical_artist = None
         self.image = self.overlay = None
         self.scatter = self.scatter_roi = self.scatter_filtered = None
         self.z_limits = (0., 1.)
@@ -46,9 +47,10 @@ class XYRasterController(QObject):
         self.scan_grid = None
         self.cache.clear()
         self.timer.stop()
-        for artist in (self.image, self.overlay, self.scatter, self.scatter_roi, self.scatter_filtered):
+        for artist in (self.image, self.overlay, self.scatter, self.scatter_roi, self.scatter_filtered, self.optical_artist):
             if artist is not None and artist.axes is not None:
                 artist.remove()
+        self.optical_artist = None
         self.image = self.overlay = self.scatter = self.scatter_roi = self.scatter_filtered = None
         self.detail_mode = False
         for cid in self.callbacks:
@@ -81,7 +83,7 @@ class XYRasterController(QObject):
             raise ValueError('Unknown XY display mode')
         self.mode = mode
         # Hide the previous mode while a new display is prepared, not the ROI aids.
-        for artist in (self.image, self.overlay, self.scatter, self.scatter_roi, self.scatter_filtered):
+        for artist in (self.image, self.overlay, self.scatter, self.scatter_roi, self.scatter_filtered, self.optical_artist):
             if artist is not None:
                 artist.set_visible(False)
         self.owner.canvas.title_xy.setText('XY 俯视图')
@@ -199,6 +201,8 @@ class XYRasterController(QObject):
             '缩放和切换保持全显示源色标，不改变测量结果。')
         self.owner._xy_raster_status = f'{display} / 全量显示源 {result.source_count:,} / 窗内 {result.visible_count:,}'
         self.owner._update_import_status_label()
+        if hasattr(self.owner, "_render_optical_overlay"):
+            self.owner._render_optical_overlay()
         self.ax.figure.canvas.draw_idle()
         self.applying = False
 

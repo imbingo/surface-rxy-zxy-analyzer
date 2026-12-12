@@ -28,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="surface-analyzer", description=f"面型及Rxy分析工具 {APP_VERSION}")
     parser.add_argument("--composite-worker", help=argparse.SUPPRESS)
+    parser.add_argument("--check-optical", action="store_true", help="隔离设置验证图像关联与内置 PLUX/ASC 后退出")
     parser.add_argument("--check", action="store_true", help="检查依赖和模块导入后退出")
     parser.add_argument("--check-v507", "--check-v508", dest="check_v507", action="store_true", help="隔离设置验证当前版本页面、报告和可选 VIG 子进程后退出")
     parser.add_argument("--vig-extension", metavar="DIR", help="V5.0.7 自检使用的 VIG 扩展目录；不指定时验证未安装情形")
@@ -320,6 +321,9 @@ def main(argv: list[str] | None = None) -> int:
         return run(args.vig_extension, args.output_json)
     if args.check_composite:
         from .composite_smoke import run
+        return run(args.output_json)
+    if args.check_optical:
+        from .optical_smoke import run
         return run(args.output_json)
     if args.check_workspace:
         from .workspace_smoke import run
