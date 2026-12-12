@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 from scipy.optimize import minimize_scalar
 
-VERSION = '0.1'
+VERSION = '0.2'
 
 
 def natural_key(path):
@@ -36,7 +36,7 @@ def read_frames(paths, side=900):
                 scale = min(1., side / max(im.size))
                 target = tuple(max(1, round(v * scale)) for v in im.size)
             if im.size != original_size or im.mode != original_mode:
-                raise ValueError('Frame sizes/modes differ; no silent conversion: ' + path.name)
+                raise ValueError(f'{path.name}: size={im.size}, mode={im.mode}; expected size={original_size}, mode={original_mode}. No automatic rotation/resizing.')
             # Decode fully before reducing; never enable truncated-image recovery.
             im.load()
             mode = im.mode
@@ -206,6 +206,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', nargs='?')
     parser.add_argument('--no-gui', action='store_true')
+    parser.add_argument('--start-frame', type=int, choices=(0, 1), default=0,
+                        help='Use 0..12 (default), or explicitly exclude frame 0 and use 1..12')
     parser.add_argument('--self-test', action='store_true')
     parser.add_argument('--output')
     args = parser.parse_args()
@@ -224,13 +226,19 @@ def main():
             return
         folder = Path(chosen)
     paths = sorted((p for p in folder.iterdir() if p.suffix.lower() == '.png'
-                    and re.fullmatch(r'\d+', p.stem)), key=natural_key)
-    if len(paths) != 13 or [int(p.stem) for p in paths] != list(range(13)):
-        raise ValueError('Expected exactly one frame for each number 0 ... 12, all PNG')
+                    and re.fullmatch(r'\d+', p.stem)
+                    and args.start_frame <= int(p.stem) <= 12), key=natural_key)
+    expected = list(range(args.start_frame, 13))
+    if [int(p.stem) for p in paths] != expected:
+        raise ValueError(f'Expected exactly one PNG for each frame {args.start_frame} ... 12')
+    if args.start_frame == 1:
+        print('Explicitly excluding frame 0; using frames 1..12, with no geometric modifications.', flush=True)
     stack, info = read_frames(paths)
     regions = {} if args.no_gui else select_regions(stack.mean(axis=0))
     report = dict(tool='phase_frame_check', version=VERSION,
                   scope='Sampled intensity-only diagnostic; NOT validated phase/height reconstruction',
+                  selected_start_frame=args.start_frame,
+                  excluded_frame_numbers=[0] if args.start_frame == 1 else [],
                   warnings=[
                       'No proof that exported frames are raw or free of denoising/gamma processing.',
                       'Uniform phase-step model is an assumption to test, not instrument metadata.',
