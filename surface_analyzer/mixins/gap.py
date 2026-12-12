@@ -149,6 +149,11 @@ class GapAnalysisMixin:
         }
         if '_z_down' in self.df_raw.columns:
             z_down = self.df_raw['_z_down'].to_numpy(dtype=float)[self.active_idx].copy()
+            from ..pose_operations import HEIGHT_FLIPS
+            flips = sum(a in HEIGHT_FLIPS for a in self.transform_pipeline)
+            if flips % 2:
+                z_down = -z_down
+            record['z_down_pose_sign'] = -1 if flips % 2 else 1
             if np.isfinite(z_down).any():
                 spatial_summary = getattr(self, 'last_spatial_filter_summary', None)
                 filter_mode = self.cb_filter.currentIndex() if hasattr(self, 'cb_filter') else 0

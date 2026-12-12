@@ -69,7 +69,7 @@ class MainAcceptance(Base):
     def prepare_extensions(self):
         shutil.copytree(ROOT/'extensions/sensofar-plux', self.root/'SurfaceRxyZxyAnalyzer/format_extensions/sensofar-plux')
 
-    def test_plux_drop_recent_restart_disable_and_failure(self):
+    def test_native_plux_ignores_legacy_extension_disable_and_rejects_bad_zip(self):
         w = self.w; path = self.root/'matrix.PLUX'
         xml = '<xml><GENERAL><IMAGE_SIZE_X>6</IMAGE_SIZE_X><IMAGE_SIZE_Y>5</IMAGE_SIZE_Y><FOV_X>2</FOV_X><FOV_Y>3</FOV_Y></GENERAL><LAYER_0><FILENAME_Z>LAYER_0.raw</FILENAME_Z></LAYER_0></xml>'
         with zipfile.ZipFile(path,'w') as z:
@@ -85,10 +85,10 @@ class MainAcceptance(Base):
         try:self.assertEqual(restarted.recent_files[0],str(path.resolve()))
         finally:restarted.close();restarted.deleteLater()
         extension = self.root/'SurfaceRxyZxyAnalyzer/format_extensions/sensofar-plux'
-        (extension/'disabled').touch(); self.assertFalse(w._is_supported_drop_file(path))
+        (extension/'disabled').touch(); self.assertTrue(w._is_supported_drop_file(path))
         (extension/'disabled').unlink()
         manifest=json.loads((extension/'extension.json').read_text()); manifest['maximum_app_version']='5.0.6'
-        (extension/'extension.json').write_text(json.dumps(manifest)); self.assertFalse(w._is_supported_drop_file(path))
+        (extension/'extension.json').write_text(json.dumps(manifest)); self.assertTrue(w._is_supported_drop_file(path))
         manifest.pop('maximum_app_version');(extension/'extension.json').write_text(json.dumps(manifest))
         bad=self.root/'bad.plux';bad.write_bytes(b'broken')
         with self.assertRaisesRegex(ValueError, 'zip file'):w.load_path(bad)
@@ -311,7 +311,7 @@ class VigAcceptance(Base):
         for role in required_roles(recipe):self.assertEqual(result['inputs'][role]['single_recipe'],recipe['roles'][role])
         self.assertTrue((output/'result.csv').is_file());self.assertTrue((output/'report.png').is_file())
         exported=pd.read_csv(output/'result.csv',comment='#')
-        self.assertAlmostEqual(exported.X_mm.min(),0.);self.assertAlmostEqual(exported.Y_mm.min(),0.)
+        self.assertAlmostEqual((exported.X_mm.min()+exported.X_mm.max())/2,0.);self.assertAlmostEqual((exported.Y_mm.min()+exported.Y_mm.max())/2,0.)
         saved=load_snapshot(output);self.assertEqual(saved['module'],'vig')
         manual=self.module.compute_snapshot(self.module.slots,recipe)
         np.testing.assert_allclose(saved['result']['image'],manual['image'])

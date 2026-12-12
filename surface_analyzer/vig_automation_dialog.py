@@ -1403,6 +1403,9 @@ class VigAutomationDialog(QDialog):
             thread.deleteLater()
             if self._closing_dialog and not self._scan_retaining_threads and not self.busy:
                 QTimer.singleShot(0, self.close)
+            if (getattr(self.owner, '_closing_after_task', False)
+                    and not getattr(self.owner, '_window_destroyed', False)):
+                QTimer.singleShot(0, self.owner.close)
 
         worker.progress.connect(_on_progress)
         worker.succeeded.connect(_on_success)

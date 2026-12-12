@@ -25,7 +25,13 @@ def download_table(latest, releases):
         '| 项目 | 版本 | 下载 | 用途 |',
         '|---|---|---|---|',
     ]
+    main_pattern = re.compile(r'SurfaceRxyZxyAnalyzer_Setup_V(\d+)\.(\d+)\.(\d+)\.exe')
+    integrated = any(tuple(map(int, m.groups())) >= (5, 1, 9)
+                     for asset in latest['assets']
+                     if (m := main_pattern.fullmatch(asset['name'])))
     for name, prefix, purpose in PRODUCTS:
+        if integrated and name in ('通用三维拟合', 'Sensofar PLUX 读取'):
+            continue
         candidates = []
         pattern = re.compile(re.escape(prefix) + r'_V(\d+)\.(\d+)\.(\d+)\.exe')
         for release in ([latest] if name == '主程序' else stable):
@@ -40,8 +46,11 @@ def download_table(latest, releases):
         version_text = '.'.join(map(str, version))
         lines.append(f'| {name} | {version_text} | [下载 Setup]({url}) | {purpose} |')
 
-    lines.extend(('', '首次使用先安装主程序，再按需安装扩展。单独更新扩展时，退出主程序，'
-                  '运行对应的 Setup，然后重新打开软件。'))
+    if integrated:
+        lines.extend(('', '主程序已内置通用三维拟合和 PLUX/ASC/DATX 读取，无需安装对应旧扩展。VIG 按需安装；升级前退出主程序。'))
+    else:
+        lines.extend(('', '首次使用先安装主程序，再按需安装扩展。单独更新扩展时，退出主程序，'
+                      '运行对应的 Setup，然后重新打开软件。'))
     return '\n'.join(lines)
 
 

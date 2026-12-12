@@ -50,6 +50,7 @@ class ImportHardCapTests(unittest.TestCase):
             for row in range(250):
                 stream.write(','.join(str(row * 400 + col) for col in range(400)) + '\n')
         self.window.input_layout_mode = 'height_matrix'
+        self.window.pitch_source = 'manual'
         self.window.height_matrix_z_unit = 'mm'
         self.window.matrix_analysis_threshold = 500_000
         frame = self.window._read_table(path)

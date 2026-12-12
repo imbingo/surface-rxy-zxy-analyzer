@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 import pandas as pd
 
-from PyQt6.QtCore import QSignalBlocker, Qt
+from PyQt6.QtCore import QSignalBlocker, Qt, QTimer
 from PyQt6.QtGui import QPalette
 from PyQt6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QLabel, QListWidget,
@@ -167,19 +167,19 @@ class FileWorkspaceMixin:
                 for section in ('input', 'large_file'):
                     recipe[section].update(entry.reader.get(section, {}))
             self._workspace_files[active] = replace(entry, recipe=recipe)
-            if self._point_selection_ready and not self._workspace_busy():
+            if self._point_selection_ready and self._task_thread is None and not self._pending_sigma_reanalysis:
                 self._workspace_live_snapshot = (entry.path, self._snapshot_workspace_file(recipe, entry))
 
     # Snapshot data is detached from the active UI on restore. Large arrays and
     # frames are transferred by reference, with no duplicate point-cloud copy.
     _WORKSPACE_DATA_FIELDS = (
-        'absolute_raw_df', 'df_raw', 'manual_mask', 'temp_selected_mask', 'active_idx',
+        'optical_overlay', 'absolute_raw_df', 'df_raw', 'manual_mask', 'temp_selected_mask', 'active_idx',
         'current_coeffs', 'n_filtered', 'last_metrics', '_point_selection_ready',
         '_analysis_z_full', 'last_sigma_summary', 'last_spatial_filter_summary',
         '_high_order_inputs', 'last_roi_keep_count', 'display_surface_mode', 'display_detrended',
         '_trans_cache_data', '_effective_roi_mask_cache')
     _WORKSPACE_COPY_FIELDS = (
-        'import_info', 'last_import_note', 'current_source_name', 'derived_columns',
+        'optical_options', 'import_info', 'last_import_note', 'current_source_name', 'derived_columns',
         'worksheet_data', 'manual_delete_operations', '_manual_delete_mask_history',
         'pending_delete_operation', 'transform_pipeline', 'roi_enabled', 'roi_shapes',
         '_last_deletion_replay', 'smart_roi_performance')
@@ -219,6 +219,7 @@ class FileWorkspaceMixin:
         try:
             for name, value in snapshot['state'].items():
                 setattr(self, name, value)
+            self._sync_optical_controls()
             self._df_version += 1
             self._analysis_revision += 1
             self._sigma_async_result = self._spatial_async_result = None
@@ -287,10 +288,12 @@ class FileWorkspaceMixin:
         self._open_workspace_item(entries, first)
 
     def _workspace_busy(self):
-        return self._task_thread is not None or self._pending_sigma_reanalysis
+        return (self._task_thread is not None or self._pending_sigma_reanalysis
+                or bool(getattr(self, '_workspace_append_queue', None))
+                or getattr(self, '_workspace_append_inflight', None) is not None)
 
     def _open_workspace_item(self, entries, index):
-        if self._workspace_busy():
+        if self._task_thread is not None or self._pending_sigma_reanalysis:
             return False
         entry = entries[index]
         try:
@@ -311,9 +314,21 @@ class FileWorkspaceMixin:
                 self._workspace_files = entries
                 self._workspace_active = index
                 self._capture_workspace_file()
+            if not ok:
+                worker = getattr(self, '_task_worker', None)
+                if worker is not None and worker.cancel_event.is_set():
+                    self._workspace_append_queue = []
+                # Remove legacy unvalidated placeholders, keeping prior successes.
+                self._workspace_files = [e for e in self._workspace_files
+                    if not (e.path == entry.path and e.fingerprint is None and e.result is None)]
+                if self._workspace_active is not None and self._workspace_active >= len(self._workspace_files):
+                    self._workspace_active = None
             if previous_reader is not None:
                 self._apply_recipe_import_settings(previous_reader, persist=False)
             self._refresh_file_workspace()
+            if getattr(self, '_workspace_append_inflight', None) == entry.path:
+                self._workspace_append_inflight = None
+                QTimer.singleShot(0, self._continue_workspace_append)
 
         # Take the destination first so storing the departing large dataset
         # cannot evict the very snapshot this switch is about to use.
@@ -382,30 +397,47 @@ class FileWorkspaceMixin:
             self._open_workspace_item(list(self._workspace_files), index)
 
     def append_workspace_files(self, paths):
-        if self._workspace_busy():
+        if self._workspace_busy() or getattr(self, '_workspace_append_queue', None):
             return
-        entries = list(self._workspace_files)
-        known = {entry.path for entry in entries}
-        first = len(entries)
+        known = {entry.path for entry in self._workspace_files}
         suffixes = supported_suffixes()
         current = self._current_recipe_dict()
         reader = {key: current[key] for key in ('input', 'large_file', 'units')}
-        for path in paths:
-            path = Path(path).expanduser().resolve()
+        queue = []
+        for value in paths:
+            path = Path(value).expanduser().resolve()
             if path not in known and path.is_file() and path.suffix.casefold() in suffixes:
-                entries.append(WorkspaceFile(path, reader=reader))
+                queue.append(WorkspaceFile(path, reader=reader))
                 known.add(path)
-        if first == len(entries):
+        if not queue:
             self._show_status('没有可追加的新文件。', 5000)
             return
-        self._capture_workspace_file()
-        entries[:first] = self._workspace_files
-        # Keep every appended entry available even if the latest file fails to open.
-        self._workspace_files = entries
+        self._workspace_append_queue = queue
         self.tabs.setCurrentIndex(0)
         self._workspace_fold.setChecked(False)
-        self._refresh_file_workspace()
-        self._open_workspace_item(entries, len(entries) - 1)
+        self._continue_workspace_append()
+
+    def _continue_workspace_append(self):
+        queue = getattr(self, '_workspace_append_queue', None)
+        if (not queue and getattr(self, '_workspace_append_inflight', None) is None
+                and self._task_thread is None and not getattr(self, '_window_destroyed', False)
+                and not getattr(self, '_closing_after_task', False)):
+            self._refresh_file_workspace()
+            self._sync_history_actions()
+        if (not queue or getattr(self, '_workspace_append_inflight', None) is not None
+                or self._task_thread is not None or self._pending_sigma_reanalysis
+                or getattr(self, '_closing_after_task', False)
+                or getattr(self, '_window_destroyed', False)):
+            return
+        entry = queue.pop(0)
+        self._workspace_append_inflight = entry.path
+        self._capture_workspace_file()
+        entries = list(self._workspace_files) + [entry]
+        # _open_workspace_item commits only from its successful completion.
+        # Pending files stay outside the workgroup/duplicate registry.
+        if not self._open_workspace_item(entries, len(entries)-1):
+            self._workspace_append_inflight = None
+            QTimer.singleShot(0, self._continue_workspace_append)
 
     def choose_workspace_files(self):
         menu = QMenu(self)
@@ -519,6 +551,9 @@ class FileWorkspaceMixin:
         self._workspace_active = None
         self.df_raw = self.absolute_raw_df = self.active_idx = self.manual_mask = None
         self.last_metrics = self.current_coeffs = self.pending_recipe = None
+        self.optical_overlay = None
+        self.optical_options = self._default_optical_options()
+        self._sync_optical_controls()
         self.import_info = {}
         self.current_source_name = '--'
         self.transform_pipeline = []
@@ -768,3 +803,5 @@ class FileWorkspaceMixin:
         self._refresh_file_workspace()
         if pending:
             self._open_workspace_item(*pending)
+            return
+        self._continue_workspace_append()

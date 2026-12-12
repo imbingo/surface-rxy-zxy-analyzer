@@ -24,6 +24,7 @@ class V460QuotedCsvAndSearchStartTests(unittest.TestCase):
         self.had_saved_layout = self.settings.contains("input_layout_mode")
         self.saved_layout = self.settings.value("input_layout_mode")
         self.window = SurfaceAnalyzerPro()
+        self.window.pitch_source = "manual"
         self.window.import_encoding = "auto"
         self.window.import_delimiter = "auto"
         self.window.import_search_start_row = 0

@@ -61,6 +61,7 @@ from .mixins.parallelism import ParallelismMixin
 from .mixins.recipe import RecipeMixin
 from .mixins.composite import CompositeMixin
 from .mixins.roi import ROIMixin
+from .optical_tools import OpticalToolsMixin
 from .roi_tools import ROIToolsMixin
 from .mixins.reporting import ReportingMixin
 from .mixins.judgment import JudgmentMixin
@@ -82,7 +83,7 @@ from .mixins.file_workspace import FileWorkspaceMixin
 from .edit_history import ProcessingHistoryMixin, ProcessingKeys
 
 
-class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
+class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
     background_status = pyqtSignal(str, int)
     APP_VERSION = APP_VERSION
     SLOT_EMPTY_STYLE = "color: #7b8590; font-weight: 400;"
@@ -180,7 +181,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
             self.settings.remove(legacy_start_key)
         saved_layout = str(self.settings.value("input_layout_mode", "point_table"))
         self.input_layout_mode = saved_layout if saved_layout in (
-            'point_table', 'pixel_xy', 'height_matrix', 'zygo_xyz') else 'point_table'
+            'point_table', 'pixel_xy', 'height_matrix', 'zygo_xyz', 'sensofar_plux', 'fizeau_asc', 'fizeau_datx') else 'point_table'
         had_layout_setting = self.settings.contains("input_layout_mode")
         self.pitch_source = str(self.settings.value(
             "pitch_source", "auto"))
@@ -681,6 +682,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
         self.canvas = MultiViewCanvas(self)
         self.canvas.colorbarClicked.connect(lambda pos: self.cb_color_scale.open_popover(pos))
         self.xy_raster = XYRasterController(self)
+        self._install_optical_tools()
         self.canvas.xy_mode.currentIndexChanged.connect(
             lambda _: self.xy_raster.set_mode(self.canvas.xy_mode.currentData()))
         self.canvas.btn_xy_filtered_toggle.clicked.connect(self._cycle_xy_filtered_display_mode)
@@ -721,9 +723,9 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
         self.empty_state.open_requested.connect(self.load_file)
 
         self.right_stack = QStackedWidget()
-        main_scroll = QScrollArea()
-        main_scroll.setWidgetResizable(True)
-        main_scroll.setWidget(right_main_panel)
+        # Plot workspace fits the viewport; only the left editor scrolls.
+        main_scroll = right_main_panel
+        self.plot_workspace_panel = right_main_panel
         gap_panel = self._build_gap_right_panel()
         parallel_panel = self._build_parallel_right_panel()
         self.right_stack.addWidget(main_scroll)
@@ -1339,7 +1341,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
             button.setChecked(view is None)
             self.view_buttons[view] = button
             bind_icon(button, lambda name='grid' if view is None else '3d' if view == '3D' else 'xy': workspace_icon(name))
-            button.clicked.connect(lambda checked=False, target=view: self.canvas.set_focused_view(target))
+            button.clicked.connect(lambda checked=False, target=view: self.canvas.reset_layout() if target is None else self.canvas.set_focused_view(target))
             head.addWidget(button)
         fit_button = QPushButton("适应窗口")
         fit_button.clicked.connect(self._fit_all_plot_views)
@@ -1836,11 +1838,11 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
         self.cb_roi_shape.addItems(["矩形 ROI", "智能抓面", "圆形 ROI", "点 ROI", "线 ROI"])
         self.cb_roi_shape.currentIndexChanged.connect(self._sync_roi_input_state)
         self.cb_roi_shape.setAccessibleName("创建区域类型")
-        roi_tools = QHBoxLayout()
-        roi_tools.addWidget(QLabel("创建区域"))
-        roi_tools.addWidget(self.cb_roi_shape, 1)
+        rg.setColumnMinimumWidth(0, 82)
+        rg.addWidget(QLabel("创建区域"), 1, 0)
+        rg.addWidget(self.cb_roi_shape, 1, 1)
+        self.cb_roi_shape.setMinimumContentsLength(8)
         self.roi_tool_buttons = []
-        rg.addLayout(roi_tools, 1, 0, 1, 2)
 
         self.btn_roi_mouse = QPushButton("开始框选 ROI")
         self.btn_roi_mouse.setCheckable(True)
@@ -1881,7 +1883,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
 
         self._install_roi_inspector(rg)
         self.chk_roi_advanced = QCheckBox("抓面参数")
-        self.chk_roi_advanced.setToolTip("展开后可通过中心坐标和宽高精确创建矩形 ROI。")
+        self.chk_roi_advanced.setToolTip("展开智能抓面的模式、容差及连通性参数。")
         self.chk_roi_advanced.stateChanged.connect(self._sync_roi_input_state)
         rg.addWidget(self.chk_roi_advanced, 8, 0, 1, 2)
 
@@ -2316,11 +2318,15 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
         return button
 
     def _load_module_extensions(self):
-        for entry in self.module_extension_registry.entries():
+        from .generic_fit import create_module
+        entries = [dict(id='generic-plane-fit', name='通用三维拟合', status='ready', builtin=True)]
+        entries += [entry for entry in self.module_extension_registry.entries()
+                    if entry['id'] != 'generic-plane-fit']
+        for entry in entries:
             if entry.get('status') != 'ready':
                 continue
             host = ModuleHost(self, entry['id'])
-            module = self.module_extension_registry.load(entry, host)
+            module = create_module(host) if entry.get('builtin') else self.module_extension_registry.load(entry, host)
             if module is None:
                 continue
             sidebar_parent = QWidget()
@@ -2353,6 +2359,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
                         getattr(module, 'uses_export_origin', False)),
                     'on_idle': module.on_idle,
                     'extension': module,
+                    'builtin': bool(entry.get('builtin')),
                 }
                 if tab_index != len(self.module_descriptors):
                     raise RuntimeError("扩展模块导航顺序不一致")
@@ -2381,9 +2388,10 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
                         self.module_buttons.remove(rail_button)
                     self.module_rail_layout.removeWidget(rail_button)
                     rail_button.deleteLater()
+                if entry.get('builtin'):
+                    raise RuntimeError(f'内置通用三维拟合初始化失败：{exc}') from exc
                 self.module_extension_registry.unload(entry)
-                self.module_extension_registry.mark_error(
-                    entry, f"模块构建失败：{exc}")
+                self.module_extension_registry.mark_error(entry, f"模块构建失败：{exc}")
                 sidebar_parent.deleteLater()
 
     def setup_parallel_tab(self, parent_widget):
@@ -2724,7 +2732,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
 
     def add_origin(self): self._append_transform("ORIGIN(0,0)")
 
-    def reset_all(self, confirm=True):
+    def reset_all(self, confirm=True, *, clear_optical=True):
         if self.df_raw is None:
             return
         changed = bool(
@@ -2741,6 +2749,10 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
             return
+        if clear_optical:
+            self.optical_overlay = None
+            self.optical_options = self._default_optical_options()
+            self._sync_optical_controls()
         self.transform_pipeline = []
         self._invalidate_smart_roi_runtime_cache(
             topology=True, masks=True, reason='全部重置')
@@ -2772,8 +2784,11 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
         if self._trans_cache_key == key:
             return self._trans_cache_data
 
-        x, y, z = self._apply_transform_pipeline(
-            df['X'].values, df['Y'].values, df['Z'].values, self.transform_pipeline)
+        from .pose_operations import evaluate_pose
+        x, y, z, matrix = evaluate_pose(
+            df['X'].values, df['Y'].values, df['Z'].values, self.transform_pipeline, return_affine=True)
+        self._optical_pose_key = (id(df), self._df_version, tuple(self.transform_pipeline))
+        self._optical_pose_matrix = matrix
 
         self._trans_cache_key = key
         self._trans_cache_data = (x, y, z)
@@ -2794,7 +2809,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
         }
         t = "原始状态"
         if self.transform_pipeline:
-            t += " -> " + " -> ".join(action_names.get(a, a) for a in self.transform_pipeline)
+            t += " -> " + " -> ".join((f"Rz校正({float(a[3:].split(chr(44))[0]):+.4f}°)" if a.startswith("RZ(") else action_names.get(a, a)) for a in self.transform_pipeline)
         self.lbl_pipeline.setText(f"变换路径: {t}")
         if hasattr(self, 'pose_origin_tile'):
             active = "ORIGIN(0,0)" in self.transform_pipeline
@@ -3792,6 +3807,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
 
     def draw_plots(self, tx, ty, tz, roi_mask_all=None, preserve_view=False):
         self.xy_raster.reset()
+        self._optical_height_artists = []
         self._xy_raster_status = None
         if getattr(self, '_automation_mode', False):
             return
@@ -3943,6 +3959,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
                 self._remember_plot_home_state()
             if view_state is not None:
                 self._restore_plot_view_state(view_state)
+            self._render_optical_overlay(fit=view_state is None)
             self.canvas.draw()
             return
 
@@ -4035,6 +4052,8 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
                 self.canvas.ax3d.set_box_aspect(
                     self.canvas.ax3d.get_box_aspect(), zoom=saved_scene_zoom)
                 self._last_3d_fitted_zoom = saved_scene_zoom
+        self._optical_height_artists = [a for a in self.canvas.ax_xy.collections if a.get_zorder() in (1.5,2,4)]
+        self._render_optical_overlay(fit=view_state is None)
         self.canvas.draw()
 
         if raster_enabled and len(xy_x):
@@ -4064,16 +4083,25 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
             self._sync_xy_filtered_toggle_button()
 
     def closeEvent(self, event):
-        # Cancel any running VIG automation scan worker if dialog is open.
-        vig_dlg = getattr(self, '_vig_automation_dialog', None)
-        if vig_dlg is not None:
+        rz = getattr(self, "_rz_dialog", None)
+        if rz is not None:
+            rz.close()
+        # Scanner threads belong to automation dialogs, not _task_thread.
+        # Keep the parent and all dialog QObjects alive until their threads finish.
+        automation = [dialog for dialog in self.findChildren(QDialog)
+                      if hasattr(dialog, '_scan_retaining_threads')]
+        registered = getattr(self, '_vig_automation_dialog', None)
+        if registered is not None and registered not in automation:
+            automation.append(registered)
+        for dialog in automation:
             try:
-                if hasattr(vig_dlg, '_cancel_scan_worker'):
-                    vig_dlg._cancel_scan_worker()
+                dialog.close()
             except RuntimeError:
                 pass
+        scanning = any(bool(getattr(dialog, '_scan_retaining_threads', ()))
+                       or getattr(dialog, '_scan_thread', None) is not None for dialog in automation)
         has_running = (
-            self._task_thread is not None
+            scanning or self._task_thread is not None
             or bool(getattr(self, '_retaining_threads', None))
             or getattr(self, '_composite_running', False)
         )
@@ -4086,6 +4114,7 @@ class SurfaceAnalyzerPro(ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMix
             self._show_status("正在安全取消后台任务，完成后将自动关闭窗口…")
             event.ignore()
             return
+        self.canvas.shutdown_layout()
         self._window_destroyed = True
         if hasattr(self, 'xy_raster'):
             self.xy_raster.shutdown()

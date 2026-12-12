@@ -32,15 +32,15 @@ class DialogPathMemoryTests(unittest.TestCase):
             outgoing = root / 'outgoing'; outgoing.mkdir()
             remember_dialog_path('import', str(incoming / 'measure.csv'))
             remember_dialog_path('export', str(outgoing / 'report.png'))
-            self.assertEqual(remembered_directory('import'), incoming)
-            self.assertEqual(remembered_directory('export'), outgoing)
+            self.assertEqual(remembered_directory('import'), incoming.resolve())
+            self.assertEqual(remembered_directory('export'), outgoing.resolve())
             self.assertEqual(dialog_initial_path('export', 'result.csv'),
-                             str(outgoing / 'result.csv'))
+                             str(outgoing.resolve() / 'result.csv'))
 
     def test_selected_output_directory_is_remembered_directly(self):
         with tempfile.TemporaryDirectory() as folder:
             remember_dialog_path('export', folder, directory=True)
-            self.assertEqual(remembered_directory('export'), Path(folder))
+            self.assertEqual(remembered_directory('export'), Path(folder).resolve())
 
     def test_missing_saved_directory_falls_back_to_home(self):
         self.settings.setValue(self.KEYS[0], str(Path.home() / '__missing_dialog_dir__'))

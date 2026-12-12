@@ -20,7 +20,9 @@ from surface_analyzer.workers import sha256_file
 
 def wait_for_window(qt, window):
     deadline = time.monotonic() + 20
-    while (window._task_thread is not None or window._pending_sigma_reanalysis) and time.monotonic() < deadline:
+    while (window._task_thread is not None or window._pending_sigma_reanalysis
+           or getattr(window, '_workspace_append_queue', None)
+           or getattr(window, '_workspace_append_inflight', None)) and time.monotonic() < deadline:
         qt.processEvents()
         time.sleep(.01)
     assert window._task_thread is None and not window._pending_sigma_reanalysis

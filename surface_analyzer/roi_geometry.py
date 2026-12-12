@@ -26,6 +26,7 @@ def geometry_mask(first,second,roi,*,eligible=None,cancel_event=None,deadline=No
         elif typ=='line':
             x2,y2=float(roi['x2']),float(roi['y2']);dx,dy=x2-cx,y2-cy
             length2=dx*dx+dy*dy
+            if length2 <= 1e-24:continue
             t=np.clip(((a-cx)*dx+(b-cy)*dy)/length2,0,1)
             inside=finite&((a-cx-t*dx)**2+(b-cy-t*dy)**2<=(float(roi['band_width'])/2+tol)**2)
         else:

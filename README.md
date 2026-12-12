@@ -5,17 +5,19 @@
 
 | 项目 | 版本 | 下载 | 用途 |
 |---|---|---|---|
-| 主程序 | 5.1.8 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.8/SurfaceRxyZxyAnalyzer_Setup_V5.1.8.exe) | 首次安装 |
-| 通用三维拟合 | 1.6.4 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.6/SurfaceAnalyzer_GenericPlaneFitExtension_Setup_V1.6.4.exe) | 球心、孔圆心和三维拟合 |
-| VIG 像面计算 | 1.5.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.8/SurfaceAnalyzer_VigImageExtension_Setup_V1.5.0.exe) | VIG 像面分析 |
-| Sensofar PLUX 读取 | 1.0.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v4.7.7/SurfaceAnalyzer_SensofarPLUX_Setup_V1.0.0.exe) | 导入 .plux 文件 |
+| 主程序（含通用三维拟合、PLUX/ASC/DATX） | 5.1.9 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.9/SurfaceRxyZxyAnalyzer_Setup_V5.1.9.exe) | 首次安装或升级 |
+| VIG 像面计算 | 1.5.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.9/SurfaceAnalyzer_VigImageExtension_Setup_V1.5.0.exe) | 按需安装；已有同版可保留 |
 
-首次使用先安装主程序，再按需安装扩展。单独更新扩展时，退出主程序，运行对应的 Setup，然后重新打开软件。
+V5.1.9 起通用三维拟合和原生仪器读取随主程序提供，无需另装这两类旧扩展；旧三维拟合包不会重复加载。升级前退出软件，用户 Recipe 与设置保留。
 <!-- downloads:end -->
 
 **V5.0.8 历史发布：[下载安装包](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/tag/v5.0.8) · [Windows 验证与校验值](docs/V5.0.8_RELEASE_VERIFICATION.md)。** 最新布局修订见 [报告全图与整体界面复核](docs/V5.0.8_LAYOUT_REVIEW.md)，包含默认隐藏主控 3σ、Recipe 显式恢复显示及搜索框配色检查。
 
 面型及 Rxy 分析工具 **V5.0 — 统一分析工作台**。独立模块导航、单层/膜厚/平行度参数页、四视图共享色标及导入策略页签。V5.0.5 新增单层导出按有效点左下角归零选项；V5.0.4 新增组合 Recipe、按文件夹批量运行，并修复 VR 高度矩阵长前缀导入，详见 [发布说明](docs/RELEASE_NOTES_V5.0.5.md)。
+
+## V5.1.9
+
+四视图自适应、折叠和浮动停靠；修复失败导入占位、Stack TIFF 异常标签，内置通用三维拟合和 Sirius Pro DATX，同源图与高度共用物理坐标。详见 [发布说明](docs/RELEASE_NOTES_V5.1.9.md) 和 [后续计划/格式证据](docs/V5.1.9_BACKLOG_AND_INSTRUMENT_FORMATS.md)。相移重建与 TIFF/CAL 数值高度恢复不包含在本版。
 
 ## V5.0.9（源码）
 

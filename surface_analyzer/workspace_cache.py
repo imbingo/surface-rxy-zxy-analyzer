@@ -20,6 +20,9 @@ def snapshot_bytes(value, seen=None):
         return sum(snapshot_bytes(item, seen) for item in value.values())
     if isinstance(value, (tuple, list)):
         return sum(snapshot_bytes(item, seen) for item in value)
+    from dataclasses import is_dataclass, fields
+    if is_dataclass(value) and not isinstance(value, type):
+        return sum(snapshot_bytes(getattr(value, field.name), seen) for field in fields(value))
     return 128
 
 

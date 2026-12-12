@@ -39,7 +39,7 @@ class ReviewFixTests(unittest.TestCase):
             w._apply_gap_payload(payload)
         return w
 
-    def test_gap_export_snapshot_survives_main_rotation_and_deletion(self):
+    def test_gap_csv_snapshot_and_edited_copy_report_keep_separate_scopes(self):
         w = self.gap_window()
         before = w._gap_plane_metrics().copy()
         w.add_cw90()
@@ -63,7 +63,9 @@ class ReviewFixTests(unittest.TestCase):
             self.assertAlmostEqual(w._gap_plane_metrics()['pv'], m['pv'])
             fig = w._render_gap_report_figure()
             summary = '\n'.join(t.get_text() for ax in fig.axes for t in ax.texts)
-            self.assertIn(f"Gap Rx  {m['rx']:.2f}", summary)
+            self.assertIn(f"当前 Z 的 Rx  = {w.last_metrics['rx']:.2f} µrad", summary)
+            self.assertIn('膜厚编辑副本', summary)
+            self.assertAlmostEqual(w._gap_plane_metrics()['rx'], before['rx'])
             fig.clear()
 
     def test_stale_gap_blocks_both_main_exports_before_file_dialog(self):

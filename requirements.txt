@@ -5,3 +5,6 @@ pandas
 PyQt6
 scipy
 xlrd
+Pillow
+h5py
+tifffile

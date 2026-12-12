@@ -34,11 +34,11 @@ class SelectionNoFlickerTests(unittest.TestCase):
                 self.fail('display timed out')
             ready()
             metrics = w.last_metrics
-            for mode in (0,1):
-                w.canvas.xy_mode.setCurrentIndex(mode)
+            for mode in ('height','points'):
+                w.canvas.xy_mode.setCurrentIndex(w.canvas.xy_mode.findData(mode))
                 ready()
                 c = w.xy_raster
-                base = c.scatter if mode else c.image
+                base = c.scatter if mode == 'points' else c.image
                 generation, result, grid = c.generation,c.result,c.scan_grid
                 limits = w.canvas.ax_xy.get_xlim(),w.canvas.ax_xy.get_ylim()
                 frames = []
@@ -62,7 +62,7 @@ class SelectionNoFlickerTests(unittest.TestCase):
                 self.assertIs(w.last_metrics,metrics)
                 np.testing.assert_equal((w.canvas.ax_xy.get_xlim(),w.canvas.ax_xy.get_ylim()),limits)
                 w.canvas.ax_xy.figure.canvas.mpl_disconnect(cid)
-            w.canvas.xy_mode.setCurrentIndex(0)
+            w.canvas.xy_mode.setCurrentIndex(w.canvas.xy_mode.findData('height'))
             ready()
             original_grid = w.xy_raster.scan_grid
             w.canvas.set_focused_view('XY')

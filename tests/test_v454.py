@@ -274,8 +274,8 @@ class V454BatchAndViewportTests(unittest.TestCase):
             'high_order.csv', x, y, z, active, metrics, 0,
             '原始状态', '关闭', {}, display_surface_mode='residual_2')
         report_text = '\n'.join(text.get_text() for ax in fig.axes for text in ax.texts)
-        self.assertIn('2阶残差 PV', report_text)
-        self.assertIn('RMS', report_text)
+        self.assertIn('显示残差 PV   = 0.000 µm', report_text)
+        self.assertIn('指标显示口径: residual_2', report_text)
         window.close()
 
 

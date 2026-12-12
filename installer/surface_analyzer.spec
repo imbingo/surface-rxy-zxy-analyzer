@@ -51,6 +51,8 @@ hiddenimports = collect_submodules("surface_analyzer") + [
     "pandas",
     "openpyxl",
     "xlrd",
+    "h5py",
+    "tifffile",
 ]
 
 a = Analysis(

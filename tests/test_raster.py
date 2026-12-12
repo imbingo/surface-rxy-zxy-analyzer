@@ -75,6 +75,7 @@ class RasterTests(unittest.TestCase):
             w.import_info = dict(import_rows=len(x), sampled=False, mapped_finite_points=len(x))
             w.resize(1366, 768)
             w.show()
+            w.canvas.xy_mode.setCurrentIndex(w.canvas.xy_mode.findData('height'))
             w.update_analysis()
             def wait_render():
                 deadline = time.monotonic()+8
@@ -98,7 +99,7 @@ class RasterTests(unittest.TestCase):
                 self.assertFalse(w.xy_raster.detail_mode)
                 w.temp_selected_mask[12345] = True
                 selection_before = w.temp_selected_mask.copy()
-                w.canvas.xy_mode.setCurrentIndex(1)
+                w.canvas.xy_mode.setCurrentIndex(w.canvas.xy_mode.findData('points'))
                 wait_render()
                 np.testing.assert_array_equal(w.temp_selected_mask, selection_before)
                 np.testing.assert_allclose(w.canvas.ax_xy.get_xlim(), (-5., 5.))
@@ -129,7 +130,7 @@ class RasterTests(unittest.TestCase):
                 self.assertEqual(w.canvas.xy_resolution.currentData(),1200)
                 self.assertIs(w.last_metrics, metrics)
                 np.testing.assert_array_equal(w.active_idx, active)
-                w.canvas.xy_mode.setCurrentIndex(0)
+                w.canvas.xy_mode.setCurrentIndex(w.canvas.xy_mode.findData('height'))
                 wait_render()
             w.selection_mode = 'roi_smart'
             index = 4321

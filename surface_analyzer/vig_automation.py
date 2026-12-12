@@ -834,7 +834,8 @@ def execute_stage(job, files, output, progress):
         (output / 'run.json').write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
     finally:
         if shared_holder[0] is not None:
-            shared_holder[0].close()
+            from .qt_worker_lifecycle import dispose_analysis_windows
+            dispose_analysis_windows([shared_holder[0]])
 
 
 def _entry_cache_key(entry):

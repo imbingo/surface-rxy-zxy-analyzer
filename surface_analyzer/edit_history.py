@@ -140,6 +140,7 @@ class ProcessingHistoryMixin:
 
     def _processing_history_busy(self):
         return bool(getattr(self,'_task_thread',None) or getattr(self,'_pending_sigma_reanalysis',False)
+                    or getattr(self,'_workspace_append_queue',None) or getattr(self,'_workspace_append_inflight',None)
                     or getattr(self,'_workspace_switching',False) or getattr(self,'_history_loading',0)
                     or getattr(self,'_history_restoring',False))
 
