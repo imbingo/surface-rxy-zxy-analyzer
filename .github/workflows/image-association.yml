@@ -27,7 +27,7 @@ jobs:
       - name: Verify readers, geometry, UI lifecycle, Recipes and existing features
         run: >-
           python -m pytest -q --timeout=180 --timeout-method=thread
-          tests/test_optical_overlay.py tests/test_roi_shapes_and_rz.py
+          tests/test_optical_overlay.py tests/test_roi_shapes_and_rz.py tests/test_lod.py
           tests/test_workspace_navigation.py tests/test_v518_stability_and_ux.py
           tests/test_format_extensions.py tests/test_workspace_cache.py
           tests/test_file_workspace.py tests/test_shared_color_scale.py
