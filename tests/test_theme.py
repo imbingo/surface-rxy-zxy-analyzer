@@ -22,7 +22,7 @@ class ThemeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.settings = QSettings(str(Path(self.temp.name) / "theme.ini"), QSettings.Format.IniFormat)
-        patcher = patch.object(app_module, "QSettings", lambda *a, **k: self.settings)
+        patcher = patch.object(app_module, "profile_settings", lambda *a, **k: self.settings)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.window = app_module.SurfaceAnalyzerPro()

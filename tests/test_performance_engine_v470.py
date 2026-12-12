@@ -97,7 +97,8 @@ class PerformanceEngineV470Tests(unittest.TestCase):
             fast_values = np.asarray([reader._token_to_float(v) for v in fast[column]])
             robust_values = np.asarray([reader._token_to_float(v) for v in robust[column]])
             np.testing.assert_allclose(fast_values, robust_values, equal_nan=True)
-        self.assertEqual(reader.import_info['parser_engine'], 'pandas_c')
+        self.assertEqual(reader.import_info['parser_engine'], 'robust_fallback')
+        self.assertEqual(reader.import_info['parser_fast_fallback'], 'section_header_detected')
 
     def test_csv_simple_table_selects_c_engine(self):
         with tempfile.TemporaryDirectory() as folder:

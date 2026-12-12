@@ -349,7 +349,7 @@ class PitchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             settings=QSettings(str(Path(directory)/'settings.ini'),QSettings.Format.IniFormat)
             settings.setValue('input_layout_mode','height_matrix')
-            with patch('surface_analyzer.app.QSettings',return_value=settings):
+            with patch('surface_analyzer.app.profile_settings',return_value=settings):
                 w=SurfaceAnalyzerPro()
             try:
                 self.assertEqual(w.pitch_source,'auto')

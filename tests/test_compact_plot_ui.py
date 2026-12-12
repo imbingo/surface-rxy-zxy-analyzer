@@ -33,12 +33,12 @@ class CompactPlotTests(unittest.TestCase):
             self.assertEqual(len(w.active_idx),len(x))
             self.assertEqual(w.canvas.xy_mode.count(),2)
             self.assertFalse(w.canvas.xy_mode.isHidden())
-            header = w.canvas._card_by_view['XY'].layout().itemAt(0).layout()
+            header = w.canvas._card_by_view['XY'].header_layout
             self.assertGreaterEqual(header.indexOf(w.canvas.xy_mode),0)
             self.assertGreaterEqual(header.indexOf(w.canvas.title_xy),0)
             self.assertTrue(w.canvas.xy_resolution.isHidden())
             icons = [l for l in w.findChildren(QLabel) if l.objectName() == 'poseIcon']
-            self.assertEqual(len(icons),8)
+            self.assertEqual(len(icons),10)
             self.assertTrue(all(not label.pixmap().isNull() for label in icons))
             if os.environ.get('SURFACE_COMPACT_SCREENSHOT'):
                 w.resize(1600,900)

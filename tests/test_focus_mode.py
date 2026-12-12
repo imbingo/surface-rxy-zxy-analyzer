@@ -20,7 +20,7 @@ class FocusModeTests(unittest.TestCase):
 
     def test_default_3d_camera_uses_engineering_45_degree_azimuth(self):
         canvas = self.window.canvas
-        self.assertEqual(canvas.ax3d.elev, 30.0)
+        self.assertEqual(canvas.ax3d.elev, 45.0)
         self.assertEqual(canvas.ax3d.azim, -135.0)
 
     def test_each_title_button_focuses_only_its_card(self):
@@ -35,14 +35,14 @@ class FocusModeTests(unittest.TestCase):
             self.assertEqual(canvas.focused_view, view)
             self.assertTrue(self.window.tabs.isVisible())
             self.assertTrue(self.window._results_strip.isHidden())
-            self.assertEqual([key for key, card in canvas._card_by_view.items()
+            self.assertEqual([key for key, card in canvas._docks.items()
                               if not card.isHidden()], [view])
-            self.assertEqual(button.accessibleName(), '还原四视图')
+            self.assertEqual(button.accessibleName(), '还原布局')
             QTest.mouseClick(button, Qt.MouseButton.LeftButton)
             self.app.processEvents()
             self.assertIsNone(canvas.focused_view)
             self.assertFalse(self.window._results_strip.isHidden())
-            self.assertTrue(all(not card.isHidden() for card in canvas._cards))
+            self.assertTrue(all(not card.isHidden() for card in canvas._docks.values()))
 
     def test_escape_tab_change_and_double_click_contract(self):
         from PyQt6.QtCore import Qt

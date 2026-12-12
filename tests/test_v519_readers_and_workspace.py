@@ -139,4 +139,7 @@ def test_native_docks_fit_focus_float_and_builtin_module(tmp_path):
         w.canvas.float_view('YZ');assert w.canvas._docks['YZ'].isFloating()
         w.canvas.reset_layout();app.processEvents()
         assert all(d.isVisible() and not d.isFloating() for d in w.canvas._docks.values())
+        for key in ('3D','XZ','YZ'):w.canvas.set_view_visible(key,False)
+        w.canvas.float_view('XY');w.canvas._docks['XY'].close();app.processEvents()
+        assert w.canvas._docks['XY'].isVisible() and not w.canvas._docks['XY'].isFloating()
     finally:w.close();app.processEvents()

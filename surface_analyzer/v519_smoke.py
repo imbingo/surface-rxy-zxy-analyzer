@@ -77,7 +77,12 @@ def run(output=None):
     except Exception as exc:
         report['error']=str(exc)
     finally:
-        if window is not None:window.close();app.processEvents()
+        if window is not None:
+            from PyQt6.QtCore import QCoreApplication,QEvent
+            window.xy_raster.executor.shutdown(wait=True,cancel_futures=True)
+            window.close();window.deleteLater()
+            QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+            app.processEvents()
     if output:
         p=Path(output);p.parent.mkdir(parents=True,exist_ok=True)
         p.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')

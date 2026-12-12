@@ -422,8 +422,6 @@ class FileWorkspaceMixin:
         if (not queue and getattr(self, '_workspace_append_inflight', None) is None
                 and self._task_thread is None and not getattr(self, '_window_destroyed', False)
                 and not getattr(self, '_closing_after_task', False)):
-            for control in self._task_controls:
-                control.setEnabled(True)
             self._refresh_file_workspace()
             self._sync_history_actions()
         if (not queue or getattr(self, '_workspace_append_inflight', None) is not None

@@ -25,6 +25,7 @@ class V455MatrixAndTraceabilityTests(unittest.TestCase):
     def setUp(self):
         self.window = SurfaceAnalyzerPro()
         self.window.input_layout_mode = "height_matrix"
+        self.window.pitch_source = "manual"
         self.window.height_matrix_pitch_x_um = 10.0
         self.window.height_matrix_pitch_y_um = 20.0
         self.window.height_matrix_z_unit = "µm"
@@ -278,9 +279,9 @@ class V455MatrixAndTraceabilityTests(unittest.TestCase):
             self.assertIn(expected, copied)
 
         figure = self.window._render_parallel_report_figure()
-        figure_text = "\n".join(text.get_text() for axis in figure.axes for text in axis.texts)
-        self.assertIn("基准处理  ROT180", figure_text)
-        self.assertIn("测量处理  FLIPX", figure_text)
+        figure_text = "\n".join(text.get_text() for text in [*figure.texts, *(t for axis in figure.axes for t in axis.texts)])
+        self.assertIn("处理：ROT180 / MAD", figure_text)
+        self.assertIn("处理：FLIPX / 邻域", figure_text)
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

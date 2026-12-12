@@ -27,7 +27,7 @@ class VRPrefixTests(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.root=Path(self.folder.name)
         settings=QSettings(str(self.root/'settings.ini'),QSettings.Format.IniFormat)
-        with patch('surface_analyzer.app.QSettings',return_value=settings):self.w=SurfaceAnalyzerPro()
+        with patch('surface_analyzer.app.profile_settings',return_value=settings):self.w=SurfaceAnalyzerPro()
         self.addCleanup(self.w.close)
         self.w.input_layout_mode='height_matrix'
         self.w.pitch_source='auto'

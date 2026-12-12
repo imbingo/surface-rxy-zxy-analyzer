@@ -60,8 +60,8 @@ class Main508(Base):
 
 class Vig508(Base):
     def test_slit_counts_and_invalid_spacing_are_traceable(self):
-        spec=importlib.util.spec_from_file_location('engine508',Path(__file__).resolve().parents[1]/'extensions/vig-image/engine.py')
-        e=importlib.util.module_from_spec(spec);spec.loader.exec_module(e)
+        import importlib
+        e=importlib.import_module('extensions.vig-image.engine')
         x,y=np.meshgrid([-3,-2.5,-2,2,2.5,3],[-2,-1,0,1,2]);x,y=x.ravel(),y.ravel()
         def rec(a,b,z):return dict(x=a,y=b,z=np.full(len(a),z),name='slits',n=len(a))
         two=rec(x,y,.6);three=rec(x,y,.95);electrodes=dict(up=150.,mid=150.,low=150.)

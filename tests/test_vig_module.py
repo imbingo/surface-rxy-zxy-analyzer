@@ -40,7 +40,7 @@ class VigExtensionModuleTests(unittest.TestCase):
         self.settings = QSettings(
             str(Path(self.temp.name) / 'settings.ini'), QSettings.Format.IniFormat)
         self.window = SurfaceAnalyzerPro(settings=self.settings)
-        self.module = self.window._extension_modules[0]
+        self.module = next(m for m in self.window._extension_modules if m.key=='vig-image')
         self.window._confirm_estimated_metrics = lambda action: True
         self._load_layers()
         self.qt.processEvents()
@@ -208,11 +208,11 @@ class VigExtensionModuleTests(unittest.TestCase):
             self.assertFalse(self.module._task_running)
 
     def test_navigation_snapshot_defaults_and_result_cards(self):
-        self.assertEqual(len(self.window.module_buttons), 4)
-        self.window.module_buttons[3].click()
+        self.assertEqual(len(self.window.module_buttons), 5)
+        self.window.module_buttons[4].click()
         self.qt.processEvents()
         self.assertEqual(self.window.module_caption.text(), 'VIG 像面分析')
-        self.assertEqual(self.window.right_stack.currentIndex(), 3)
+        self.assertEqual(self.window.right_stack.currentIndex(), 4)
         self.assertEqual(self.module.thickness_spins['up'].value(), 150.0)
         self.assertEqual(self.module.tolerance_spin.value(), 0.01)
         self.assertEqual(self.module.clear_buttons['up'].minimumWidth(), 82)

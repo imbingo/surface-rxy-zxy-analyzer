@@ -43,6 +43,7 @@ class V461MatrixRowsAndSelectionOverlayTests(unittest.TestCase):
         window = SurfaceAnalyzerPro()
         self.addCleanup(window.close)
         window.input_layout_mode = "height_matrix"
+        window.pitch_source = "manual"
         window.import_search_start_row = search_start_row
         window.height_matrix_rows = manual_rows
         window.auto_sample_large_text = False
@@ -68,6 +69,7 @@ class V461MatrixRowsAndSelectionOverlayTests(unittest.TestCase):
         window = SurfaceAnalyzerPro()
         self.addCleanup(window.close)
         window.input_layout_mode = "height_matrix"
+        window.pitch_source = "manual"
         window.import_search_start_row = 4
         window.height_matrix_rows = 2571
         window.auto_sample_large_text = False
@@ -88,6 +90,7 @@ class V461MatrixRowsAndSelectionOverlayTests(unittest.TestCase):
         window = SurfaceAnalyzerPro()
         self.addCleanup(window.close)
         window.input_layout_mode = "height_matrix"
+        window.pitch_source = "manual"
         window.height_matrix_rows = 0
         window.auto_sample_large_text = False
         frame = window._read_table(path)
@@ -107,6 +110,7 @@ class V461MatrixRowsAndSelectionOverlayTests(unittest.TestCase):
         window = SurfaceAnalyzerPro()
         self.addCleanup(window.close)
         window.input_layout_mode = "height_matrix"
+        window.pitch_source = "manual"
         window.auto_sample_large_text = False
         frame = window._read_table(path)
         self.assertEqual(window.import_info["matrix_rows"], 4)

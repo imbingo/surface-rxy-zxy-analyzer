@@ -83,11 +83,11 @@ class V452RoiInteractionTests(unittest.TestCase):
         self.assertTrue(np.array_equal(window._last_detail_plot_indices, np.array([0, 3])))
         window.close()
 
-    def test_circle_roi_is_not_available_in_current_ui(self):
+    def test_extended_roi_shapes_keep_rectangle_and_smart_entries(self):
         window = SurfaceAnalyzerPro()
         self.assertEqual(
             [window.cb_roi_shape.itemText(i) for i in range(window.cb_roi_shape.count())],
-            ['矩形 ROI', '智能抓面'])
+            ['矩形 ROI', '智能抓面', '圆形 ROI', '点 ROI', '线 ROI'])
         self.assertFalse(hasattr(window, 'spin_roi_r'))
         window.close()
 

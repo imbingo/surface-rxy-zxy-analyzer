@@ -64,7 +64,12 @@ def run(output=None):
     except Exception as exc:
         payload['error']=str(exc)
     finally:
-        if window is not None:window.close();application.processEvents()
+        if window is not None:
+            from PyQt6.QtCore import QCoreApplication,QEvent
+            window.xy_raster.executor.shutdown(wait=True,cancel_futures=True)
+            window.close();window.deleteLater()
+            QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+            application.processEvents()
     if output:
         target=Path(output);target.parent.mkdir(parents=True,exist_ok=True)
         target.write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding='utf-8')

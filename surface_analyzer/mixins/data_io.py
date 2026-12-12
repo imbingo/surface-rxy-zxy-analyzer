@@ -1389,6 +1389,12 @@ class DataIOMixin:
             return True
         if cls._looks_like_point_record_row(non_empty):
             return False
+        # Keep physical XY positions when Z is No Data. They are records, not
+        # section titles; downstream validity masks exclude them from fitting.
+        if (len(tokens) >= 3 and np.isfinite(cls._token_to_float(tokens[0]))
+                and np.isfinite(cls._token_to_float(tokens[1]))
+                and cls._is_missing_token(tokens[2])):
+            return False
         if len(non_empty) == int(ncols) and cls._header_candidate_info(non_empty, sep) is not None:
             return True
         numeric_count = sum(1 for t in non_empty if np.isfinite(cls._token_to_float(t)))

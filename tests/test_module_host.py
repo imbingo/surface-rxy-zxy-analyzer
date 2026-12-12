@@ -69,11 +69,11 @@ class ModuleHostTests(unittest.TestCase):
     def _new_window(self):
         return SurfaceAnalyzerPro(settings=None)
 
-    def test_no_extension_keeps_three_builtin_modules_and_export_chrome(self):
+    def test_no_extension_keeps_four_builtin_modules_and_export_chrome(self):
         window = self._new_window()
         try:
-            self.assertEqual(window.tabs.count(), 3)
-            self.assertEqual(len(window.module_buttons), 3)
+            self.assertEqual(window.tabs.count(), 4)
+            self.assertEqual(len(window.module_buttons), 4)
             self.assertEqual(window.module_caption.text(), '单层分析')
             window._refresh_module_export_menu()
             single_actions = [action.text() for action in window.btn_export_report.menu().actions()]
@@ -92,23 +92,23 @@ class ModuleHostTests(unittest.TestCase):
             window.deleteLater()
             self.qt.processEvents()
 
-    def test_valid_module_adds_fourth_navigation_item_and_manager_row(self):
+    def test_valid_module_adds_fifth_navigation_item_and_manager_row(self):
         self._write_extension('test-module', self._working_source())
         window = self._new_window()
         try:
-            self.assertEqual(window.tabs.count(), 4)
-            self.assertEqual(len(window.module_buttons), 4)
-            window.module_buttons[3].click()
+            self.assertEqual(window.tabs.count(), 5)
+            self.assertEqual(len(window.module_buttons), 5)
+            window.module_buttons[4].click()
             self.qt.processEvents()
-            self.assertTrue(window.module_buttons[3].isCheckable())
+            self.assertTrue(window.module_buttons[4].isCheckable())
             self.assertEqual(
                 [index for index, button in enumerate(window.module_buttons)
                  if button.isChecked()],
-                [3])
+                [4])
             self.assertEqual(
-                window._extension_modules[0].icon_colors[-1], '#286b9f')
+                next(m for m in window._extension_modules if m.key=='test-module').icon_colors[-1], '#286b9f')
             self.assertEqual(window.module_caption.text(), 'Test module')
-            self.assertEqual(window.right_stack.currentIndex(), 3)
+            self.assertEqual(window.right_stack.currentIndex(), 4)
             dialog = ExtensionDialog(
                 window, module_registry=window.module_extension_registry)
             try:
@@ -133,17 +133,17 @@ class ModuleHostTests(unittest.TestCase):
 
         window = self._new_window()
         try:
-            self.assertEqual(window.tabs.count(), 4)
-            self.assertEqual(len(window.module_buttons), 4)
-            self.assertEqual(window.module_descriptors[3]['key'], 'a-module')
-            extension_sidebar = window.module_descriptors[3]['sidebar']
-            window.module_buttons[3].click()
+            self.assertEqual(window.tabs.count(), 5)
+            self.assertEqual(len(window.module_buttons), 5)
+            self.assertEqual(window.module_descriptors[4]['key'], 'a-module')
+            extension_sidebar = window.module_descriptors[4]['sidebar']
+            window.module_buttons[4].click()
             self.qt.processEvents()
             self.assertIs(window.tabs.currentWidget(), extension_sidebar)
             self.assertEqual(
                 [index for index, button in enumerate(window.module_buttons)
                  if button.isChecked()],
-                [3])
+                [4])
         finally:
             window.close()
             window.deleteLater()
@@ -178,8 +178,8 @@ class ModuleHostTests(unittest.TestCase):
 
         window = self._new_window()
         try:
-            self.assertEqual(window.tabs.count(), 3)
-            self.assertEqual(len(window.module_buttons), 3)
+            self.assertEqual(window.tabs.count(), 4)
+            self.assertEqual(len(window.module_buttons), 4)
             dialog = ExtensionDialog(
                 window, module_registry=window.module_extension_registry)
             try:

@@ -19,9 +19,13 @@ def group(name):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('group',choices=['instruments','interface','features','vig','core'])
+    parser.add_argument('group',choices=['instruments','interface','features','vig','core','core-a','core-b'])
     args=parser.parse_args()
-    paths=[str(p) for p in sorted(Path('tests').glob('test_*.py')) if group(p.name)==args.group]
+    selected_group='core' if args.group.startswith('core') else args.group
+    paths=[str(p) for p in sorted(Path('tests').glob('test_*.py')) if group(p.name)==selected_group]
+    if args.group in ('core-a','core-b'):
+        offset=0 if args.group=='core-a' else 1
+        paths=paths[offset::2]
     print(args.group, len(paths), 'test files', flush=True)
     if not paths:raise SystemExit('No test files selected')
     raise SystemExit(subprocess.call([sys.executable,'-m','pytest','-q','--timeout=240',

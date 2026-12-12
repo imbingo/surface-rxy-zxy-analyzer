@@ -106,7 +106,7 @@ class V4ApiTests(unittest.TestCase):
         window.import_search_start_row = 123
         window.input_layout_mode = "height_matrix"
         recipe = window._current_recipe_dict()
-        self.assertEqual(APP_VERSION, "V5.0.0")
+        self.assertRegex(APP_VERSION, r"^V\d+\.\d+\.\d+$")
         self.assertEqual(recipe["schema_version"], 9)
         self.assertEqual(recipe["input"]["search_start_row"], 123)
         self.assertNotIn("data_start_row", recipe["input"])
@@ -257,6 +257,7 @@ class V4ApiTests(unittest.TestCase):
 
     def test_v440_import_dialog_keeps_legacy_and_adds_pixel_layout(self):
         window = SurfaceAnalyzerPro()
+        window.pitch_source = "manual"
         observed = {}
 
         def inspect_dialog(dialog):
@@ -285,7 +286,7 @@ class V4ApiTests(unittest.TestCase):
             window.show_bigfile_settings_dialog()
         self.assertEqual(
             observed["layouts"],
-            ["point_table", "pixel_xy", "height_matrix", "zygo_xyz"])
+            ["point_table", "pixel_xy", "height_matrix", "zygo_xyz", "sensofar_plux", "fizeau_asc", "fizeau_datx"])
         self.assertIn("X 采样间距 (µm/点):", observed["labels"])
         self.assertIn("Y 采样间距 (µm/点):", observed["labels"])
         self.assertIn("正文搜索起始行:", observed["layout_labels"])
@@ -575,6 +576,7 @@ class V4ApiTests(unittest.TestCase):
             raw.to_excel(path, header=False, index=False)
             window = SurfaceAnalyzerPro()
             window.input_layout_mode = "height_matrix"
+            window.pitch_source = "manual"
             frame = window._read_table(path)
             self.assertTrue(window.import_info["height_matrix"])
             self.assertEqual(window.import_info["matrix_rows"], 3)

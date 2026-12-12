@@ -56,8 +56,9 @@ class LayoutReview(Base):
         for focus in ('3D',None):
             w.canvas.set_focused_view(focus)
             for _ in range(12):self.qt.processEvents()
-        scroll=w.right_stack.widget(0)
-        self.assertEqual(scroll.verticalScrollBar().maximum(),0)
+        self.assertIs(w.right_stack.widget(0),w.plot_workspace_panel)
+        for dock in w.canvas._docks.values():
+            self.assertTrue(w.canvas.rect().contains(dock.mapTo(w.canvas,dock.rect().bottomRight())))
         self.assertGreater(w.canvas.height(),460)
         self.assertTrue(all(card.isVisible() for card in w.canvas._cards))
 
@@ -147,7 +148,7 @@ class VigGroupLayout(Base):
         shutil.copytree(Path(__file__).resolve().parents[1]/'extensions/vig-image',self.root/'SurfaceRxyZxyAnalyzer/module_extensions/vig-image')
 
     def test_group_titles_have_reserved_space_above_controls(self):
-        w=self.w;w.resize(1100,900);w.show();w.tabs.setCurrentIndex(3)
+        w=self.w;w.resize(1100,900);w.show();w.tabs.setCurrentIndex(next(i for i,d in enumerate(w.module_descriptors) if d['key']=='vig-image'))
         for _ in range(5):self.qt.processEvents()
         module=w._vig_composite_module()
         for key in ('two','three','up'):

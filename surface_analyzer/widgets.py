@@ -266,6 +266,20 @@ class NoWheelComboBox(QComboBox):
         event.ignore()
 
 
+class PlotDock(QDockWidget):
+    """Closing the last floating plot returns it to the workspace."""
+    def closeEvent(self, event):
+        workspace = self.parentWidget().parentWidget()
+        docks = getattr(workspace, '_docks', {})
+        if (docks and sum(not dock.isHidden() for dock in docks.values()) <= 1
+                and not getattr(workspace.window(), '_window_destroyed', False)):
+            self.setFloating(False)
+            event.ignore()
+            self.show()
+            return
+        super().closeEvent(event)
+
+
 class MultiViewCanvas(QWidget):
     """四视图改为 4 张独立卡片（2×2 网格），每张白底圆角 + 投影 + 顶部「● 标题」，
     模块感更强；标题用 Qt 渲染，蓝点与文字天然对齐。"""
@@ -331,7 +345,7 @@ class MultiViewCanvas(QWidget):
         self.focus_buttons = dict(zip(self._views, (b3,bxy,bxz,byz)))
         self.focused_view = None
         for view, card in self._card_by_view.items():
-            dock = QDockWidget(view, self.dock_host)
+            dock = PlotDock(view, self.dock_host)
             dock.setObjectName('plotDock_' + view)
             dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable |
                 QDockWidget.DockWidgetFeature.DockWidgetFloatable |
@@ -363,7 +377,7 @@ class MultiViewCanvas(QWidget):
         saved = settings.value('plots/dock_state') if settings is not None else None
         if saved is not None:
             try:
-                self.dock_host.restoreState(saved)
+                self._keep_restored_layout = self.dock_host.restoreState(saved)
                 # Avoid invisible/off-screen floating windows after monitor changes.
                 for dock in self._docks.values():
                     if dock.isFloating():
@@ -379,6 +393,7 @@ class MultiViewCanvas(QWidget):
         self.setMinimumHeight(0)
 
     def reset_layout(self):
+        self._keep_restored_layout = False
         if self.focused_view is not None:
             self.set_focused_view(None)
         host = self.dock_host
@@ -397,11 +412,16 @@ class MultiViewCanvas(QWidget):
         QTimer.singleShot(0, self._balance_docks)
 
     def _balance_docks(self):
+        if getattr(self, '_keep_restored_layout', False):
+            self._keep_restored_layout = False
+            return
         if self.focused_view is None and not getattr(self.parent(), '_window_destroyed', False):
             docks=list(self._docks.values())
-            self.dock_host.resizeDocks(docks[:2], [1,1], Qt.Orientation.Horizontal)
-            self.dock_host.resizeDocks([docks[0],docks[2]], [1,1], Qt.Orientation.Vertical)
-            self.dock_host.resizeDocks([docks[1],docks[3]], [1,1], Qt.Orientation.Vertical)
+            half_w=max(1,self.dock_host.width()//2)
+            half_h=max(1,self.dock_host.height()//2)
+            self.dock_host.resizeDocks(docks[:2], [half_w,half_w], Qt.Orientation.Horizontal)
+            self.dock_host.resizeDocks([docks[0],docks[2]], [half_h,half_h], Qt.Orientation.Vertical)
+            self.dock_host.resizeDocks([docks[1],docks[3]], [half_h,half_h], Qt.Orientation.Vertical)
 
     def set_view_visible(self, view, visible=True):
         if self.focused_view is not None:
