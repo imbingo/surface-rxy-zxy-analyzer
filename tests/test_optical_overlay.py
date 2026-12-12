@@ -119,12 +119,12 @@ def test_builtin_import_optical_display_isolation_and_roi(window,tmp_path):
     w._append_transform(rz_action(27,0,0));app.processEvents()
     assert w.optical_overlay is before
     pd.testing.assert_frame_equal(w.df_raw,original)
-    w._clear_optical_image();assert w.optical_overlay is None
+    w.reset_all(confirm=False);assert w.optical_overlay is None
 
 
 def test_asc_builtin_units_and_new_file_reset(window,tmp_path):
     w,app=window;path=tmp_path/'test.asc';raw=make_asc(path)
-    w.input_layout_mode='pixel_xy' # stale settings cannot rescale instrument coordinates
+    w.input_layout_mode='sensofar_plux' # recognized instrument headers win over the previous file type
     assert w.load_path(path)
     assert w.import_info['builtin_instrument']=='fizeau_asc'
     assert w.df_raw.X.min()==pytest.approx(.2)
@@ -180,3 +180,11 @@ def test_external_link_alignment_and_workspace_state(window,tmp_path,monkeypatch
     assert metrics==w.last_metrics;np.testing.assert_array_equal(indices,w.active_idx)
     assert snapshot_bytes(w.optical_overlay)>=w.optical_overlay.image.nbytes
     assert 'optical' not in json.dumps(w._current_recipe_dict()).lower()
+
+
+def test_asc_preserves_large_encoded_integer_precision(tmp_path):
+    path=tmp_path/'precision.asc';make_asc(path)
+    text=path.read_text().replace('0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 2147483640', '16777216 16777217 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 2147483640')
+    path.write_text(text)
+    result=fizeau_asc.read(path,ReadContext())
+    assert result['z'].flat[1]-result['z'].flat[0]==pytest.approx(.5*6.328e-7*1000/4096,rel=1e-8)

@@ -40,8 +40,8 @@ def read(path, context):
         resolutions = {0:4096,1:32768,2:131072}
         if resolution not in resolutions: raise ValueError('ASC 相位分辨率编码不受支持')
 
-        def block(count, title):
-            data = np.empty(count, dtype=np.float32)
+        def block(count, title, dtype=np.float64):
+            data = np.empty(count, dtype=dtype)
             offset = 0
             while True:
                 context.check_cancel()
@@ -55,19 +55,19 @@ def read(path, context):
                 if not line: continue
                 # Reject partial numeric parses instead of silently shifting pixels.
                 parts = line.split()
-                try: values = np.asarray(parts, dtype=np.float32)
+                try: values = np.asarray(parts, dtype=dtype)
                 except ValueError as exc: raise ValueError(title+'包含非数字内容') from exc
                 if offset+len(values) > count: raise ValueError(title+'数据超过标头声明数量')
                 data[offset:offset+len(values)] = values
                 offset += len(values)
                 if offset % 10000 < len(values):
                     context.report(15+int(65*offset/max(count,1)), title+f' {offset:,}/{count:,}')
-        intensity = block(iw*ih*buckets, '读取强度图')
+        intensity = block(iw*ih*buckets, '读取强度图', np.float32)
         phase = block(w*h, '读取解包裹相位').reshape(h,w)
         phase[(phase >= 2147483640) | ~np.isfinite(phase)] = np.nan
         # wavelength is metres; output is signed surface/wavefront data in mm
         # according to the instrument's recorded ISF, not a hard-coded /2.
-        phase = phase.astype(np.float64) * (isf*obliquity*wavelength*1000/resolutions[resolution])
+        phase = phase.astype(np.float64, copy=False) * (isf*obliquity*wavelength*1000/resolutions[resolution])
         image = None
         if intensity.size:
             if irange <= 0: raise ValueError('ASC 强度范围无效')

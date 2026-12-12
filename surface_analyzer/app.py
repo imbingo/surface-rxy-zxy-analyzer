@@ -2726,7 +2726,7 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
 
     def add_origin(self): self._append_transform("ORIGIN(0,0)")
 
-    def reset_all(self, confirm=True):
+    def reset_all(self, confirm=True, *, clear_optical=True):
         if self.df_raw is None:
             return
         changed = bool(
@@ -2743,6 +2743,10 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
             return
+        if clear_optical:
+            self.optical_overlay = None
+            self.optical_options = self._default_optical_options()
+            self._sync_optical_controls()
         self.transform_pipeline = []
         self._invalidate_smart_roi_runtime_cache(
             topology=True, masks=True, reason='全部重置')

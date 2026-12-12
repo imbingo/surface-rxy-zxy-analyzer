@@ -31,6 +31,7 @@ with path.open('w') as f:
  np.savetxt(f,brightness.reshape(-1,10),fmt='%d')
  f.write('#\n');np.savetxt(f,encoded.reshape(-1,10),fmt='%d');f.write('#\n')
 app=QApplication([]);window=SurfaceAnalyzerPro(settings=QSettings(str(out/'preview.ini'),QSettings.Format.IniFormat))
+window.auto_sample_large_text=False
 window.resize(1620,1040)
 assert window.load_path(path)
 window.show();window.workflow_tabs.setCurrentIndex(2);window.set_theme_preference('light',persist=False)

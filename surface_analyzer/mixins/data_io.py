@@ -4513,14 +4513,16 @@ class DataIOMixin:
             progress(5, "正在识别文件类型和编码")
         suffix = Path(path).suffix.lower()
         selected = getattr(self, 'input_layout_mode', 'point_table')
-        if suffix == '.plux' or selected == 'sensofar_plux':
+        if suffix == '.plux':
             return self._read_builtin_instrument(path, 'sensofar_plux', progress, cancel_event)
         is_fizeau = False
         if suffix in ('.asc', '.dat', '.txt'):
             with open(path, 'rb') as probe:
                 is_fizeau = probe.readline(512).decode('utf-8-sig',errors='replace').strip() == 'Zygo ASCII Data File - Format 2'
-        if is_fizeau or selected == 'fizeau_asc':
+        if is_fizeau:
             return self._read_builtin_instrument(path, 'fizeau_asc', progress, cancel_event)
+        if selected in ('sensofar_plux', 'fizeau_asc'):
+            return self._read_builtin_instrument(path, selected, progress, cancel_event)
         # Extensions cannot override built-in text/Excel semantics.
         if suffix and suffix not in self.TEXT_SUFFIXES + self.EXCEL_SUFFIXES:
             entry = FormatRegistry().reader_for(suffix)
@@ -4930,6 +4932,7 @@ class DataIOMixin:
                             delattr(self, name)
                     else:
                         setattr(self, name, value)
+                self._sync_optical_controls()
                 for name, (items, current) in combo_state.items():
                     combo = getattr(self, name)
                     combo.blockSignals(True)
@@ -5423,7 +5426,7 @@ class DataIOMixin:
                 self._trans_cache_data = None
                 self.update_analysis()
             else:
-                self.reset_all(confirm=False)
+                self.reset_all(confirm=False, clear_optical=False)
             if getattr(self, '_import_dialog', None) is not None:
                 self._import_mapping_ready = (self._point_selection_ready or
                                               self._pending_sigma_reanalysis)
