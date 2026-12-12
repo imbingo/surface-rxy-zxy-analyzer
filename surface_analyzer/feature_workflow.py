@@ -148,4 +148,6 @@ def execute(recipe, files, output, report):
                       coordinate_policy=recipe.get('coordinate_policy'),note=recipe.get('note'))
         atomic_json(output/'run.json',plain(metadata));report(100,'三维流程完成，报告与测点已输出')
         return metadata
-    finally: w.close()
+    finally:
+        from .qt_worker_lifecycle import dispose_analysis_windows
+        dispose_analysis_windows([w])

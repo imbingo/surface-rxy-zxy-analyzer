@@ -210,13 +210,14 @@ def execute_group(recipe, files, output, report=lambda value,text:None, *, thick
         report(100,'本组成功完成')
         return metadata
     finally:
-        # Child process lifetime owns Qt objects. Do not schedule deferred
-        # widget destruction while Matplotlib draw-idle callbacks are pending.
-        for w in windows:w.close()
+        from .qt_worker_lifecycle import dispose_analysis_windows
+        dispose_analysis_windows(windows)
 
 
 def child_main(request_path):
     os.environ['QT_QPA_PLATFORM']='offscreen'
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
     request=json.loads(Path(request_path).read_text(encoding='utf-8'))
     output=Path(request['output'])
     stage='准备计算'
@@ -250,6 +251,7 @@ def process_group(recipe, files, output, progress, cancel, timeout=1800, *, work
     if getattr(sys,'frozen',False):command=[sys.executable,'--composite-worker',str(request)]
     else:command=[sys.executable,'-m','surface_analyzer','--composite-worker',str(request)]
     env=os.environ.copy();env['QT_QPA_PLATFORM']='offscreen';env['PYTHONIOENCODING']='utf-8'
+    env['PYTHONFAULTHANDLER']='1'
     # Ensure source checkout works regardless of the caller's working directory.
     root=str(Path(__file__).resolve().parents[1])
     env['PYTHONPATH']=root+os.pathsep+env.get('PYTHONPATH','')
