@@ -188,3 +188,24 @@ def test_asc_preserves_large_encoded_integer_precision(tmp_path):
     path.write_text(text)
     result=fizeau_asc.read(path,ReadContext())
     assert result['z'].flat[1]-result['z'].flat[0]==pytest.approx(.5*6.328e-7*1000/4096,rel=1e-8)
+
+
+def test_cleared_axes_detaches_optical_artist_safely(window,tmp_path):
+    w,app=window;path=tmp_path/'test.plux';make_plux(path);assert w.load_path(path)
+    artist=w.xy_raster.optical_artist
+    w.canvas.ax_xy.clear()
+    assert artist.axes is None
+    w._clear_optical_image()
+    assert w.xy_raster.optical_artist is None
+
+
+def test_unmapped_new_file_cannot_repaint_previous_optical(window,tmp_path,monkeypatch):
+    w,app=window;path=tmp_path/'test.plux';make_plux(path);assert w.load_path(path)
+    w.xy_raster.timer.stop()
+    other=tmp_path/'unmapped.csv';other.write_text('1,2,3\n4,5,6\n7,8,9\n')
+    w.input_layout_mode='point_table'
+    monkeypatch.setattr(w,'_workflow_notice',lambda *a,**k:None)
+    assert w.load_path(other)
+    assert w.df_raw is None and w.import_info['mapping_required']
+    assert w.optical_overlay is None and w.xy_raster.optical_artist is None
+    assert w.xy_raster.source is None

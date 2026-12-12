@@ -4933,6 +4933,8 @@ class DataIOMixin:
                     else:
                         setattr(self, name, value)
                 self._sync_optical_controls()
+                if self.df_raw is not None:
+                    self._render_optical_overlay()
                 for name, (items, current) in combo_state.items():
                     combo = getattr(self, name)
                     combo.blockSignals(True)
@@ -5027,6 +5029,9 @@ class DataIOMixin:
                 self.import_info = copy.deepcopy(_parsed_payload['import_info'])
                 self.last_import_note = str(_parsed_payload['last_import_note'])
 
+            # Invalidate pending display jobs before a new file can clear axes
+            # or wait for manual column mapping. Never repaint the previous file.
+            self.xy_raster.reset()
             self.optical_overlay = self.absolute_raw_df.attrs.pop('optical_overlay', None)
             self.optical_options = self._default_optical_options()
             self._sync_optical_controls()

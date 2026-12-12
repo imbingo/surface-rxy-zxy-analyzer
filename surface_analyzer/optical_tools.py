@@ -136,7 +136,10 @@ class OpticalToolsMixin:
                 lo=corners[:2].min(axis=1);hi=corners[:2].max(axis=1);pad=(hi-lo)*.03
                 ax.set_xlim(lo[0]-pad[0],hi[0]+pad[0]);ax.set_ylim(lo[1]-pad[1],hi[1]+pad[1])
         elif artist is not None:
-            artist.remove();controller.optical_artist=None
+            if artist.axes is not None:
+                try:artist.remove()
+                except (ValueError, NotImplementedError):pass
+            controller.optical_artist=None
         self.canvas.colorbar_canvas.setVisible(mode!='optical')
         self.canvas.xy_mode.setEnabled(mode!='optical')
         if mode=='height':ax.grid(True, linestyle='-', linewidth=.7, color='#edf0f3')
