@@ -173,13 +173,13 @@ class FileWorkspaceMixin:
     # Snapshot data is detached from the active UI on restore. Large arrays and
     # frames are transferred by reference, with no duplicate point-cloud copy.
     _WORKSPACE_DATA_FIELDS = (
-        'absolute_raw_df', 'df_raw', 'manual_mask', 'temp_selected_mask', 'active_idx',
+        'optical_overlay', 'absolute_raw_df', 'df_raw', 'manual_mask', 'temp_selected_mask', 'active_idx',
         'current_coeffs', 'n_filtered', 'last_metrics', '_point_selection_ready',
         '_analysis_z_full', 'last_sigma_summary', 'last_spatial_filter_summary',
         '_high_order_inputs', 'last_roi_keep_count', 'display_surface_mode', 'display_detrended',
         '_trans_cache_data', '_effective_roi_mask_cache')
     _WORKSPACE_COPY_FIELDS = (
-        'import_info', 'last_import_note', 'current_source_name', 'derived_columns',
+        'optical_options', 'import_info', 'last_import_note', 'current_source_name', 'derived_columns',
         'worksheet_data', 'manual_delete_operations', '_manual_delete_mask_history',
         'pending_delete_operation', 'transform_pipeline', 'roi_enabled', 'roi_shapes',
         '_last_deletion_replay', 'smart_roi_performance')
@@ -219,6 +219,7 @@ class FileWorkspaceMixin:
         try:
             for name, value in snapshot['state'].items():
                 setattr(self, name, value)
+            self._sync_optical_controls()
             self._df_version += 1
             self._analysis_revision += 1
             self._sigma_async_result = self._spatial_async_result = None
@@ -519,6 +520,9 @@ class FileWorkspaceMixin:
         self._workspace_active = None
         self.df_raw = self.absolute_raw_df = self.active_idx = self.manual_mask = None
         self.last_metrics = self.current_coeffs = self.pending_recipe = None
+        self.optical_overlay = None
+        self.optical_options = self._default_optical_options()
+        self._sync_optical_controls()
         self.import_info = {}
         self.current_source_name = '--'
         self.transform_pipeline = []

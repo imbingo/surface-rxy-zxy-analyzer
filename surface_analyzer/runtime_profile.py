@@ -7,12 +7,12 @@ from .version import RELEASE_CHANNEL
 
 
 def activate():
-    if RELEASE_CHANNEL != "vig-test":
+    if RELEASE_CHANNEL not in ("vig-test", "image-association"):
         return None
     from PyQt6.QtCore import QSettings
     root = Path(os.environ.get("SURFACE_ANALYZER_PROFILE_ROOT") or
                 Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local" / "share")) /
-                "SurfaceRxyZxyAnalyzerVIGTest")
+                ("SurfaceRxyZxyAnalyzerImageAssociation" if RELEASE_CHANNEL == "image-association" else "SurfaceRxyZxyAnalyzerVIGTest"))
     root.mkdir(parents=True, exist_ok=True)
     os.environ["SURFACE_ANALYZER_PROFILE_ROOT"] = str(root)
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)

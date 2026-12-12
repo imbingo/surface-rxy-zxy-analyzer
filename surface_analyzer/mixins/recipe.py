@@ -288,7 +288,7 @@ class RecipeMixin:
     def _apply_recipe_import_settings(self, recipe, *, persist=True):
         input_config = recipe.get('input', {}) or {}
         input_layout = str(input_config.get('layout_mode', getattr(self, 'input_layout_mode', 'point_table')))
-        if input_layout in ('point_table', 'pixel_xy', 'height_matrix', 'zygo_xyz'):
+        if input_layout in ('point_table', 'pixel_xy', 'height_matrix', 'zygo_xyz', 'sensofar_plux', 'fizeau_asc'):
             self.input_layout_mode = input_layout
             if persist:
                 self.settings.setValue("input_layout_mode", self.input_layout_mode)

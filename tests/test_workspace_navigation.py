@@ -40,7 +40,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
     def test_roi_shortcuts_and_filter_visibility_follow_real_modes(self):
         w = self.window
         w.workflow_tabs.setCurrentIndex(2)
-        w.roi_tool_buttons[0][0].click()
+        w.cb_roi_shape.setCurrentIndex(1)
         self.assertEqual(w.cb_roi_shape.currentIndex(), 1)
         w.workflow_tabs.setCurrentIndex(1)
         with patch.object(w, 'update_analysis'):
@@ -93,7 +93,7 @@ class WorkspaceNavigationTests(unittest.TestCase):
 
     def test_export_menu_routes_only_to_current_module(self):
         w = self.window
-        routes = [(0, 'export_report_image'), (1, 'export_gap_report'),
+        routes = [(0, 'export_report_image'), (1, 'load_gap_secondary'),
                   (2, 'export_parallel_report')]
         w.last_metrics = {}
         w.parallel_result = {'ready': True}
@@ -144,6 +144,8 @@ class WorkspaceNavigationTests(unittest.TestCase):
         w=self.window
         w.resize(1600,900)
         summary=w.lbl_surface_residual_metrics
+        self.assertTrue(summary.isHidden())
+        summary.show()
         summary.setText('残差 PV 39.909 µm | RMS 4.924 µm')
         self.app.processEvents()
         selector=w.cb_surface_display

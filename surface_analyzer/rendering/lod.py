@@ -50,6 +50,22 @@ def _lod_grid(dx, dy, budget):
     return nx, max(1, budget//nx)
 
 
+def _required_in_source(source, required):
+    """Intersect a tiny extrema set without sorting/hashing the whole cloud.
+
+    LOD calls usually pass zero to four required points. NumPy intersect1d
+    uniquifies both operands, which made empty/tiny requests cost seconds on
+    million-point sources. Preserve its sorted/unique result semantics.
+    """
+    required = np.asarray(required, dtype=np.int64)
+    if not len(required) or not len(source):
+        return np.empty(0, dtype=np.int64)
+    required = np.unique(required)
+    if len(required) <= 32:
+        return required[np.array([np.any(source == value) for value in required], dtype=bool)]
+    return np.intersect1d(source, required)
+
+
 def _spatial_lod_indices_reference(x, y, source, limit=30000, required=()):
     """One nearest-to-cell-center source point per occupied physical XY cell.
 
@@ -58,7 +74,7 @@ def _spatial_lod_indices_reference(x, y, source, limit=30000, required=()):
     """
     source = np.asarray(source, dtype=np.int64)
     limit = max(1, int(limit))
-    required = np.intersect1d(source, np.asarray(required, dtype=np.int64))
+    required = _required_in_source(source, required)
     if len(required) > limit:
         raise ValueError('Display limit smaller than required extrema count')
     if len(source) <= limit:
@@ -91,7 +107,7 @@ def spatial_lod_indices(x, y, source, limit=30000, required=()):
     """Deterministic spatial LOD with bounded temporary memory for large data."""
     source = np.asarray(source, dtype=np.int64)
     limit = max(1, int(limit))
-    required = np.intersect1d(source, np.asarray(required, dtype=np.int64))
+    required = _required_in_source(source, required)
     if len(required) > limit:
         raise ValueError('Display limit smaller than required extrema count')
     if len(source) <= limit or len(source) <= 250_000:

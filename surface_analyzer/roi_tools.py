@@ -5,6 +5,7 @@ import numpy as np
 from PyQt6.QtCore import Qt,QSignalBlocker
 from PyQt6.QtWidgets import (QWidget,QLabel,QPushButton,QVBoxLayout,QHBoxLayout,QFormLayout,
  QDialog,QDialogButtonBox,QDoubleSpinBox,QComboBox,QMessageBox,QMenu)
+from .widgets import NoWheelComboBox, NoWheelDoubleSpinBox
 from .pose_operations import rz_action,parse_rz,rotate_xy
 
 TYPES=('rect','smart_face','circle','point','line')
@@ -22,7 +23,7 @@ def follow_rois(shapes,degrees,cx,cy):
 
 class ROIToolsMixin:
     def _roi_task_busy(self):
-        return getattr(self,'_task_thread',None) is not None or bool(getattr(self,'_closing_requested',False))
+        return getattr(self,'_task_thread',None) is not None or bool(getattr(self,'_closing_after_task',False) or getattr(self,'_window_destroyed',False))
 
     def _install_roi_inspector(self, layout):
         panel=QWidget();box=QVBoxLayout(panel);box.setContentsMargins(0,0,0,0);box.setSpacing(5)
@@ -130,7 +131,7 @@ class ROIToolsMixin:
         dialog=QDialog(self);dialog.setWindowTitle(('创建' if create else '编辑')+NAMES[typ]+' ROI');dialog.setMinimumWidth(420)
         layout=QVBoxLayout(dialog);form=QFormLayout();layout.addLayout(form);fields={}
         def field(key,label,value,positive=False):
-            spin=QDoubleSpinBox();spin.setObjectName('roiEdit_'+key);spin.setDecimals(6);spin.setRange(.000001 if positive else -1e9,1e9);spin.setValue(value);fields[key]=spin;form.addRow(label,spin)
+            spin=NoWheelDoubleSpinBox();spin.setObjectName('roiEdit_'+key);spin.setDecimals(6);spin.setRange(.000001 if positive else -1e9,1e9);spin.setValue(value);fields[key]=spin;form.addRow(label,spin)
         if typ=='smart_face':
             for key,label in [('seed_x','种子 X (mm)'),('seed_y','种子 Y (mm)'),('seed_z','种子 Z (mm)'),('z_tolerance_mm','抓面容差 (mm)')]:field(key,label,roi.get(key,0),key=='z_tolerance_mm')
         else:
@@ -178,18 +179,18 @@ class ROIToolsMixin:
         revision=(self._df_version,tuple(self.transform_pipeline))
         dialog=QDialog(self);self._rz_dialog=dialog;dialog.setWindowTitle('Rz 角度校正');dialog.setMinimumWidth(470)
         layout=QVBoxLayout(dialog);heading=QLabel('Rz 角度校正');heading.setStyleSheet('font-size:16px; font-weight:600;');layout.addWidget(heading);form=QFormLayout();layout.addLayout(form)
-        mode=QComboBox();mode.addItems(['输入角度','两点定向']);form.addRow('校正方式',mode)
-        angle=QDoubleSpinBox();angle.setRange(-360,360);angle.setDecimals(6);angle.setSuffix(' °');angle.setObjectName('rzAngle');form.addRow('旋转角度',angle)
-        origin=QComboBox();origin.addItems(['本次未删除有效点 XY 包围盒中心','当前坐标原点 (0,0)','自定义中心']);form.addRow('旋转中心',origin)
-        cx=QDoubleSpinBox();cy=QDoubleSpinBox()
+        mode=NoWheelComboBox();mode.addItems(['输入角度','两点定向']);form.addRow('校正方式',mode)
+        angle=NoWheelDoubleSpinBox();angle.setRange(-360,360);angle.setDecimals(6);angle.setSuffix(' °');angle.setObjectName('rzAngle');form.addRow('旋转角度',angle)
+        origin=NoWheelComboBox();origin.addItems(['本次未删除有效点 XY 包围盒中心','当前坐标原点 (0,0)','自定义中心']);form.addRow('旋转中心',origin)
+        cx=NoWheelDoubleSpinBox();cy=NoWheelDoubleSpinBox()
         for widget,value in ((cx,center[0]),(cy,center[1])):widget.setRange(-1e9,1e9);widget.setDecimals(6);widget.setValue(value)
         form.addRow('中心 X (mm)',cx);form.addRow('中心 Y (mm)',cy)
         point_panel=QWidget();point_form=QFormLayout(point_panel);coords=[]
         for label,value in [('起点 X',center[0]),('起点 Y',center[1]),('终点 X',center[0]+1),('终点 Y',center[1])]:
-            widget=QDoubleSpinBox();widget.setRange(-1e9,1e9);widget.setDecimals(6);widget.setValue(value);coords.append(widget);point_form.addRow(label+' (mm)',widget)
-        target=QComboBox();target.addItems(['对齐 X 轴','对齐 Y 轴']);point_form.addRow('目标方向',target)
+            widget=NoWheelDoubleSpinBox();widget.setRange(-1e9,1e9);widget.setDecimals(6);widget.setValue(value);coords.append(widget);point_form.addRow(label+' (mm)',widget)
+        target=NoWheelComboBox();target.addItems(['对齐 X 轴','对齐 Y 轴']);point_form.addRow('目标方向',target)
         pick=QPushButton('到 XY 图依次点两点');point_form.addRow(pick);layout.addWidget(point_panel)
-        policy=QComboBox();policy.addItems(['保留区域坐标，重新选择落入的测点','XY 几何区域随物料旋转']);form.addRow('已有 ROI',policy)
+        policy=NoWheelComboBox();policy.addItems(['保留区域坐标，重新选择落入的测点','XY 几何区域随物料旋转']);form.addRow('已有 ROI',policy)
         note=QLabel('从 +Z 看向 XY，逆时针为正；只变换 XY，Z 不变。\n角度和本次中心坐标将写入 Recipe；不是每次上料自动识别边缘。');note.setWordWrap(True);layout.addWidget(note)
         preview=QLabel();preview.setWordWrap(True);preview.setObjectName('rzPreview');layout.addWidget(preview)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Apply|QDialogButtonBox.StandardButton.Cancel);layout.addWidget(buttons)
@@ -239,7 +240,8 @@ class ROIToolsMixin:
         def finish(*_):
             clear_preview();self._rz_dialog=None;self._rz_point_receiver=None
             if self.selection_mode=='rz_axis':self.selection_mode='delete'
-            self.canvas.ax_xy.figure.canvas.draw_idle();dialog.deleteLater()
+            if not getattr(self,'_window_destroyed',False):self.canvas.ax_xy.figure.canvas.draw_idle()
+            dialog.deleteLater()
         for widget in coords:widget.valueChanged.connect(update)
         for widget in (cx,cy,angle):widget.valueChanged.connect(update)
         mode.currentIndexChanged.connect(update);target.currentIndexChanged.connect(update);policy.currentIndexChanged.connect(update);origin.currentIndexChanged.connect(origin_change)

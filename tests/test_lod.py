@@ -34,3 +34,17 @@ class LODTests(unittest.TestCase):
         self.assertLessEqual(len(shown),100)
         self.assertTrue(set(shown).issubset(source))
         self.assertTrue({250,899}.issubset(shown))
+
+
+def test_required_extrema_does_not_unique_the_million_point_source(monkeypatch):
+    from surface_analyzer.rendering.lod import _required_in_source
+    source=np.arange(1_000_000,dtype=np.int64)
+    expected=np.array([0,23,999999])
+    original_unique=np.unique
+    def bounded_unique(values,*args,**kwargs):
+        assert len(values)<=32, 'tiny extrema intersection must not sort/hash the full source'
+        return original_unique(values,*args,**kwargs)
+    monkeypatch.setattr(np,'unique',bounded_unique)
+    np.testing.assert_array_equal(_required_in_source(source,[]),[])
+    np.testing.assert_array_equal(_required_in_source(source,[999999,23,23,-1,1000000,0]),expected)
+    np.testing.assert_array_equal(_required_in_source(source[::-1],[23,0,999999]),expected)
