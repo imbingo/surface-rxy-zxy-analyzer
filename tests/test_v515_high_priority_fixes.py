@@ -19,7 +19,7 @@ from surface_analyzer.file_workspace import WorkspaceFile, fingerprint, read_gro
 
 def _wait(app, window):
     deadline = time.monotonic() + 20
-    while window._task_thread is not None or window._pending_sigma_reanalysis:
+    while window._workspace_busy():
         assert time.monotonic() < deadline
         app.processEvents()
         time.sleep(0.005)

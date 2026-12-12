@@ -109,6 +109,8 @@ class ModuleExtensionRegistry:
                     item['status'] = 'disabled'
             except Exception as exc:
                 item['status'] = str(exc) or type(exc).__name__
+            if item['id'] == 'generic-plane-fit':
+                item['status'] = '已由主程序内置，无需另装；旧包不再加载'
             entries.append(item)
         self._entries = entries
         return list(entries)

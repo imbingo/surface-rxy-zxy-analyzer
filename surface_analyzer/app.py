@@ -181,7 +181,7 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
             self.settings.remove(legacy_start_key)
         saved_layout = str(self.settings.value("input_layout_mode", "point_table"))
         self.input_layout_mode = saved_layout if saved_layout in (
-            'point_table', 'pixel_xy', 'height_matrix', 'zygo_xyz', 'sensofar_plux', 'fizeau_asc') else 'point_table'
+            'point_table', 'pixel_xy', 'height_matrix', 'zygo_xyz', 'sensofar_plux', 'fizeau_asc', 'fizeau_datx') else 'point_table'
         had_layout_setting = self.settings.contains("input_layout_mode")
         self.pitch_source = str(self.settings.value(
             "pitch_source", "auto"))
@@ -723,9 +723,9 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
         self.empty_state.open_requested.connect(self.load_file)
 
         self.right_stack = QStackedWidget()
-        main_scroll = QScrollArea()
-        main_scroll.setWidgetResizable(True)
-        main_scroll.setWidget(right_main_panel)
+        # Plot workspace fits the viewport; only the left editor scrolls.
+        main_scroll = right_main_panel
+        self.plot_workspace_panel = right_main_panel
         gap_panel = self._build_gap_right_panel()
         parallel_panel = self._build_parallel_right_panel()
         self.right_stack.addWidget(main_scroll)
@@ -1341,7 +1341,7 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
             button.setChecked(view is None)
             self.view_buttons[view] = button
             bind_icon(button, lambda name='grid' if view is None else '3d' if view == '3D' else 'xy': workspace_icon(name))
-            button.clicked.connect(lambda checked=False, target=view: self.canvas.set_focused_view(target))
+            button.clicked.connect(lambda checked=False, target=view: self.canvas.reset_layout() if target is None else self.canvas.set_focused_view(target))
             head.addWidget(button)
         fit_button = QPushButton("适应窗口")
         fit_button.clicked.connect(self._fit_all_plot_views)
@@ -1838,11 +1838,11 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
         self.cb_roi_shape.addItems(["矩形 ROI", "智能抓面", "圆形 ROI", "点 ROI", "线 ROI"])
         self.cb_roi_shape.currentIndexChanged.connect(self._sync_roi_input_state)
         self.cb_roi_shape.setAccessibleName("创建区域类型")
-        roi_tools = QHBoxLayout()
-        roi_tools.addWidget(QLabel("创建区域"))
-        roi_tools.addWidget(self.cb_roi_shape, 1)
+        rg.setColumnMinimumWidth(0, 82)
+        rg.addWidget(QLabel("创建区域"), 1, 0)
+        rg.addWidget(self.cb_roi_shape, 1, 1)
+        self.cb_roi_shape.setMinimumContentsLength(8)
         self.roi_tool_buttons = []
-        rg.addLayout(roi_tools, 1, 0, 1, 2)
 
         self.btn_roi_mouse = QPushButton("开始框选 ROI")
         self.btn_roi_mouse.setCheckable(True)
@@ -2318,11 +2318,15 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
         return button
 
     def _load_module_extensions(self):
-        for entry in self.module_extension_registry.entries():
+        from .generic_fit import create_module
+        entries = [dict(id='generic-plane-fit', name='通用三维拟合', status='ready', builtin=True)]
+        entries += [entry for entry in self.module_extension_registry.entries()
+                    if entry['id'] != 'generic-plane-fit']
+        for entry in entries:
             if entry.get('status') != 'ready':
                 continue
             host = ModuleHost(self, entry['id'])
-            module = self.module_extension_registry.load(entry, host)
+            module = create_module(host) if entry.get('builtin') else self.module_extension_registry.load(entry, host)
             if module is None:
                 continue
             sidebar_parent = QWidget()
@@ -2355,6 +2359,7 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
                         getattr(module, 'uses_export_origin', False)),
                     'on_idle': module.on_idle,
                     'extension': module,
+                    'builtin': bool(entry.get('builtin')),
                 }
                 if tab_index != len(self.module_descriptors):
                     raise RuntimeError("扩展模块导航顺序不一致")
@@ -2383,9 +2388,10 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
                         self.module_buttons.remove(rail_button)
                     self.module_rail_layout.removeWidget(rail_button)
                     rail_button.deleteLater()
+                if entry.get('builtin'):
+                    raise RuntimeError(f'内置通用三维拟合初始化失败：{exc}') from exc
                 self.module_extension_registry.unload(entry)
-                self.module_extension_registry.mark_error(
-                    entry, f"模块构建失败：{exc}")
+                self.module_extension_registry.mark_error(entry, f"模块构建失败：{exc}")
                 sidebar_parent.deleteLater()
 
     def setup_parallel_tab(self, parent_widget):
@@ -4102,6 +4108,7 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
             self._show_status("正在安全取消后台任务，完成后将自动关闭窗口…")
             event.ignore()
             return
+        self.canvas.shutdown_layout()
         self._window_destroyed = True
         if hasattr(self, 'xy_raster'):
             self.xy_raster.shutdown()

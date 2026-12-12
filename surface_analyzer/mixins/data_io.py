@@ -177,7 +177,7 @@ class DataIOMixin:
     @staticmethod
     def _input_layout_label(layout_mode):
         return {
-            'sensofar_plux': 'Sensofar PLUX', 'fizeau_asc': '菲索 ASC',
+            'sensofar_plux': 'Sensofar PLUX', 'fizeau_asc': '菲索 ASC', 'fizeau_datx': '菲索 DATX',
             'point_table': 'XYZ物理坐标',
             'pixel_xy': 'Pixel XY / 像素XY',
             'height_matrix': 'Z Matrix / 高度矩阵',
@@ -187,7 +187,7 @@ class DataIOMixin:
     @staticmethod
     def _input_layout_short_label(layout_mode):
         return {
-            'sensofar_plux': 'PLUX', 'fizeau_asc': '菲索 ASC',
+            'sensofar_plux': 'PLUX', 'fizeau_asc': '菲索 ASC', 'fizeau_datx': '菲索 DATX',
             'point_table': 'XYZ',
             'pixel_xy': 'Pixel XY',
             'height_matrix': 'Z矩阵',
@@ -633,6 +633,7 @@ class DataIOMixin:
         cb_input_layout.addItem("Zygo XYZ（兼容）", "zygo_xyz")
         cb_input_layout.addItem('Sensofar PLUX（高度＋图像）', 'sensofar_plux')
         cb_input_layout.addItem('菲索 ASC（相位＋强度图）', 'fizeau_asc')
+        cb_input_layout.addItem('菲索 DATX（高度＋强度图）', 'fizeau_datx')
         layout_index = cb_input_layout.findData(getattr(self, 'input_layout_mode', 'point_table'))
         cb_input_layout.setCurrentIndex(layout_index if layout_index >= 0 else 0)
         cb_input_layout.setToolTip(
@@ -4440,10 +4441,10 @@ class DataIOMixin:
         return self._instrument_result_table(result, entry, path, progress, cancel_event)
 
     def _read_builtin_instrument(self, path, kind, progress=None, cancel_event=None):
-        from ..readers import plux, fizeau_asc
-        reader = plux if kind == 'sensofar_plux' else fizeau_asc
+        from ..readers import plux, fizeau_asc, datx
+        reader = {'sensofar_plux': plux, 'fizeau_asc': fizeau_asc, 'fizeau_datx': datx}[kind]
         result = reader.read(path, ReadContext(progress, cancel_event))
-        entry = dict(name='Sensofar PLUX' if kind == 'sensofar_plux' else '菲索 ASC', id=kind, version='builtin')
+        entry = dict(name={'sensofar_plux':'Sensofar PLUX', 'fizeau_asc':'菲索 ASC', 'fizeau_datx':'菲索 DATX'}[kind], id=kind, version='builtin')
         return self._instrument_result_table(result, entry, path, progress, cancel_event)
 
     def _instrument_result_table(self, result, entry, path, progress=None, cancel_event=None):
@@ -4512,7 +4513,7 @@ class DataIOMixin:
             if image is not None:
                 frame.attrs['optical_overlay'] = OpticalOverlay(image=image,
                     base_extent=tuple(result.get('optical_extent') or grid_extent(grid['shape'],grid['pitch'],grid['origin'])),
-                    source_paths=(str(path),),source_kind='plux_embedded' if entry['id']=='sensofar_plux' else 'asc_embedded',
+                    source_paths=(str(path),),source_kind={'sensofar_plux':'plux_embedded','fizeau_asc':'asc_embedded','fizeau_datx':'datx_embedded'}.get(entry['id'],'external_single'),
                     mapping_status='文件标定（首次使用请核对方向）',notes=result.get('optical_image_source',''))
         self.last_import_note = info['notes']
         return self._enforce_analysis_input_cap(frame, reader=entry['name'])
@@ -4532,6 +4533,8 @@ class DataIOMixin:
             progress(5, "正在识别文件类型和编码")
         suffix = Path(path).suffix.lower()
         selected = getattr(self, 'input_layout_mode', 'point_table')
+        if suffix == '.datx':
+            return self._read_builtin_instrument(path, 'fizeau_datx', progress, cancel_event)
         if suffix == '.plux':
             return self._read_builtin_instrument(path, 'sensofar_plux', progress, cancel_event)
         is_fizeau = False
@@ -4540,7 +4543,7 @@ class DataIOMixin:
                 is_fizeau = probe.readline(512).decode('utf-8-sig',errors='replace').strip() == 'Zygo ASCII Data File - Format 2'
         if is_fizeau:
             return self._read_builtin_instrument(path, 'fizeau_asc', progress, cancel_event)
-        if selected in ('sensofar_plux', 'fizeau_asc'):
+        if selected in ('sensofar_plux', 'fizeau_asc', 'fizeau_datx'):
             return self._read_builtin_instrument(path, selected, progress, cancel_event)
         # Extensions cannot override built-in text/Excel semantics.
         if suffix and suffix not in self.TEXT_SUFFIXES + self.EXCEL_SUFFIXES:
@@ -5027,6 +5030,7 @@ class DataIOMixin:
                 self._import_dialog = None
 
             def cancelled():
+                self._workspace_append_queue = []
                 restore_previous()
                 if _completion is not None:
                     _completion(False)

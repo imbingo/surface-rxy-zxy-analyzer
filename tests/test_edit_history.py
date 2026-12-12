@@ -13,7 +13,7 @@ from surface_analyzer import edit_history
 
 def wait(app,w):
     end=time.monotonic()+45
-    while w._task_thread is not None or w._pending_sigma_reanalysis:
+    while w._workspace_busy():
         assert time.monotonic()<end
         app.processEvents();time.sleep(.005)
     app.processEvents()

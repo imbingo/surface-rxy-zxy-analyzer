@@ -5,9 +5,9 @@ import sys
 from pathlib import Path
 
 
-APP_VERSION = "V5.1.8"
-RELEASE_CHANNEL = "image-association"
-DISPLAY_VERSION = "图像关联版"
+APP_VERSION = "V5.1.9"
+RELEASE_CHANNEL = "stable"
+DISPLAY_VERSION = APP_VERSION
 SOURCE_BASE_VERSION = "V3.9.3"
 
 

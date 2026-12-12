@@ -1,0 +1,85 @@
+name: Validate and build V5.1.9
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/v5.1.9]
+permissions:
+  contents: read
+concurrency:
+  group: v519-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    name: Windows tests (${{ matrix.group }})
+    runs-on: windows-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [instruments, interface, features, vig, core]
+    env:
+      QT_QPA_PLATFORM: offscreen
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python scripts/run_v519_tests.py ${{ matrix.group }}
+  build:
+    name: Windows installer and frozen acceptance
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      QT_QPA_PLATFORM: offscreen
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONIOENCODING: utf-8
+      OPTICAL_SCREENSHOTS: .qa/v519
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Capture actual application
+        run: python scripts/preview_v519.py
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { choco install innosetup --yes --no-progress }
+      - name: Build main and VIG installers
+        shell: pwsh
+        run: |
+          ./scripts/build_release.ps1 -Python python -SkipTests
+          ./scripts/build_module_extension.ps1 -Id vig-image
+      - name: Frozen DATX, TIFF, builtin module and dock acceptance
+        shell: pwsh
+        run: |
+          $exe = "$PWD/dist/SurfaceRxyZxyAnalyzer/SurfaceRxyZxyAnalyzer.exe"
+          $process = Start-Process $exe -ArgumentList '--check-v519', '--output-json', '".qa/v519/frozen-smoke.json"' -PassThru
+          if (!$process.WaitForExit(240000)) { & taskkill /PID $process.Id /T /F; throw 'Frozen check timed out' }
+          $process.Refresh()
+          if ($process.ExitCode -ne 0) { throw 'Frozen V5.1.9 check failed' }
+          $report = Get-Content .qa/v519/frozen-smoke.json -Raw | ConvertFrom-Json
+          if (!$report.ok -or $report.version -ne 'V5.1.9' -or $report.source_commit -ne '${{ github.sha }}') { throw 'Frozen provenance or checks failed' }
+      - name: Verify installer clean installation and user-data preservation
+        shell: pwsh
+        run: |
+          ./scripts/verify_release_installation.ps1 -Setup "$PWD/release/SurfaceRxyZxyAnalyzer_Setup_V5.1.9.exe" -WorkRoot "$PWD/.qa/installer" -ExpectedVersion V5.1.9 -ExpectedCommit $env:GITHUB_SHA
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: V5.1.9-installers-and-verification
+          path: |
+            .qa
+            release/*V5.1.9*
+            release/*VigImageExtension*
+            release/update_manifest.json
+          include-hidden-files: true
+          if-no-files-found: error

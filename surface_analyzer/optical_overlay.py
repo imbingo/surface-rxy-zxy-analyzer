@@ -56,16 +56,15 @@ def grid_extent(shape, pitch, origin=(0., 0.)):
 def load_external_image(path, *, cancel_event=None, progress=None):
     check_task_control(cancel_event, stage='读取光学图')
     if progress: progress(10, '正在读取光学图片（仅用于定位）')
-    with Image.open(path) as original:
-        if original.width*original.height > MAX_IMAGE_PIXELS:
-            raise ValueError('光学图超过 6400 万像素，请先导出较小图像')
-        if getattr(original, 'n_frames', 1) > 1:
-            raise ValueError('首版支持单帧图像，请导出需要的一帧后关联')
+    from .image_decoding import decode_image
+    original, decoder_note = decode_image(path, cancel_event)
+    with original:
         original_size = original.size
-        # EXIF rotations change pixel correspondence: do not silently apply them.
-        image = original.convert('RGB') if original.mode in ('RGB', 'RGBA', 'P', 'CMYK') else original
+        image = original.convert('RGB') if original.mode in ('RGB', 'RGBA', 'P', 'CMYK') else original if original.mode == 'L' else original.convert('F')
         image.thumbnail((TEXTURE_SIDE, TEXTURE_SIDE), Image.Resampling.LANCZOS)
         data = display_uint8(np.asarray(image)).copy()
+    if progress:
+        progress(95, decoder_note)
     check_task_control(cancel_event, stage='读取光学图')
     data.flags.writeable = False
     if progress: progress(100, '光学图读取完成')

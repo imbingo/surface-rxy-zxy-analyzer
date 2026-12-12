@@ -15,7 +15,7 @@ from .workers import TaskCancelled
 
 API_VERSION = 1
 # Native binary formats must be accepted without an optional reader extension.
-BUILTIN_INSTRUMENT_SUFFIXES = (".plux",)
+BUILTIN_INSTRUMENT_SUFFIXES = (".plux", ".datx")
 
 
 def extension_root():

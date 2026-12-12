@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QFileDialog, QLabel, QSplitter, QGroupBox, QGridLayout, QMessageBox,
     QScrollArea, QComboBox, QTabWidget, QDoubleSpinBox, QSpinBox, QCheckBox,
     QDialog, QDialogButtonBox, QFrame, QSizePolicy, QGraphicsDropShadowEffect,
-    QStackedWidget, QSizeGrip, QToolButton, QStyle, QStyleOption, QStyledItemDelegate, QStyleOptionViewItem,
+    QStackedWidget, QSizeGrip, QToolButton, QDockWidget, QMenu, QStyle, QStyleOption, QStyledItemDelegate, QStyleOptionViewItem,
 )
 from PyQt6.QtCore import Qt, QPoint, QPointF, QEvent, QSize, QRectF, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QPixmap, QPainter, QPen, QFont, QFontMetricsF, QPalette
@@ -288,11 +288,16 @@ class MultiViewCanvas(QWidget):
             'xtick.color': '#6b7682', 'ytick.color': '#6b7682',
             'xtick.labelsize': 9, 'ytick.labelsize': 9,
         })
-        grid = QGridLayout(self)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(12)
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.dock_host = QMainWindow(self, Qt.WindowType.Widget)
+        self.dock_host.setWindowFlags(Qt.WindowType.Widget)
+        self.dock_host.setObjectName('plotDockHost')
+        self.dock_host.setDockOptions(QMainWindow.DockOption.AllowNestedDocks |
+            QMainWindow.DockOption.AllowTabbedDocks | QMainWindow.DockOption.AnimatedDocks)
+        layout.addWidget(self.dock_host)
+        self._docks = {}
+        self._before_focus = None
         self.ax3d, c3, card3, self.title_3d, b3 = self._make_card("3D 原始高度", '3d', '3D')
         self.ax_xy, cxy, cardxy, self.title_xy, bxy = self._make_card("XY 俯视分布", None, 'XY')
         self.xy_mode = NoWheelComboBox(self)
@@ -309,7 +314,7 @@ class MultiViewCanvas(QWidget):
         self.btn_xy_filtered_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_xy_filtered_toggle.setToolTip('切换 XY 图中滤波剔除点的显示方式（灰显 / 隐藏 / 原样）。')
         self.btn_xy_filtered_toggle.hide()
-        header = cardxy.layout().itemAt(0).layout()
+        header = cardxy.header_layout
         header.insertWidget(header.count()-1, self.btn_xy_filtered_toggle)
         header.insertWidget(header.count()-1, self.xy_mode)
         self.xy_resolution = NoWheelComboBox(self)
@@ -319,64 +324,137 @@ class MultiViewCanvas(QWidget):
         self.ax_xz, cxz, cardxz, self.title_xz, bxz = self._make_card("X-Z 投影", None, 'XZ')
         self.ax_yz, cyz, cardyz, self.title_yz, byz = self._make_card("Y-Z 投影", None, 'YZ')
         self._canvases = [c3, cxy, cxz, cyz]
-        self._grid = grid
         self._cards = [card3,cardxy,cardxz,cardyz]
         self._views = ('3D', 'XY', 'XZ', 'YZ')
         self._card_by_view = dict(zip(self._views, self._cards))
         self._canvas_by_view = dict(zip(self._views, self._canvases))
         self.focus_buttons = dict(zip(self._views, (b3,bxy,bxz,byz)))
         self.focused_view = None
-        self._layout_columns = 2
-        self._layout_cards()
+        for view, card in self._card_by_view.items():
+            dock = QDockWidget(view, self.dock_host)
+            dock.setObjectName('plotDock_' + view)
+            dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable |
+                QDockWidget.DockWidgetFeature.DockWidgetFloatable |
+                QDockWidget.DockWidgetFeature.DockWidgetClosable)
+            dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+            card.layout().removeWidget(card.header_widget)
+            dock.setTitleBarWidget(card.header_widget)
+            dock.setWidget(card)
+            self._docks[view] = dock
+            menu_button = QToolButton(card.header_widget)
+            menu_button.setText('⋯')
+            menu_button.setAccessibleName(view + '视图选项')
+            menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            menu = QMenu(menu_button)
+            floating = menu.addAction('浮动 / 停靠')
+            floating.triggered.connect(lambda checked=False, key=view: self.float_view(key))
+            hidden = menu.addAction('折叠此视图')
+            hidden.triggered.connect(lambda checked=False, key=view: self.set_view_visible(key, False))
+            menu.addSeparator()
+            for other in self._views:
+                action = menu.addAction('显示 ' + other)
+                action.triggered.connect(lambda checked=False, key=other: self.set_view_visible(key, True))
+            menu.addSeparator()
+            menu.addAction('恢复默认四视图', self.reset_layout)
+            menu_button.setMenu(menu)
+            card.header_layout.insertWidget(card.header_layout.count()-1, menu_button)
+        self.reset_layout()
+        settings = getattr(parent, 'settings', None)
+        saved = settings.value('plots/dock_state') if settings is not None else None
+        if saved is not None:
+            try:
+                self.dock_host.restoreState(saved)
+                # Avoid invisible/off-screen floating windows after monitor changes.
+                for dock in self._docks.values():
+                    if dock.isFloating():
+                        screens = QApplication.screens()
+                        if not any(screen.availableGeometry().intersects(dock.frameGeometry()) for screen in screens):
+                            dock.setFloating(False)
+                if not any(not d.isHidden() for d in self._docks.values()):
+                    self.reset_layout()
+            except (TypeError, RuntimeError):
+                self.reset_layout()
 
     def _layout_cards(self):
-        for card in self._cards:
-            self._grid.removeWidget(card)
+        self.setMinimumHeight(0)
+
+    def reset_layout(self):
         if self.focused_view is not None:
-            self.setMinimumHeight(0)
-            self._grid.addWidget(self._card_by_view[self.focused_view], 0, 0, 1, 2)
+            self.set_focused_view(None)
+        host = self.dock_host
+        for dock in self._docks.values():
+            dock.setFloating(False)
+            host.removeDockWidget(dock)
+        docks = list(self._docks.values())
+        if not docks:
             return
-        columns = 1 if self.width() < 650 else 2
-        self._layout_columns = columns
-        for i, card in enumerate(self._cards):
-            self._grid.addWidget(card, i // columns, i % columns)
-        self._grid.setColumnStretch(1, 1 if columns == 2 else 0)
-        self.setMinimumHeight(1040 if columns == 1 else 460)
+        host.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, docks[0])
+        host.splitDockWidget(docks[0], docks[1], Qt.Orientation.Horizontal)
+        host.splitDockWidget(docks[0], docks[2], Qt.Orientation.Vertical)
+        host.splitDockWidget(docks[1], docks[3], Qt.Orientation.Vertical)
+        for dock in docks:
+            dock.show()
+        QTimer.singleShot(0, self._balance_docks)
+
+    def _balance_docks(self):
+        if self.focused_view is None and not getattr(self.parent(), '_window_destroyed', False):
+            docks=list(self._docks.values())
+            self.dock_host.resizeDocks(docks[:2], [1,1], Qt.Orientation.Horizontal)
+            self.dock_host.resizeDocks([docks[0],docks[2]], [1,1], Qt.Orientation.Vertical)
+            self.dock_host.resizeDocks([docks[1],docks[3]], [1,1], Qt.Orientation.Vertical)
+
+    def set_view_visible(self, view, visible=True):
+        if self.focused_view is not None:
+            self.set_focused_view(None)
+        dock=self._docks[view]
+        if not visible and sum(not d.isHidden() for d in self._docks.values()) <= 1:
+            return
+        dock.setVisible(visible)
+
+    def float_view(self, view):
+        if self.focused_view is not None:
+            self.set_focused_view(None)
+        dock=self._docks[view]
+        dock.setFloating(not dock.isFloating())
+        dock.show()
+        if dock.isFloating():
+            dock.resize(720,540)
 
     def set_focused_view(self, view=None):
-        if view is not None and view not in self._card_by_view:
-            raise ValueError(f'Unknown plot view: {view}')
+        if view is not None and view not in self._docks:
+            raise ValueError('Unknown plot view: ' + str(view))
         if view == self.focused_view:
             return
+        if self.focused_view is not None and self._before_focus is not None:
+            self.dock_host.restoreState(self._before_focus)
         self.focused_view = view
-        for key, card in self._card_by_view.items():
-            card.setVisible(view is None or key == view)
-        for key, button in self.focus_buttons.items():
-            restore = view == key
-            bind_icon(button, lambda value=restore: focus_icon(value))
-            button.setToolTip('还原四视图（Esc）' if restore else f'放大 {key} 视图')
-            button.setAccessibleName('还原四视图' if restore else f'放大 {key} 视图')
-        self._layout_cards()
-        self.updateGeometry()
-        if view is None:
-            for canvas in self._canvases:
-                canvas.draw_idle()
+        if view is not None:
+            self._before_focus=self.dock_host.saveState()
+            selected=self._docks[view]
+            selected.setFloating(False)
+            selected.show()
+            for key,dock in self._docks.items():
+                dock.setVisible(key == view)
         else:
-            self._canvas_by_view[view].draw_idle()
+            self._before_focus=None
+        for key,button in self.focus_buttons.items():
+            restore=view == key
+            bind_icon(button, lambda value=restore: focus_icon(value))
+            button.setToolTip('还原布局（Esc）' if restore else f'放大 {key} 视图')
+            button.setAccessibleName('还原布局' if restore else f'放大 {key} 视图')
         self.focusChanged.emit(view)
+        for canvas in self._canvases:
+            canvas.draw_idle()
 
     def toggle_focused_view(self, view):
         self.set_focused_view(None if self.focused_view == view else view)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if not hasattr(self,'_cards'):
-            return
-        if self.focused_view is not None:
-            return
-        columns = 1 if self.width() < 650 else 2
-        if columns != self._layout_columns:
-            self._layout_cards()
+    def shutdown_layout(self):
+        settings=getattr(self.parent(), 'settings', None)
+        if settings is not None:
+            settings.setValue('plots/dock_state', self._before_focus if self.focused_view else self.dock_host.saveState())
+        for dock in self._docks.values():
+            dock.hide()
 
     def _make_card(self, title, projection, view):
         card = QFrame(); card.setObjectName("plotCard")
@@ -396,7 +474,12 @@ class MultiViewCanvas(QWidget):
         focus.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         focus.clicked.connect(lambda checked=False, key=view: self.toggle_focused_view(key))
         head.addWidget(dot); head.addWidget(tlabel); head.addStretch(); head.addWidget(focus)
-        v.addLayout(head)
+        header_widget = QWidget(card)
+        header_widget.setLayout(head)
+        header_widget.setMinimumHeight(32)
+        card.header_layout = head
+        card.header_widget = header_widget
+        v.addWidget(header_widget)
         if projection == '3d':
             # A manually positioned orthographic axis uses the wide card much
             # better than constrained_layout, which tends to shrink 3D axes to
@@ -412,6 +495,8 @@ class MultiViewCanvas(QWidget):
             fig = Figure(constrained_layout=True)
             ax = fig.add_subplot(111, projection=projection)
         canvas = FigureCanvas(fig)
+        canvas.setMinimumSize(40, 40)
+        canvas.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         if view in ('XY', '3D'):
             content = QHBoxLayout()
             content.setContentsMargins(0, 0, 0, 0)

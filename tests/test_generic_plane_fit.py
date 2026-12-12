@@ -186,20 +186,15 @@ def workspace(tmp_path, monkeypatch):
 
 
 
-def test_published_host_fails_with_explicit_capability_reason():
+def test_builtin_replaces_legacy_extension_and_preserves_capability_guard():
     registry = ModuleExtensionRegistry(EXTENSION.parent)
     entry = next(item for item in registry.entries() if item['id'] == EXTENSION.name)
-    assert entry['status'] == 'ready'
+    assert '主程序内置' in entry['status']
     legacy_host = SimpleNamespace(api_version=1, app_version='V5.0.8')
     assert registry.load(entry, legacy_host) is None
-    assert 'xyz_selection_v1' in entry['status']
-    with patch('surface_analyzer.module_extensions.CAPABILITIES', frozenset()):
-        entry = next(item for item in registry.refresh() if item['id'] == EXTENSION.name)
-        assert 'xyz_selection_v1' in entry['status']
-
-
-
-
+    from surface_analyzer.generic_fit import create_module
+    with pytest.raises(ValueError, match='xyz_selection_v1'):
+        create_module(legacy_host)
 
 
 def test_two_plane_and_ordered_three_point_geometry():

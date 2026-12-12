@@ -23,7 +23,7 @@ def follow_rois(shapes,degrees,cx,cy):
 
 class ROIToolsMixin:
     def _roi_task_busy(self):
-        return getattr(self,'_task_thread',None) is not None or bool(getattr(self,'_closing_after_task',False) or getattr(self,'_window_destroyed',False))
+        return self._workspace_busy() or bool(getattr(self,'_closing_after_task',False) or getattr(self,'_window_destroyed',False))
 
     def _install_roi_inspector(self, layout):
         panel=QWidget();box=QVBoxLayout(panel);box.setContentsMargins(0,0,0,0);box.setSpacing(5)
