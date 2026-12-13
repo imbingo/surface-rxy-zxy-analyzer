@@ -5,11 +5,13 @@
 
 | 项目 | 版本 | 下载 | 用途 |
 |---|---|---|---|
-| 主程序 | 5.1.9 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.9/SurfaceRxyZxyAnalyzer_Setup_V5.1.9.exe) | 首次安装 |
-| VIG 像面计算 | 1.5.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.9/SurfaceAnalyzer_VigImageExtension_Setup_V1.5.0.exe) | VIG 像面分析 |
+| 主程序 | 5.1.9 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.9-rebuild-20261213/SurfaceRxyZxyAnalyzer_Setup_V5.1.9.exe) | 首次安装 |
+| VIG 像面计算 | 1.5.0 | [下载 Setup](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/download/v5.1.9-rebuild-20261213/SurfaceAnalyzer_VigImageExtension_Setup_V1.5.0.exe) | VIG 像面分析 |
 
 主程序已内置通用三维拟合和 PLUX/ASC/DATX 读取，无需安装对应旧扩展。VIG 按需安装；升级前退出主程序。
 <!-- downloads:end -->
+
+当前 **V5.1.9** 下载为 [2026-12-13 修订构建](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/tag/v5.1.9-rebuild-20261213)，修复膜厚结果载入闪退、绘图区布局和重启恢复布局。软件版本号保持不变，可覆盖安装；原始构建保留供追溯。
 
 **V5.0.8 历史发布：[下载安装包](https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/tag/v5.0.8) · [Windows 验证与校验值](docs/V5.0.8_RELEASE_VERIFICATION.md)。** 最新布局修订见 [报告全图与整体界面复核](docs/V5.0.8_LAYOUT_REVIEW.md)，包含默认隐藏主控 3σ、Recipe 显式恢复显示及搜索框配色检查。
 
