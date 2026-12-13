@@ -98,7 +98,11 @@ jobs:
         with:
           name: V5.1.9-installers-and-verification
           path: |
-            .qa
+            .qa/v519
+            .qa/image-location
+            .qa/image-location-smoke.json
+            .qa/installer/*.json
+            .qa/installer/*.log
             release/*V5.1.9*
             release/*VigImageExtension*
             release/update_manifest.json
