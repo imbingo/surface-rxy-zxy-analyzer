@@ -2,8 +2,8 @@
 from copy import deepcopy
 import time
 import numpy as np
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QPushButton,QCheckBox,QTabWidget,QToolButton
+from PyQt6.QtCore import Qt,QRect
+from PyQt6.QtWidgets import QWidget,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QPushButton,QCheckBox,QTabWidget,QToolButton,QSizePolicy
 from matplotlib.collections import LineCollection
 from matplotlib.patches import Rectangle,Circle
 from .widgets import NoWheelComboBox,NoWheelDoubleSpinBox
@@ -11,6 +11,30 @@ from .optical_overlay import alignment_affine
 from .image_location_recipe import ALIGN_KEYS,has_operations
 from .image_recognition import (native_image,detect_region,detect_circle,solve_marks,
     encode_mark,decode_mark,validate_bounds,region_point_mask,isolated_recognition)
+
+
+class _ImageResultLabel(QLabel):
+    """Keep wrapped results readable inside the scrollable tab on all Qt styles."""
+    def __init__(self,text):
+        super().__init__(text)
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignTop)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Minimum)
+
+    def _fit_height(self):
+        margins=self.contentsMargins()
+        width=max(1,self.width()-margins.left()-margins.right()-2*self.margin())
+        text_height=self.fontMetrics().boundingRect(QRect(0,0,width,1000000),int(Qt.TextFlag.TextWordWrap|Qt.TextFlag.TextExpandTabs),self.text()).height()
+        required=max(self.fontMetrics().lineSpacing(),text_height)+margins.top()+margins.bottom()+2*self.margin()+4
+        if self.minimumHeight()!=required:self.setMinimumHeight(required)
+
+    def setText(self,text):
+        super().setText(text)
+        self._fit_height()
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self._fit_height()
 
 
 class ImageLocationMixin:
@@ -21,7 +45,7 @@ class ImageLocationMixin:
         self.btn_image_location=QToolButton();self.btn_image_location.setAutoRaise(True);self.btn_image_location.setText('图像定位');self.btn_image_location.setCheckable(True)
         self.btn_image_location.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon);self.btn_image_location.setArrowType(Qt.ArrowType.RightArrow)
         self.btn_image_location.setAccessibleName('图像定位：区域识别与双 Mark 定位');header=QHBoxLayout();header.addWidget(self.btn_image_location);header.addStretch(1)
-        self.btn_image_preview_clear=QPushButton('清除预览');self.btn_image_preview_clear.setFixedHeight(24);self.btn_image_preview_clear.setToolTip('清除识别预览，保留搜索框与已有 ROI');header.addWidget(self.btn_image_preview_clear);box.addLayout(header)
+        self.btn_image_preview_clear=QPushButton('清除预览');self.btn_image_preview_clear.setStyleSheet('padding: 3px 8px;');self.btn_image_preview_clear.setToolTip('清除识别预览，保留搜索框与已有 ROI');header.addWidget(self.btn_image_preview_clear);box.addLayout(header)
         self.image_location_tabs=QTabWidget();box.addWidget(self.image_location_tabs);self.image_location_tabs.hide()
         region=QWidget();form=QVBoxLayout(region);form.setContentsMargins(4,6,4,6);form.setSpacing(7)
         self.image_region_bounds=QLabel('先在 XY 图粗框一个区域');self.image_region_bounds.setWordWrap(True);form.addWidget(self.image_region_bounds)
@@ -33,7 +57,7 @@ class ImageLocationMixin:
         self.image_region_inset=NoWheelDoubleSpinBox();self.image_region_inset.setRange(0,100);self.image_region_inset.setDecimals(4);self.image_region_inset.setSuffix(' mm');self.image_region_inset.setValue(.1);self.image_region_inset.setSingleStep(.01)
         settings.addRow('边缘内缩',self.image_region_inset);form.addLayout(settings)
         self.image_region_holes=QCheckBox('排除可分辨孔洞');form.addWidget(self.image_region_holes)
-        self.image_region_status=QLabel('粗框只作搜索，预览确认后才写入 ROI。');self.image_region_status.setWordWrap(True);form.addWidget(self.image_region_status)
+        self.image_region_status=_ImageResultLabel('粗框只作搜索，预览确认后才写入 ROI。');form.addWidget(self.image_region_status)
         self.btn_image_region_apply=QPushButton('确认写入 ROI');self.btn_image_region_apply.setObjectName('accentBtn');form.addWidget(self.btn_image_region_apply)
         self.image_location_tabs.addTab(region,'区域识别')
         mark=QWidget();m=QVBoxLayout(mark);m.setContentsMargins(4,6,4,6);m.setSpacing(7)
@@ -48,7 +72,7 @@ class ImageLocationMixin:
         self.image_mark_rz=QCheckBox('校正 Rz');self.image_mark_rz.setChecked(True)
         self.image_mark_zero.toggled.connect(self.image_mark_origin.setEnabled)
         r=QHBoxLayout();r.addWidget(self.image_mark_zero);r.addWidget(self.image_mark_rz);m.addLayout(r)
-        self.image_mark_status=QLabel('南 → 北定义 +Y；识别后显示孔心、孔距与拟合残差。');self.image_mark_status.setWordWrap(True);m.addWidget(self.image_mark_status)
+        self.image_mark_status=_ImageResultLabel('南 → 北定义 +Y；识别后显示孔心、孔距与拟合残差。');m.addWidget(self.image_mark_status)
         self.btn_image_mark_apply=QPushButton('应用定位');self.btn_image_mark_apply.setObjectName('accentBtn');m.addWidget(self.btn_image_mark_apply)
         self.image_location_tabs.addTab(mark,'双 Mark 定位')
         self.image_location_tabs.currentChanged.connect(lambda *_:self._redraw_image_location())

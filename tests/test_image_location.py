@@ -330,3 +330,16 @@ def test_new_optical_source_clears_old_result_text(ui):
     w.optical_overlay=OpticalOverlay(fixture_image(shift=(2,3)),(0,8,0,6));w._sync_optical_controls()
     assert 'OLD_' not in w.image_region_status.text() and 'OLD_' not in w.image_mark_status.text()
     assert not w.btn_image_region_apply.isEnabled() and not w.btn_image_mark_apply.isEnabled()
+
+
+def test_wrapped_results_expand_instead_of_clipping():
+    from PyQt6.QtWidgets import QApplication
+    from surface_analyzer.image_location_tools import _ImageResultLabel
+    app=QApplication.instance() or QApplication([])
+    label=_ImageResultLabel('')
+    for width in (320,160,420):
+        label.resize(width,20)
+        label.setText('北孔心 (20.00040, 25.50035) mm\n圆拟合 RMS 北/南：11.478/11.962 µm\n确认前请核对原点、孔距与 Rz 校正角度。')
+        label.show();app.processEvents()
+        assert label.height()>=label.heightForWidth(label.width())
+    label.close()

@@ -21,7 +21,12 @@ def main():
         end=time.monotonic()+50
         while (w._task_thread is not None or w.xy_raster.future is not None or w.xy_raster.timer.isActive()) and time.monotonic()<end:QTest.qWait(30)
         QTest.qWait(300)
-    def capture(name):settle();assert w.grab().save(str(out/name))
+    def capture(name):
+        settle()
+        for label in (w.image_region_status,w.image_mark_status):
+            if label.isVisible():assert label.height()>=label.heightForWidth(label.width()),(name,label.size(),label.heightForWidth(label.width()))
+        assert w.btn_image_preview_clear.height()>=w.btn_image_preview_clear.sizeHint().height()
+        assert w.grab().save(str(out/name))
     def box(role,b):
         from types import SimpleNamespace
         w._start_image_location_box(role)
