@@ -1,0 +1,12 @@
+name: Nightly Windows regression
+on:
+  schedule:
+    - cron: '27 18 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true

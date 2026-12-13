@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
     QDialog, QDialogButtonBox, QFrame, QSizePolicy, QGraphicsDropShadowEffect,
     QStackedWidget, QSizeGrip, QProgressBar, QMenu, QStyle, QListWidget, QListWidgetItem, QToolButton,
 )
-from .version import DISPLAY_VERSION
+from .version import BUILD_NUMBER, DISPLAY_VERSION, SOURCE_COMMIT
 from .runtime_profile import profile_settings
 from PyQt6.QtCore import Qt, QPoint, QPointF, QEvent, QSettings, QThread, QTimer, QSize, pyqtSignal
 from PyQt6.QtGui import (
@@ -513,6 +513,8 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         dot.setPixmap(QIcon(str(icon_root / 'assets' / 'SurfaceRxyZxyAnalyzer.png')).pixmap(30, 30))
         app_title = QLabel("面型与 Rxy 分析"); app_title.setObjectName("appTitle")
         ver_pill = QLabel(DISPLAY_VERSION); ver_pill.setObjectName("verPill")
+        if BUILD_NUMBER:
+            ver_pill.setToolTip(f"Build {BUILD_NUMBER} · {SOURCE_COMMIT[:12]}")
         self.btn_toggle_parameters = QPushButton()
         bind_icon(self.btn_toggle_parameters, lambda: workspace_icon("sidebar"))
         self.btn_toggle_parameters.setFixedSize(28, 28)

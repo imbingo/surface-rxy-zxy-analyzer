@@ -1,0 +1,30 @@
+# 维护与发布
+
+日常使用 Change checks、Nightly Windows regression、Windows release。产品版本继续由 surface_analyzer/version.py 管理。无需为每次更新复制 YAML。
+
+## 日常开发
+
+向 main 提交 PR，更新 PR 时自动取消旧的检查。直接推 main 仍有旧专项检查，新流程依靠 PR 和每晚回归，避免合并后再重复一遍。手动运行 Change checks 可随时跑完整测试。只有发布脚本、安装配置等改动的 PR 才额外试装，PR 无发布权限。
+
+在仓库根目录使用已装 requirements-dev.txt 的 Python。以下命令分别预览与 main 的差异范围、测试指定路径、全量测试。指定路径支持未提交的文件。--base 只比较已提交的版本。
+
+```
+python scripts/ci_plan.py --base origin/main
+python scripts/ci_plan.py --run surface_analyzer/image_location_tools.py
+python scripts/ci_plan.py --run --full
+```
+
+路由表在 scripts/ci_plan.py。文档修改跳过 Windows，直接改测试文件运行该文件，已登记模块取相关测试并集。公共模块、未知路径、删除测试或差异读取失败都跑全量。图像、主题等相关 PR 会生成实际 Qt 截图，可在 checks-0 附件核对。新模块先全量，确认影响范围后再加入路由。新增用例按 tests/test_*.py 命名。
+
+## 耗时与排障
+
+每天香港时间 02:27 计划全量运行，实际开始时间以 GitHub 排队为准。按文件从耗时最长开始，依次放入预计耗时最短的组，最多六组。首轮参考 Actions 49129356991 各文件日志时间差，后续优先读取成功的 main 全量运行缓存。缓存只包含耗时，不能跳过任何测试。新文件按 15 秒预估。检查摘要列出范围与估时，各组上传 results.xml、耗时和截图，日志列出最慢的 15 项。单测试 240 秒上限，Windows 测试任务 35 分钟上限。若某一文件长期拖慢整组，先拆该测试文件，再调整并行数。
+
+## 正式发布
+
+1. 在 main 上打开 Windows release → Run workflow。默认不发布，生成试装附件。要正式发布，在启动时勾选 Publish 并填写说明。两个模式均完整回归。试装和正式运行分别编号，不跨运行复用二进制。
+2. 同一轮内回归与打包并行。Windows 执行真实界面截图、打包自检、全新安装、覆盖 GitHub Latest 主包、卸载及用户数据保留验证。缺少旧包或其 SHA-256 会停止。附件 candidate 含主程序、VIG、清单和报告。下载后再次核验版本、来源、构建号、两份安装包散列及验收结果。
+3. 仅手动选择发布、main 仍指向该提交且检查成功时才发布同一份附件。标签格式为 v产品版本-build-运行序号.运行ID。版本标签悬停查看 Build 与提交。版本号相同的安装包可手动覆盖安装，现有在线更新比较规则未变。
+4. 遇到基础设施错误优先 Re-run failed jobs。单独重试发布会读取同一轮通过的附件，不重打包。打包任务重试会替换本轮附件，保留同一运行编号，具体字节以清单散列为准。发生部分发布时先查看已有标签及附件，避免覆盖。源码修改需新运行。发布后检查 Latest、安装包 SHA-256、主界面版本提示及下载表。
+
+旧自动化入口见 [历史工作流索引](WORKFLOW_INDEX.md)。旧版专用脚本只为追溯保留。主版本升级时同时复核安装脚本和打包自检兼容性。

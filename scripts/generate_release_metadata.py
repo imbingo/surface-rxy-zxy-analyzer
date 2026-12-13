@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import subprocess
 from datetime import datetime, timezone
@@ -64,6 +65,7 @@ def write_build_info(path: Path, version: str) -> None:
     payload = {
         "version": version,
         "source_commit": git_commit(),
+        "build_number": os.environ.get("SURFACE_BUILD_NUMBER", "local"),
         "built_at_utc": datetime.now(timezone.utc).isoformat(),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,6 +114,7 @@ def write_manifest(path: Path, artifact: Path, version: str) -> None:
         "size_bytes": artifact.stat().st_size,
         "minimum_upgrade_version": "4.0.2",
         "source_commit": git_commit(),
+        "build_number": os.environ.get("SURFACE_BUILD_NUMBER", "local"),
         "build_platform": platform.platform(),
         "python_version": platform.python_version(),
         "python_implementation": platform.python_implementation(),

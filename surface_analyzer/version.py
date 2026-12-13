@@ -11,7 +11,7 @@ DISPLAY_VERSION = APP_VERSION
 SOURCE_BASE_VERSION = "V3.9.3"
 
 
-def _packaged_source_commit() -> str:
+def _packaged_identity() -> tuple[str, str]:
     roots = [
         Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])),
         Path(__file__).resolve().parents[1],
@@ -28,10 +28,10 @@ def _packaged_source_commit() -> str:
         except (OSError, ValueError, TypeError):
             continue
         if value:
-            return value
-    return "development"
+            return value, str(metadata.get("build_number", ""))
+    return "development", ""
 
 
-SOURCE_COMMIT = _packaged_source_commit()
+SOURCE_COMMIT, BUILD_NUMBER = _packaged_identity()
 
 __version__ = APP_VERSION
