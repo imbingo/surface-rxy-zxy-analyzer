@@ -78,12 +78,13 @@ from .pose_icons import workspace_icon, pose_pixmap
 from . import theme as ui_theme
 from .theme import bind_icon, icon_color
 from .mixins.file_workspace import FileWorkspaceMixin
+from .image_location_tools import ImageLocationMixin
 
 
 from .edit_history import ProcessingHistoryMixin, ProcessingKeys
 
 
-class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
+class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixin, FileWorkspaceMixin, CompositeMixin, AnalysisMixin, DataIOMixin, GapAnalysisMixin, ParallelismMixin, RecipeMixin, ROIMixin, ReportingMixin, JudgmentMixin, QMainWindow):
     background_status = pyqtSignal(str, int)
     APP_VERSION = APP_VERSION
     SLOT_EMPTY_STYLE = "color: #7b8590; font-weight: 400;"
@@ -1881,11 +1882,21 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
         self.lbl_roi_info.setWordWrap(True)
         rg.addWidget(self.lbl_roi_info, 6, 0, 1, 2)
 
+        # Insert the collapsible image tools before the existing ROI list.
+        items=[]
+        for index in range(rg.count()):
+            item=rg.itemAt(index);items.append((item.widget(),item.layout(),rg.getItemPosition(index)))
+        for widget,sub,pos in reversed(items):
+            row,col,rs,cs=pos
+            if row>=3:
+                if widget is not None:rg.removeWidget(widget);rg.addWidget(widget,row+1,col,rs,cs)
+                elif sub is not None:rg.removeItem(sub);rg.addLayout(sub,row+1,col,rs,cs)
+        self._install_image_location_tools(rg,3)
         self._install_roi_inspector(rg)
         self.chk_roi_advanced = QCheckBox("抓面参数")
         self.chk_roi_advanced.setToolTip("展开智能抓面的模式、容差及连通性参数。")
         self.chk_roi_advanced.stateChanged.connect(self._sync_roi_input_state)
-        rg.addWidget(self.chk_roi_advanced, 8, 0, 1, 2)
+        rg.addWidget(self.chk_roi_advanced, 9, 0, 1, 2)
 
         self.roi_advanced_widget = QWidget()
         adv = QGridLayout(self.roi_advanced_widget)
@@ -1956,7 +1967,7 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
         self.btn_roi_add_input.setObjectName("accentSoftBtn")
         self.btn_roi_add_input.clicked.connect(self.add_roi_from_inputs)
         adv.addWidget(self.btn_roi_add_input, 9, 0, 1, 2)
-        rg.addWidget(self.roi_advanced_widget, 9, 0, 1, 2)
+        rg.addWidget(self.roi_advanced_widget, 10, 0, 1, 2)
         ll.addWidget(roi_group)
         self._sync_roi_input_state()
         self._refresh_roi_ui(update=False)
@@ -2809,7 +2820,7 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
         }
         t = "原始状态"
         if self.transform_pipeline:
-            t += " -> " + " -> ".join((f"Rz校正({float(a[3:].split(chr(44))[0]):+.4f}°)" if a.startswith("RZ(") else action_names.get(a, a)) for a in self.transform_pipeline)
+            t += " -> " + " -> ".join((f"Rz校正({float(a[3:].split(chr(44))[0]):+.4f}°)" if a.startswith("RZ(") else "双 Mark 建系" if a.startswith("MARK2D(") else action_names.get(a, a)) for a in self.transform_pipeline)
         self.lbl_pipeline.setText(f"变换路径: {t}")
         if hasattr(self, 'pose_origin_tile'):
             active = "ORIGIN(0,0)" in self.transform_pipeline

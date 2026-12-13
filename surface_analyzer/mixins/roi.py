@@ -288,6 +288,8 @@ class ROIMixin:
         view = str(roi.get('view', 'XY')).upper()
         if roi.get('type') == 'point':
             return f"{name}: {view}点 X={roi.get('cx',0):.4f}, Y={roi.get('cy',0):.4f}, 捕获r={roi.get('radius',0):.4f} mm"
+        if roi.get('type') == 'optical_region':
+            return f"{name}: XY 图像识别区域，中心=({roi['cx']:.4f}, {roi['cy']:.4f}) mm"
         if roi.get('type') == 'line':
             return f"{name}: {view}线 ({roi.get('cx',0):.4f},{roi.get('cy',0):.4f})→({roi.get('x2',0):.4f},{roi.get('y2',0):.4f}), 带宽={roi.get('band_width',0):.4f} mm"
         if roi.get('type') == 'circle':
@@ -318,7 +320,7 @@ class ROIMixin:
         for i, raw in enumerate(shapes or [], start=1):
             try:
                 typ = str(raw.get('type', 'rect'))
-                if typ not in ('rect', 'circle', 'point', 'line', 'smart_face'):
+                if typ not in ('rect', 'circle', 'point', 'line', 'smart_face', 'optical_region'):
                     continue
                 roi = {
                     'id': int(raw.get('id', i)),
@@ -326,6 +328,13 @@ class ROIMixin:
                     'type': typ,
                     'enabled': bool(raw.get('enabled', True)),
                 }
+                if typ == 'optical_region':
+                    from ..image_recognition import validate_region
+                    from copy import deepcopy
+                    validate_region(raw)
+                    roi.update({key:deepcopy(raw[key]) for key in ('mask_shape','mask_bits','pixel_to_xy','recognition','contours','recognition_summary','cx','cy')})
+                    roi['view']='XY'
+                    max_id=max(max_id,roi['id']);cleaned.append(roi);continue
                 if typ == 'smart_face':
                     algorithm_version = int(raw.get('smart_algorithm_version', 1) or 1)
                     roi.update({
@@ -912,7 +921,10 @@ class ROIMixin:
                 enabled_count += 1
             count_text = ""
             if tx is not None and ty is not None:
-                if roi.get('type') == 'smart_face':
+                if roi.get('type') == 'optical_region':
+                    count=int(roi.get('recognition_summary',{}).get('valid_height_points',0))
+                    count_text=f' | 识别时导入高点 {count:,}'
+                elif roi.get('type') == 'smart_face':
                     cached, _ = self._lookup_smart_roi_mask(
                         tx, ty, tz, roi, self._matrix_rc_for_current_data())
                     count = (int(cached.sum()) if cached is not None else
@@ -923,7 +935,7 @@ class ROIMixin:
                     count = int(self._roi_keep_mask_for_arrays(
                         tx, ty, tz, [count_roi], True,
                         self._matrix_rc_for_current_data()).sum())
-                count_text = f" | {count:,}点"
+                if roi.get('type') != 'optical_region':count_text = f" | {count:,}点"
             state = "启用" if roi.get('enabled', True) else "禁用"
             label = f"{state} {self._roi_shape_label(roi)}{count_text}"
             self.cb_roi_select.addItem(label, roi.get('id'))
@@ -1115,6 +1127,8 @@ class ROIMixin:
                            view='XY'):
         shapes = roi_shapes if roi_shapes is not None else self.roi_shapes
         if not shapes:
+            if not report and str(view).upper()=='XY' and hasattr(self,'_draw_image_location_preview'):
+                self._draw_image_location_preview(ax)
             return
         active = self._roi_is_active(roi_enabled, shapes)
         if not active and report:
@@ -1136,6 +1150,10 @@ class ROIMixin:
             alpha = 0.95 if enabled else 0.55
             cx = float(roi.get('cx', 0.0))
             cy = float(roi.get('cy', 0.0))
+            if typ=='optical_region':
+                from matplotlib.collections import LineCollection
+                ax.add_collection(LineCollection(roi.get('contours',[]),colors=edge,linewidths=1.2,linestyles=style,alpha=alpha,zorder=3))
+                continue
             if typ in ('circle', 'point'):
                 if typ == 'point': ax.plot(cx,cy,marker='+',color=edge,zorder=5)
                 patch = MplCircle((cx, cy), float(roi.get('radius', 0.0)), fill=False,
@@ -1168,6 +1186,8 @@ class ROIMixin:
             patch.set_zorder(3)
             ax.add_patch(patch)
 
+        if not report and str(view).upper()=='XY' and hasattr(self,'_draw_image_location_preview'):
+            self._draw_image_location_preview(ax)
         ax.dataLim.set(data_limits)
         ax.set_xlim(limits[0])
         ax.set_ylim(limits[1])
@@ -1874,10 +1894,16 @@ class ROIMixin:
         menu.deleteLater()
 
     def on_select(self, eclick, erelease, view_type):
-        if self.df_raw is None or self.active_idx is None: return
+        if self.df_raw is None: return
+        # Optical searches do not depend on an existing effective height ROI.
+        if self.active_idx is None and not str(self.selection_mode).startswith('image_location_'):return
         x1, y1, x2, y2 = eclick.xdata, eclick.ydata, erelease.xdata, erelease.ydata
         if None in (x1, y1, x2, y2): return
 
+        if str(self.selection_mode).startswith('image_location_'):
+            if view_type=='XY':self._capture_image_location_bounds([min(x1,x2),max(x1,x2),min(y1,y2),max(y1,y2)])
+            else:self._show_status('图像定位请在 XY 俯视图框选。',5000)
+            return
         if self.selection_mode in ('roi_smart', 'roi_point', 'rz_axis'):
             return
         if self.selection_mode in ('roi_circle', 'roi_line'):

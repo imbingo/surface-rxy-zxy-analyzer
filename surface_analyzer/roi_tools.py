@@ -9,7 +9,7 @@ from .widgets import NoWheelComboBox, NoWheelDoubleSpinBox
 from .pose_operations import rz_action,parse_rz,rotate_xy
 
 TYPES=('rect','smart_face','circle','point','line')
-NAMES={'rect':'矩形','circle':'圆形','point':'点','line':'线','smart_face':'智能抓面'}
+NAMES={'rect':'矩形','circle':'圆形','point':'点','line':'线','smart_face':'智能抓面','optical_region':'区域识别'}
 
 def follow_rois(shapes,degrees,cx,cy):
     result=deepcopy(shapes)
@@ -17,8 +17,35 @@ def follow_rois(shapes,degrees,cx,cy):
         if roi.get('type')=='smart_face' or roi.get('view','XY')!='XY':
             raise ValueError('随物料旋转目前支持 XY 几何区域；存在智能抓面或 XZ/YZ 区域，请选择保留区域坐标。')
         roi['cx'],roi['cy']=map(float,rotate_xy(roi['cx'],roi['cy'],degrees,cx,cy))
+        if roi.get('type')=='optical_region':
+            from .image_recognition import pixel_affine
+            from .pose_operations import evaluate_pose
+            _,_,_,matrix=evaluate_pose(np.array([0.]),np.array([0.]),np.array([0.]),[rz_action(degrees,cx,cy)],return_affine=True)
+            roi['pixel_to_xy']=(matrix@np.asarray(roi['pixel_to_xy'])).tolist()
+            roi['contours']=[(np.asarray(line)@matrix[:2,:2].T+matrix[:2,2]).tolist() for line in roi['contours']]
+            x0,x1,y0,y1=roi['recognition']['bounds'];corners=np.array([[x0,y0],[x0,y1],[x1,y0],[x1,y1]])@matrix[:2,:2].T+matrix[:2,2]
+            roi['recognition']['bounds']=[float(corners[:,0].min()),float(corners[:,0].max()),float(corners[:,1].min()),float(corners[:,1].max())]
         if roi.get('type')=='line':roi['x2'],roi['y2']=map(float,rotate_xy(roi['x2'],roi['y2'],degrees,cx,cy))
         if roi.get('type')=='rect':roi['angle_deg']=float(roi.get('angle_deg',0))+degrees
+    return result
+
+
+def transform_xy_rois(shapes,matrix):
+    """Rigid XY frame change, preserving selected physical material."""
+    matrix=np.asarray(matrix,float);result=deepcopy(shapes)
+    if any(r.get('type')=='smart_face' or r.get('view','XY')!='XY' for r in result):
+        raise ValueError('含 XZ/YZ 或智能抓面区域，保留原 ROI 坐标；请建系后核对区域。')
+    angle=float(np.degrees(np.arctan2(matrix[1,0],matrix[0,0])))
+    def move(x,y):return matrix[:2,:2]@np.array([x,y])+matrix[:2,2]
+    for r in result:
+        r['cx'],r['cy']=map(float,move(r['cx'],r['cy']))
+        if r['type']=='rect':r['angle_deg']=float(r.get('angle_deg',0))+angle
+        elif r['type']=='line':r['x2'],r['y2']=map(float,move(r['x2'],r['y2']))
+        elif r['type']=='optical_region':
+            r['pixel_to_xy']=(matrix@np.asarray(r['pixel_to_xy'])).tolist()
+            r['contours']=[(np.asarray(p)@matrix[:2,:2].T+matrix[:2,2]).tolist() for p in r['contours']]
+            x0,x1,y0,y1=r['recognition']['bounds'];points=np.array([[x0,y0],[x0,y1],[x1,y0],[x1,y1]])@matrix[:2,:2].T+matrix[:2,2]
+            r['recognition']['bounds']=[float(points[:,0].min()),float(points[:,0].max()),float(points[:,1].min()),float(points[:,1].max())]
     return result
 
 class ROIToolsMixin:
@@ -37,7 +64,7 @@ class ROIToolsMixin:
         self.btn_roi_precise.clicked.connect(lambda:self._edit_roi_dialog(True))
         self.roi_region_list.currentRowChanged.connect(self._update_roi_details)
         self.roi_region_list.itemDoubleClicked.connect(lambda *_:self._edit_roi_dialog(False))
-        layout.addWidget(panel,7,0,1,2)
+        layout.addWidget(panel,8,0,1,2)
         self._update_roi_details()
 
     def _selected_roi_record(self):
@@ -46,11 +73,14 @@ class ROIToolsMixin:
 
     def _update_roi_details(self,*_):
         if not hasattr(self,'roi_details'):return
-        roi=self._selected_roi_record();self.btn_roi_edit.setEnabled(roi is not None)
+        roi=self._selected_roi_record();self.btn_roi_edit.setEnabled(roi is not None and roi.get('type')!='optical_region')
         if roi is None:self.roi_details.setText('选择一个区域，查看坐标与尺寸。');return
         typ=roi.get('type');typ='rect' if typ=='rectangle' else typ;view=roi.get('view','XY')
         name=roi.get('name',f"ROI {roi.get('id','')}")
-        if typ=='smart_face':
+        if typ=='optical_region':
+            b=roi['recognition']['bounds'];summary=roi['recognition_summary']
+            text=f"{name} · 区域识别 · XY\n搜索 X=[{b[0]:.4f}, {b[1]:.4f}] mm\n搜索 Y=[{b[2]:.4f}, {b[3]:.4f}] mm\n工作像素 {min(summary['pitch_mm'])*1000:.2f} µm；识别孔洞 {summary['holes']} 个\n修改边界请重新识别；原有高度无补点。"
+        elif typ=='smart_face':
             text=f"{name} · 智能抓面\n种子 XYZ = ({roi.get('seed_x',0):.4f}, {roi.get('seed_y',0):.4f}, {roi.get('seed_z',0):.5f}) mm\n容差 {roi.get('z_tolerance_mm',0):.4f} mm"
         else:
             first,second=('X','Y') if view=='XY' else (('X','Z') if view=='XZ' else ('Y','Z'))
@@ -125,6 +155,8 @@ class ROIToolsMixin:
         if self._roi_task_busy():self._show_status('请等待当前任务结束后编辑区域。',5000);return
         current=self._selected_roi_record()
         if not create and current is None:return
+        if not create and current.get('type')=='optical_region':
+            self._show_status('识别区域请在图像定位中重新框选和识别。',7000);return
         typ=TYPES[self.cb_roi_shape.currentIndex()] if create else current['type']
         if typ=='smart_face' and create:return
         roi=({'type':typ,'view':'XY','cx':0.,'cy':0.,'width':1.,'height':1.,'radius':getattr(self,'_roi_point_radius',.1),'x2':1.,'y2':0.,'band_width':getattr(self,'_roi_line_width',.1)} if create else deepcopy(current))
@@ -249,6 +281,12 @@ class ROIToolsMixin:
         origin_change();dialog.show()
 
     def _undo_rz_follow(self,action):
+        if isinstance(action,str) and action.startswith('MARK2D('):
+            from .image_recognition import decode_mark,mark_matrix
+            definition=decode_mark(action)
+            if definition.get('follow_rois',False):
+                self.roi_shapes=transform_xy_rois(self.roi_shapes,np.linalg.inv(mark_matrix(definition['solution'])))
+            return
         if isinstance(action,str) and action.startswith('RZ(') and action.endswith(',FOLLOW)'):
             degrees,cx,cy=parse_rz(action)
             self.roi_shapes=follow_rois(self.roi_shapes,-degrees,cx,cy)

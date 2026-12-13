@@ -101,6 +101,7 @@ class OpticalToolsMixin:
             self.optical_hint.setText('尚未关联底图；计算仍使用当前有效高度点。')
             self.optical_hint.setToolTip('关联同源图片后，请确认物理范围与方向。')
         self.optical_alpha.setEnabled(options['mode']=='overlay')
+        if hasattr(self,'_sync_image_location'):self._sync_image_location()
 
     def _optical_display_changed(self,*_):
         if self.optical_overlay is None and self.optical_mode.currentData() != 'height':
@@ -211,6 +212,7 @@ class OpticalToolsMixin:
                 item.set_visible(mode!='optical' and (item is not controller.image or not controller.detail_mode) and
                     (item not in (controller.scatter,controller.scatter_filtered) or controller.detail_mode))
                 item.set_alpha(options['alpha'] if mode=='overlay' else 1.)
+        if hasattr(self,'_sync_image_location'):self._sync_image_location()
         for item in (controller.overlay,controller.scatter_roi):
             if item is not None:item.set_visible(mode!='optical' and (controller.detail_mode if item is controller.scatter_roi else not controller.detail_mode))
 

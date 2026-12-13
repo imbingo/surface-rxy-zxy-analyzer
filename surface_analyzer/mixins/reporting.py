@@ -1,4 +1,5 @@
 """ReportingMixin extracted from the V3.9.3 application."""
+from ..pose_operations import pipeline_text as pose_pipeline_text
 
 import sys
 import os
@@ -232,7 +233,7 @@ class ReportingMixin:
         tx_s, ty_s = tx - dx, ty - dy
         metrics = self.compute_plane_metrics(
             tx_s[self.active_idx], ty_s[self.active_idx], fz)
-        pipeline_text = " -> ".join(self.transform_pipeline) if self.transform_pipeline else "原始状态"
+        pipeline_text = pose_pipeline_text(self.transform_pipeline)
         filter_text = self.cb_filter.currentText()
         if self.cb_filter.currentIndex() == 2:
             filter_text += f" (k={self.spin_k.value()}, 阈值={self.spin_thresh.value()}µm)"
@@ -302,7 +303,7 @@ class ReportingMixin:
             if display_values is None:
                 mode = getattr(self,'display_surface_mode','raw')
                 display_values = self.last_metrics if mode == 'raw' else {'display_mode':mode,'available':False}
-            pipeline_text = " -> ".join(self.transform_pipeline) if self.transform_pipeline else "原始状态"
+            pipeline_text = pose_pipeline_text(self.transform_pipeline)
             filter_text = self.cb_filter.currentText()
             if self.cb_filter.currentIndex() == 2:
                 filter_text += f" (k={self.spin_k.value()}, 局部阈值={self.spin_thresh.value()}µm, 全局兜底阈值={self.spin_thresh.value()}µm)"
@@ -425,7 +426,7 @@ class ReportingMixin:
             'uy': unit_m[self.cb_y_unit.currentText()],
             'uz': unit_m[self.cb_z_unit.currentText()],
             'pipeline': pipeline,
-            'pipeline_text': " -> ".join(pipeline) if pipeline else "原始状态",
+            'pipeline_text': pose_pipeline_text(pipeline),
             'mode': mode,
             'k': self.spin_k.value(),
             'threshold_mm': self.spin_thresh.value() * 1e-3,

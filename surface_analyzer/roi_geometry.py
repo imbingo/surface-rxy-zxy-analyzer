@@ -4,6 +4,11 @@ from .workers import check_task_control
 
 def geometry_mask(first,second,roi,*,eligible=None,cancel_event=None,deadline=None):
     first,second=np.asarray(first),np.asarray(second)
+    if roi.get('type')=='optical_region':
+        from .image_recognition import region_point_mask
+        out=region_point_mask(first,second,roi,cancel_event,deadline)
+        if eligible is not None:out &= np.asarray(eligible,dtype=bool)
+        return out
     n=len(first);out=np.zeros(n,dtype=bool)
     typ=roi.get('type','rect');cx=float(roi.get('cx',0));cy=float(roi.get('cy',0))
     best_distance=np.inf;best_index=-1
@@ -46,6 +51,9 @@ def geometry_mask(first,second,roi,*,eligible=None,cancel_event=None,deadline=No
 
 def validate_geometry(roi):
     typ=roi.get('type','rect')
+    if typ=='optical_region':
+        from .image_recognition import validate_region
+        validate_region(roi);return
     if typ=='smart_face':return
     if typ not in ('rect','circle','point','line'):
         raise ValueError('未知ROI类型')

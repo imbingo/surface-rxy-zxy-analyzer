@@ -161,7 +161,7 @@ class RecipeMixin:
         extended_geometry = any(str(a).startswith('RZ(') or a in ('FLIPZ','TURNOVER_X','TURNOVER_Y') for a in self.transform_pipeline) or any(r.get('type') in ('point','line') or r.get('angle_deg',0) for r in self.roi_shapes)
         return {
             'recipe_type': 'SurfaceRxyZxyAnalyzerRecipe',
-            'schema_version': 12 if extended_geometry else ((11 if getattr(self, 'worksheet_data', None) else 10) if getattr(self, 'derived_columns', []) else 9),
+            'schema_version': 13 if self._has_image_location_recipe() else 12 if extended_geometry else ((11 if getattr(self, 'worksheet_data', None) else 10) if getattr(self, 'derived_columns', []) else 9),
             'worksheet': copy.deepcopy(getattr(self, 'worksheet_data', None)) if getattr(self, 'derived_columns', []) else None,
             'derived_columns': list(getattr(self, 'derived_columns', [])),
             'adjustment_config': self.adjustment_panel.fixture(),
@@ -173,6 +173,7 @@ class RecipeMixin:
                 'z_col': self.cb_z_col.currentText() if hasattr(self, 'cb_z_col') else '',
             },
             'units': {'x_unit': self.cb_x_unit.currentText(), 'y_unit': self.cb_y_unit.currentText(), 'z_unit': self.cb_z_unit.currentText()},
+            'image_location': self._image_location_recipe_config(),
             'transform_pipeline': list(self.transform_pipeline),
             'filter': {'mode_index': int(self.cb_filter.currentIndex()), 'mode_text': self.cb_filter.currentText(), 'neighbor_k': int(self.spin_k.value()), 'threshold_um': float(self.spin_thresh.value()), 'sigma_k': float(self.spin_sigma.value()), 'sigma_iters': int(self.spin_sigma_iter.value()), 'sigma_residual_order': str(self.cb_sigma_residual.currentData() or 'order1'), 'gaussian_sigma_mm': float(self.spin_gaussian_sigma.value())},
             'input': {
@@ -382,10 +383,12 @@ class RecipeMixin:
             schema_version = int(recipe.get('schema_version', 1) or 1)
         except (TypeError, ValueError, OverflowError):
             schema_version = 1
-        if schema_version > 12:
+        if schema_version > 13:
             raise ValueError(
-                f"该 Recipe schema {schema_version} 高于当前支持的 schema 12，"
+                f"该 Recipe schema {schema_version} 高于当前支持的 schema 13，"
                 "为避免覆盖未知字段，已停止加载。")
+        if not restore_cached and not file_workspace:
+            recipe=self._prepare_image_location_recipe(recipe)
         from ..adjustment_panel import validate_fixture, default_fixture
         # Validate formula/source compatibility before changing workspace settings.
         prepared_frame = None
@@ -395,6 +398,10 @@ class RecipeMixin:
         from ..rendering.settings import validate_display
         render_display = validate_display(recipe.get('display', {}) or {})
         adjustment = validate_fixture(recipe.get('adjustment_config', default_fixture()))
+        if recipe.get('image_location'):
+            from ..image_location_recipe import validate_config
+            validate_config(recipe['image_location'])
+            self.optical_options.update(recipe['image_location']['alignment'])
         if not file_workspace:
             self.clear_parallel_surfaces()
             self.adjustment_panel.load_fixture(adjustment)

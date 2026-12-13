@@ -26,8 +26,8 @@ def validate_recipe(data):
         schema = int(data.get('schema_version', 1) or 1)
     except (ValueError, TypeError, OverflowError):
         raise ValueError('Recipe schema_version 必须是有效整数') from None
-    if not 1 <= schema <= 12:
-        raise ValueError(f'不支持 Recipe schema {schema}；当前支持 1–12')
+    if not 1 <= schema <= 13:
+        raise ValueError(f'不支持 Recipe schema {schema}；当前支持 1–13')
     if 'single_metrics' in data:
         from .display_metrics import normalize_single_config
         normalize_single_config(data['single_metrics'])
@@ -87,6 +87,10 @@ def validate_recipe(data):
     shapes = data.get('roi', {}).get('shapes', [])
     if not isinstance(shapes, list) or not all(isinstance(s, dict) for s in shapes):
         raise ValueError('ROI 必须是区域对象列表')
+    if data.get('image_location'):
+        from .image_location_recipe import validate_config
+        if schema<13:raise ValueError('图像定位需使用 Recipe schema 13')
+        validate_config(data['image_location'])
     from .pose_operations import valid_action
     from .roi_geometry import validate_geometry
     if any(not valid_action(a) for a in data.get('transform_pipeline',[])):

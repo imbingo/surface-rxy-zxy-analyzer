@@ -1,0 +1,152 @@
+name: Validate and build V5.1.9 image location
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/v519-image-location]
+permissions:
+  contents: read
+concurrency:
+  group: v519-image-location-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    name: Windows tests (${{ matrix.group }})
+    runs-on: windows-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [instruments, interface, features, vig, core-a, core-b]
+    env:
+      QT_QPA_PLATFORM: offscreen
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python scripts/run_v519_tests.py ${{ matrix.group }}
+  build:
+    name: Windows installer and frozen acceptance
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      QT_QPA_PLATFORM: offscreen
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONIOENCODING: utf-8
+      OPTICAL_SCREENSHOTS: .qa/v519
+      IMAGE_LOCATION_SCREENSHOTS: .qa/image-location
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Capture actual application
+        run: |
+          python scripts/preview_v519.py
+          python scripts/preview_image_location.py
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { choco install innosetup --yes --no-progress }
+      - name: Build main and VIG installers
+        shell: pwsh
+        run: |
+          ./scripts/build_release.ps1 -Python python -SkipTests
+          ./scripts/build_module_extension.ps1 -Id vig-image
+      - name: Frozen DATX, TIFF, builtin module and dock acceptance
+        shell: pwsh
+        run: |
+          $exe = "$PWD/dist/SurfaceRxyZxyAnalyzer/SurfaceRxyZxyAnalyzer.exe"
+          $process = Start-Process $exe -ArgumentList '--check-v519', '--output-json', '".qa/v519/frozen-smoke.json"' -PassThru
+          if (!$process.WaitForExit(240000)) { & taskkill /PID $process.Id /T /F; throw 'Frozen check timed out' }
+          $process.Refresh()
+          if ($process.ExitCode -ne 0) { throw 'Frozen V5.1.9 check failed' }
+          $report = Get-Content .qa/v519/frozen-smoke.json -Raw | ConvertFrom-Json
+          if (!$report.ok -or $report.version -ne 'V5.1.9' -or $report.source_commit -ne '${{ github.sha }}') { throw 'Frozen provenance or checks failed' }
+      - name: Frozen isolated region, dual Mark and Recipe acceptance
+        shell: pwsh
+        run: |
+          $exe = "$PWD/dist/SurfaceRxyZxyAnalyzer/SurfaceRxyZxyAnalyzer.exe"
+          $process = Start-Process $exe -ArgumentList '--check-image-location', '--output-json', '".qa/image-location-smoke.json"' -PassThru
+          if (!$process.WaitForExit(240000)) { & taskkill /PID $process.Id /T /F; throw 'Frozen optical recognition timed out' }
+          $process.Refresh()
+          if ($process.ExitCode -ne 0) { throw 'Frozen optical recognition failed' }
+          $report = Get-Content .qa/image-location-smoke.json -Raw | ConvertFrom-Json
+          if (!$report.ok -or $report.source_commit -ne '${{ github.sha }}' -or $report.version -ne 'V5.1.9') { throw 'Recognition frozen provenance or checks failed' }
+      - name: Download and verify previous V5.1.9 installer
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $previousDir = Join-Path $env:RUNNER_TEMP 'surface-v519-original'
+          New-Item -ItemType Directory -Force $previousDir | Out-Null
+          gh release download v5.1.9-rebuild-20261213 --pattern 'SurfaceRxyZxyAnalyzer_Setup_V5.1.9.exe' --dir $previousDir
+          if ($LASTEXITCODE -ne 0) { throw 'Previous installer download failed' }
+          $previous = Join-Path $previousDir 'SurfaceRxyZxyAnalyzer_Setup_V5.1.9.exe'
+          if ((Get-FileHash $previous -Algorithm SHA256).Hash.ToLowerInvariant() -ne '041f1a3a4276193c0179e7fd116c6946f180ba695fffb8c5597d2dcd0a209146') { throw 'Previous installer checksum mismatch' }
+      - name: Verify clean install, same-version V5.1.9 upgrade and user-data preservation
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $previous = Join-Path $env:RUNNER_TEMP 'surface-v519-original/SurfaceRxyZxyAnalyzer_Setup_V5.1.9.exe'
+          ./scripts/verify_release_installation.ps1 -Setup "$PWD/release/SurfaceRxyZxyAnalyzer_Setup_V5.1.9.exe" -PreviousSetup $previous -WorkRoot "$PWD/.qa/installer" -ExpectedVersion V5.1.9 -ExpectedCommit $env:GITHUB_SHA
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: V5.1.9-installers-and-verification
+          path: |
+            .qa/v519
+            .qa/image-location
+            .qa/image-location-smoke.json
+            .qa/installer/*.json
+            .qa/installer/*.log
+            release/*V5.1.9*
+            release/*VigImageExtension*
+            release/update_manifest.json
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    name: Publish verified V5.1.9
+    needs: [tests, build]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: V5.1.9-installers-and-verification
+          path: artifacts
+      - name: Publish only the verified commit and installer assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $report = Get-Content artifacts/.qa/v519/frozen-smoke.json -Raw | ConvertFrom-Json
+          if (!$report.ok -or $report.source_commit -ne $env:GITHUB_SHA -or $report.version -ne 'V5.1.9') { throw 'Artifact provenance mismatch' }
+          gh release view v5.1.9-image-location-20261213-r2 *> $null
+          if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
+          $assets = @(Get-ChildItem artifacts/release -File | Where-Object { $_.Name -match 'V5\.1\.9|VigImageExtension.*V1\.5\.0|update_manifest' } | ForEach-Object { $_.FullName })
+          $assets += (Resolve-Path artifacts/.qa/v519/frozen-smoke.json).Path
+          $assets += (Resolve-Path artifacts/.qa/installer/installer-qa.json).Path
+          $assets += @(Get-ChildItem artifacts/.qa/v519 -Filter '*.png' | ForEach-Object { $_.FullName })
+          $optical = Get-Content artifacts/.qa/image-location-smoke.json -Raw | ConvertFrom-Json
+          if (!$optical.ok -or $optical.source_commit -ne $env:GITHUB_SHA) { throw 'Optical acceptance provenance mismatch' }
+          $assets += (Resolve-Path artifacts/.qa/image-location-smoke.json).Path
+          $assets += @(Get-ChildItem artifacts/.qa/image-location -Filter '*.png' | ForEach-Object { $_.FullName })
+          $notes = Get-Content docs/RELEASE_NOTES_V5.1.9_IMAGE_LOCATION.md -Raw
+          $notes += "`n`n验证记录：https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID`n来源提交：$env:GITHUB_SHA`n"
+          $notes | Set-Content release-notes.md -Encoding utf8
+          gh release create v5.1.9-image-location-20261213-r2 @assets --target $env:GITHUB_SHA --title 'V5.1.9（区域识别与双 Mark 定位）' --notes-file release-notes.md --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Verified release publication failed' }
