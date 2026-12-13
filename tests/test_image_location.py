@@ -85,6 +85,7 @@ def test_independent_zero_and_rz(zero,rotate):
     a=mark_matrix(s);p=np.array([s['cx'],s['cy'],1.]);result=a@p
     np.testing.assert_allclose(result[:2],[0,0] if zero else p[:2],atol=1e-12)
     if not rotate:np.testing.assert_array_equal(a[:2,:2],np.eye(2))
+    if not zero:np.testing.assert_array_equal(a[:2,2],[0.,0.])
 
 
 def test_recipe_redetects_new_marks_and_regions_and_rejects_no_image():

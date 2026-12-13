@@ -93,5 +93,5 @@ def pipeline_text(pipeline):
         if not str(action).startswith('MARK2D('):return str(action)
         from .image_recognition import decode_mark
         d=decode_mark(action);s=d['solution']
-        return f"双Mark建系(Rz={s['angle']:+.6f}°, 原点=({s['cx']:.5f},{s['cy']:.5f})mm, {'XY置零' if s['zero'] else '保留位置'})"
+        return f"双Mark建系(Rz={s['angle']:+.6f}°, 原点=({s['cx']:.5f},{s['cy']:.5f})mm, {'XY置零' if s['zero'] else '保留当前原点'})"
     return ' -> '.join(label(a) for a in pipeline) if pipeline else '原始状态'

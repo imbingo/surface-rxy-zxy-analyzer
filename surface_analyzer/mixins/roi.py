@@ -923,7 +923,7 @@ class ROIMixin:
             if tx is not None and ty is not None:
                 if roi.get('type') == 'optical_region':
                     count=int(roi.get('recognition_summary',{}).get('valid_height_points',0))
-                    count_text=f' | 识别时源有效高点 {count:,}'
+                    count_text=f' | 识别时导入高点 {count:,}'
                 elif roi.get('type') == 'smart_face':
                     cached, _ = self._lookup_smart_roi_mask(
                         tx, ty, tz, roi, self._matrix_rc_for_current_data())

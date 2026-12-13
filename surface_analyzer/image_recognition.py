@@ -319,7 +319,7 @@ def solve_marks(north,south,*,origin='mid',zero=True,rotate=True):
     n=np.array([north['cx'],north['cy']]);s=np.array([south['cx'],south['cy']]);v=n-s;distance=float(np.linalg.norm(v))
     pitch=max(north['pitch_mm']+south['pitch_mm'])
     if distance<max(10*pitch,2*(north['radius']+south['radius'])):raise ValueError('双 Mark 距离过近或孔位重合，不能可靠定向')
-    centre=(n+s)/2 if origin=='mid' else (n if origin=='north' else s)
+    centre=((n+s)/2 if origin=='mid' else (n if origin=='north' else s)) if zero else np.zeros(2)
     angle=float(np.degrees(np.arctan2(v[0],v[1]))) if rotate else 0.
     return dict(angle=angle,cx=float(centre[0]),cy=float(centre[1]),zero=bool(zero),distance_mm=distance,north=north,south=south)
 

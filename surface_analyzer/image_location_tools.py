@@ -46,6 +46,7 @@ class ImageLocationMixin:
         f.addRow('原点',self.image_mark_origin);m.addLayout(f)
         self.image_mark_zero=QCheckBox('XY 置零');self.image_mark_zero.setChecked(True)
         self.image_mark_rz=QCheckBox('校正 Rz');self.image_mark_rz.setChecked(True)
+        self.image_mark_zero.toggled.connect(self.image_mark_origin.setEnabled)
         r=QHBoxLayout();r.addWidget(self.image_mark_zero);r.addWidget(self.image_mark_rz);m.addLayout(r)
         self.image_mark_status=QLabel('南 → 北定义 +Y；识别后显示孔心、孔距与拟合残差。');self.image_mark_status.setWordWrap(True);m.addWidget(self.image_mark_status)
         self.btn_image_mark_apply=QPushButton('应用定位');self.btn_image_mark_apply.setObjectName('accentBtn');m.addWidget(self.btn_image_mark_apply)
@@ -157,7 +158,7 @@ class ImageLocationMixin:
             if self._image_location_key()!=key:return
             self._image_location_preview=dict(key=key,kind=kind,value=value)
             if kind=='region':
-                s=value['recognition_summary'];self.image_region_status.setText(f"预览就绪：{s['pixels']:,} 光学像素；孔洞 {s['holes']} 个；工作像素 {min(s['pitch_mm'])*1000:.2f} µm；源有效高度点 {s.get('valid_height_points',0):,}。确认后写入 ROI。")
+                s=value['recognition_summary'];self.image_region_status.setText(f"预览就绪：{s['pixels']:,} 光学像素；孔洞 {s['holes']} 个；工作像素 {min(s['pitch_mm'])*1000:.2f} µm；导入点集内有效高点 {s.get('valid_height_points',0):,}。确认后写入 ROI。")
             else:
                 s=value['solution'];n=s['north'];p=s['south']
                 self.image_mark_status.setText(f"北孔心 ({n['cx']:.5f}, {n['cy']:.5f}) mm\n南孔心 ({p['cx']:.5f}, {p['cy']:.5f}) mm\n孔距 {s['distance_mm']:.5f} mm\n圆拟合 RMS 北/南：{n['rms_mm']*1000:.3f}/{p['rms_mm']*1000:.3f} µm\n新原点 ({s['cx']:.5f}, {s['cy']:.5f}) mm\nRz 校正 {s['angle']:+.6f}°")
@@ -177,7 +178,7 @@ class ImageLocationMixin:
             deadline=time.monotonic()+75;progress(5,'读取当前光学原始像素')
             result=isolated_recognition('regions',image,frame,[spec],cancel=cancel,progress=progress)[0]
             from .pose_operations import evaluate_pose
-            progress(98,'统计识别区域内源有效高度点')
+            progress(98,'统计识别区域内导入点集内有效高点')
             x,y,z=evaluate_pose(*xyz,pipeline)
             result['recognition_summary']['valid_height_points']=int(np.count_nonzero(region_point_mask(x,y,result,cancel,deadline,progress)&np.isfinite(z)))
             return result
@@ -223,7 +224,8 @@ class ImageLocationMixin:
             value['follow_rois']=False;self._show_status(str(exc),12000)
         self._append_transform(encode_mark(value))
         roi_note='已有 XY 几何区域同步随动。' if value.get('follow_rois') else '已有区域坐标保持，请在建系后核对。'
-        self.image_mark_status.setText('已应用定位：点云与底图同步，Z 高度不变。'+roi_note+'可用 Ctrl+Z 撤销。')
+        origin_note='已按所选参考置零。' if value['zero'] else '仅校正 Rz，保留当前坐标原点。'
+        self.image_mark_status.setText('已应用定位：点云与底图同步，Z 高度不变。'+origin_note+roi_note+'可用 Ctrl+Z 撤销。')
         self._sync_image_location()
 
     def _redraw_image_location(self):
