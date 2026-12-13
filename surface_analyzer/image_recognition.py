@@ -119,10 +119,15 @@ def crop_patch(image,extent,frame,bounds,cancel=None,deadline=None):
     _check(cancel,deadline,'读取搜索范围内原始像素')
     if hasattr(image,'crop'):
         patch=image.crop((c0,r0,c1,r1));g=np.asarray(patch.convert('F') if patch.mode not in ('RGB','RGBA') else patch.convert('RGB'),dtype=np.float32)
-    else:g=np.asarray(image[r0:r1,c0:c1],dtype=np.float32)
+    else:
+        raw=np.asarray(image[r0:r1,c0:c1])
+        invalid_mask=None
+        if hasattr(image,'attrs') and 'No Data' in image.attrs:
+            invalid=np.asarray(image.attrs['No Data']).ravel()[0]
+            invalid_mask=(raw==invalid)|~np.isfinite(raw)
+        g=raw.astype(np.float32)
+        if invalid_mask is not None:g[invalid_mask]=np.nan
     if g.ndim==3:g=g[...,0]*.2126+g[...,1]*.7152+g[...,2]*.0722
-    if hasattr(image,'attrs') and 'No Data' in image.attrs:
-        invalid=np.asarray(image.attrs['No Data']).ravel()[0];g[g==invalid]=np.nan
     finite=np.isfinite(g)
     if finite.sum()<32:raise ValueError('搜索框内无有效光学信号')
     lo,hi=np.percentile(g[finite],[.5,99.5])

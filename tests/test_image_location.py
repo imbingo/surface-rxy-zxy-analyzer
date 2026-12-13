@@ -290,3 +290,15 @@ def test_mark_frame_moves_existing_xy_regions_and_inverse_restores_membership(ui
     np.testing.assert_array_equal(w.active_idx,indices)
     assert w.df_raw.equals(raw) and decode_mark(w.transform_pipeline[0])['follow_rois']
     w.undo_transform();np.testing.assert_array_equal(w.active_idx,indices)
+
+
+def test_native_counts_nodata_masked_before_float32_conversion(tmp_path):
+    import h5py
+    im=fixture_image().astype(np.int32);im[480:490,370:431]=2147483647
+    path=tmp_path/'counts.datx'
+    with h5py.File(path,'w') as f:
+        d=f.create_dataset('/Data/Intensity/fixture',data=im);d.attrs['No Data']=np.int32(2147483647)
+    overlay=OpticalOverlay(np.zeros((30,40),np.uint8),(0,8,0,6),(str(path),),'datx_embedded',notes='/Data/Intensity/fixture')
+    with native_image(overlay) as original:
+        circle=detect_circle(original,overlay.base_extent,np.eye(3),[3.7,4.3,4.8,5.4])
+    assert circle['cx']==pytest.approx(4.005,abs=.008)
