@@ -387,7 +387,7 @@ class RecipeMixin:
             raise ValueError(
                 f"该 Recipe schema {schema_version} 高于当前支持的 schema 13，"
                 "为避免覆盖未知字段，已停止加载。")
-        if not restore_cached:
+        if not restore_cached and not file_workspace:
             recipe=self._prepare_image_location_recipe(recipe)
         from ..adjustment_panel import validate_fixture, default_fixture
         # Validate formula/source compatibility before changing workspace settings.
@@ -398,6 +398,10 @@ class RecipeMixin:
         from ..rendering.settings import validate_display
         render_display = validate_display(recipe.get('display', {}) or {})
         adjustment = validate_fixture(recipe.get('adjustment_config', default_fixture()))
+        if recipe.get('image_location'):
+            from ..image_location_recipe import validate_config
+            validate_config(recipe['image_location'])
+            self.optical_options.update(recipe['image_location']['alignment'])
         if not file_workspace:
             self.clear_parallel_surfaces()
             self.adjustment_panel.load_fixture(adjustment)

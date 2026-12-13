@@ -310,3 +310,16 @@ def test_optical_search_available_with_empty_effective_height_roi(ui):
     box(w,'region',[1,7,2,3])
     assert w._image_location_searches['region']==[1.,7.,2.,3.]
     assert w.active_idx is None
+
+
+def test_workspace_snapshot_restores_existing_regions_and_pose_without_image(ui):
+    from unittest.mock import patch
+    w=ui;definition=marks();w._append_transform(encode_mark(definition))
+    roi=detect(frame=mark_matrix(definition['solution']),bounds=[-3.,3.,-1.,-.1]);w._add_roi_shape(roi)
+    recipe=copy.deepcopy(w._current_recipe_dict());indices=w.active_idx.copy();pose=list(w.transform_pipeline)
+    w._clear_optical_image()
+    with patch.object(w,'_prepare_image_location_recipe',side_effect=AssertionError('Snapshot must not rerun recognition')):
+        w.apply_recipe(recipe,remap_current_data=False,show_message=False,file_workspace=True)
+    np.testing.assert_array_equal(w.active_idx,indices)
+    assert w.transform_pipeline==pose and len(w.roi_shapes)==1
+    assert not w.btn_image_location.isEnabled()

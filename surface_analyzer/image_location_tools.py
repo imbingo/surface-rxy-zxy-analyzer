@@ -277,5 +277,4 @@ class ImageLocationMixin:
             result=run_cancelable_dialog(self,'重新执行图像定位 Recipe',run,modal=True,timeout_s=75)
         else:result=run(None,None)
         if key!=self._image_location_key():raise ValueError('识别期间数据或姿态已变化，停止应用 Recipe')
-        self.optical_options.update(result['image_location']['alignment'])
         return result
