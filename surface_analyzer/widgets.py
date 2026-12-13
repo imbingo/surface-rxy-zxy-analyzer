@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QSizeGrip, QToolButton, QDockWidget, QMenu, QStyle, QStyleOption, QStyledItemDelegate, QStyleOptionViewItem,
 )
 from PyQt6.QtCore import Qt, QPoint, QPointF, QEvent, QSize, QRectF, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPixmap, QPainter, QPen, QFont, QFontMetricsF, QPalette
+from PyQt6.QtGui import QColor, QPixmap, QPainter, QPen, QFont, QFontMetricsF, QPalette, QIcon
 from scipy.spatial import cKDTree
 
 from .plotting import (
@@ -33,7 +33,19 @@ from .plotting import (
     set_surface_box_aspect, set_xy_equal_aspect,
 )
 from .pose_icons import focus_icon
+from .plot_docking import PlotDockDrag
 
+
+
+def layout_icon():
+    """Same 18px viewport and theme color as the maximize control."""
+    pixmap=QPixmap(54,54); pixmap.setDevicePixelRatio(3); pixmap.fill(Qt.GlobalColor.transparent)
+    painter=QPainter(pixmap); painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor(ui_color('#52657a')),1.35))
+    painter.drawRoundedRect(QRectF(2.5,3.5,13,11),1,1)
+    painter.drawLine(QPointF(8.5,3.5),QPointF(8.5,14.5))
+    painter.drawLine(QPointF(8.5,8.5),QPointF(15.5,8.5)); painter.end()
+    return QIcon(pixmap)
 
 
 class AdaptiveMetricLabel(QLabel):
@@ -268,6 +280,14 @@ class NoWheelComboBox(QComboBox):
 
 class PlotDock(QDockWidget):
     """Closing the last floating plot returns it to the workspace."""
+    def event(self, event):
+        if event.type() == QEvent.Type.NonClientAreaMouseButtonPress and self.isFloating():
+            workspace = self.parentWidget().parentWidget()
+            drag = getattr(workspace, 'dock_drag', None)
+            if drag is not None and event.button() == Qt.MouseButton.LeftButton:
+                drag.begin_native(self.windowTitle())
+        return super().event(event)
+
     def closeEvent(self, event):
         workspace = self.parentWidget().parentWidget()
         docks = getattr(workspace, '_docks', {})
@@ -304,6 +324,7 @@ class MultiViewCanvas(QWidget):
         })
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         self.dock_host = QMainWindow(self, Qt.WindowType.Widget)
         self.dock_host.setWindowFlags(Qt.WindowType.Widget)
         self.dock_host.setObjectName('plotDockHost')
@@ -316,7 +337,7 @@ class MultiViewCanvas(QWidget):
         self.ax_xy, cxy, cardxy, self.title_xy, bxy = self._make_card("XY 俯视分布", None, 'XY')
         self.xy_mode = NoWheelComboBox(self)
         self.xy_mode.addItem('原始点图', 'points')
-        self.xy_mode.addItem('面型图', 'height')
+        self.xy_mode.addItem('网格色图', 'height')
         self.xy_mode.setFixedWidth(104)
         self.xy_mode.setFixedHeight(24)
         self.xy_mode.setAccessibleName('XY显示模式')
@@ -330,7 +351,7 @@ class MultiViewCanvas(QWidget):
         self.btn_xy_filtered_toggle.hide()
         header = cardxy.header_layout
         header.insertWidget(header.count()-1, self.btn_xy_filtered_toggle)
-        header.insertWidget(header.count()-1, self.xy_mode)
+        self.xy_mode.hide()
         self.xy_resolution = NoWheelComboBox(self)
         self.xy_resolution.addItem('自动', 1200)
         # Retain settings objects only as compatibility shims for Recipe schema 8.
@@ -344,6 +365,7 @@ class MultiViewCanvas(QWidget):
         self._canvas_by_view = dict(zip(self._views, self._canvases))
         self.focus_buttons = dict(zip(self._views, (b3,bxy,bxz,byz)))
         self.focused_view = None
+        self.dock_drag = PlotDockDrag(self)
         for view, card in self._card_by_view.items():
             dock = PlotDock(view, self.dock_host)
             dock.setObjectName('plotDock_' + view)
@@ -351,12 +373,19 @@ class MultiViewCanvas(QWidget):
                 QDockWidget.DockWidgetFeature.DockWidgetFloatable |
                 QDockWidget.DockWidgetFeature.DockWidgetClosable)
             dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
-            card.layout().removeWidget(card.header_widget)
-            dock.setTitleBarWidget(card.header_widget)
+            # The title belongs inside the card; a zero-height native bar avoids
+            # reserving a second title row. Dragging is handled by the card header.
+            empty_title = QWidget(dock)
+            empty_title.setFixedHeight(0)
+            dock.setTitleBarWidget(empty_title)
             dock.setWidget(card)
             self._docks[view] = dock
             menu_button = QToolButton(card.header_widget)
-            menu_button.setText('⋯')
+            menu_button.setAutoRaise(True)
+            menu_button.setFixedSize(26,24)
+            menu_button.setIconSize(QSize(18,18))
+            bind_icon(menu_button, layout_icon)
+            menu_button.setToolTip('视图布局：浮动、折叠、恢复四视图')
             menu_button.setAccessibleName(view + '视图选项')
             menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             menu = QMenu(menu_button)
@@ -372,6 +401,7 @@ class MultiViewCanvas(QWidget):
             menu.addAction('恢复默认四视图', self.reset_layout)
             menu_button.setMenu(menu)
             card.header_layout.insertWidget(card.header_layout.count()-1, menu_button)
+            self.dock_drag.register(view, card.header_widget, getattr(self, {'3D':'title_3d','XY':'title_xy','XZ':'title_xz','YZ':'title_yz'}[view]))
         self.reset_layout()
         settings = getattr(parent, 'settings', None)
         saved = settings.value('plots/dock_state') if settings is not None else None
@@ -470,6 +500,7 @@ class MultiViewCanvas(QWidget):
         self.set_focused_view(None if self.focused_view == view else view)
 
     def shutdown_layout(self):
+        self.dock_drag.finish(cancel=True)
         settings=getattr(self.parent(), 'settings', None)
         if settings is not None:
             settings.setValue('plots/dock_state', self._before_focus if self.focused_view else self.dock_host.saveState())
@@ -479,8 +510,8 @@ class MultiViewCanvas(QWidget):
     def _make_card(self, title, projection, view):
         card = QFrame(); card.setObjectName("plotCard")
         v = QVBoxLayout(card)
-        v.setContentsMargins(12, 9, 10, 8); v.setSpacing(5)
-        head = QHBoxLayout(); head.setSpacing(7)
+        v.setContentsMargins(10, 4, 8, 5); v.setSpacing(0)
+        head = QHBoxLayout(); head.setContentsMargins(0,0,0,0); head.setSpacing(5)
         dot = QLabel(); dot.setObjectName("plotDot"); dot.setFixedSize(8, 8)
         tlabel = QLabel(title); tlabel.setObjectName("plotTitle")
         focus = QToolButton()
@@ -496,7 +527,7 @@ class MultiViewCanvas(QWidget):
         head.addWidget(dot); head.addWidget(tlabel); head.addStretch(); head.addWidget(focus)
         header_widget = QWidget(card)
         header_widget.setLayout(head)
-        header_widget.setMinimumHeight(32)
+        header_widget.setFixedHeight(26)
         card.header_layout = head
         card.header_widget = header_widget
         v.addWidget(header_widget)

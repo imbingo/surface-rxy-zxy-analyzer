@@ -676,7 +676,7 @@ class SurfaceAnalyzerPro(OpticalToolsMixin, ROIToolsMixin, ProcessingHistoryMixi
         right_main_panel = QWidget()
         right_layout = QVBoxLayout(right_main_panel)
         right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(10)
+        right_layout.setSpacing(4)
         right_layout.addWidget(self._build_results_strip())
 
         self.canvas = MultiViewCanvas(self)
