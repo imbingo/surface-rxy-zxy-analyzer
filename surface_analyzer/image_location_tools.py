@@ -16,7 +16,7 @@ from .image_recognition import (native_image,detect_region,detect_circle,solve_m
 class ImageLocationMixin:
     def _install_image_location_tools(self,grid,row):
         self._image_location_searches={};self._image_location_preview=None
-        self._image_location_artists=[];self._image_location_source=None;self._image_location_search_key=None
+        self._image_location_artists=[];self._image_location_source=None;self._image_location_search_key=None;self._image_location_status_pose=None
         self.image_location_container=QWidget();box=QVBoxLayout(self.image_location_container);box.setContentsMargins(0,0,0,0);box.setSpacing(6)
         self.btn_image_location=QToolButton();self.btn_image_location.setAutoRaise(True);self.btn_image_location.setText('图像定位');self.btn_image_location.setCheckable(True)
         self.btn_image_location.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon);self.btn_image_location.setArrowType(Qt.ArrowType.RightArrow)
@@ -30,7 +30,7 @@ class ImageLocationMixin:
         settings=QFormLayout();self.image_region_method=NoWheelComboBox()
         for text,key in [('纹理区域','texture'),('暗色区域','dark'),('亮色区域','bright')]:self.image_region_method.addItem(text,key)
         settings.addRow('识别方式',self.image_region_method)
-        self.image_region_inset=NoWheelDoubleSpinBox();self.image_region_inset.setRange(0,100);self.image_region_inset.setDecimals(4);self.image_region_inset.setSuffix(' mm');self.image_region_inset.setValue(.1)
+        self.image_region_inset=NoWheelDoubleSpinBox();self.image_region_inset.setRange(0,100);self.image_region_inset.setDecimals(4);self.image_region_inset.setSuffix(' mm');self.image_region_inset.setValue(.1);self.image_region_inset.setSingleStep(.01)
         settings.addRow('边缘内缩',self.image_region_inset);form.addLayout(settings)
         self.image_region_holes=QCheckBox('排除可分辨孔洞');form.addWidget(self.image_region_holes)
         self.image_region_status=QLabel('粗框只作搜索，预览确认后才写入 ROI。');self.image_region_status.setWordWrap(True);form.addWidget(self.image_region_status)
@@ -89,11 +89,21 @@ class ImageLocationMixin:
         if source!=self._image_location_source:
             self._image_location_source=source;self._image_location_searches={};self._image_location_preview=None;self._image_location_search_key=None
             self._clear_image_location_artists()
+            self.image_region_status.setText('请框选当前图像的搜索范围并识别。')
+            self.image_mark_status.setText('请分别框选当前图像的南、北 Mark 并识别。')
+            self._image_location_status_pose=None
             self.image_region_bounds.setText('先在 XY 图粗框一个区域');self.image_mark_bounds.setText('分别框选南、北圆孔。')
         if self._image_location_searches and self._image_location_search_key!=self._image_location_key():
             self._image_location_searches={};self._image_location_preview=None
             self._clear_image_location_artists()
             self.image_region_bounds.setText('姿态或标定已变化，请重新框选。');self.image_mark_bounds.setText('姿态或标定已变化，请重新框选。')
+        pose=tuple(getattr(self,'transform_pipeline',()))
+        if pose!=self._image_location_status_pose:
+            self._image_location_status_pose=pose
+            if any(a.startswith('MARK2D(') for a in pose):
+                self.image_mark_status.setText('当前分析已应用双 Mark 建系；重新识别前请先撤销该次建系。')
+            elif self._image_location_preview is None:
+                self.image_mark_status.setText('请分别框选当前图像的南、北 Mark 并识别。')
         available=image is not None and self.df_raw is not None and not getattr(self,'_window_destroyed',False)
         self.btn_image_location.setEnabled(available)
         self.btn_image_location.setToolTip('区域识别与双 Mark 定位' if available else '请先关联光学图，图像定位不可用')
@@ -103,7 +113,7 @@ class ImageLocationMixin:
         else:self.image_location_tabs.setVisible(self.btn_image_location.isChecked())
         busy=self._roi_task_busy() if available else False
         self.image_location_tabs.setEnabled(available and not busy)
-        self.btn_image_preview_clear.setEnabled(available and not busy and bool(self._image_location_searches or self._image_location_preview))
+        self.btn_image_preview_clear.setEnabled(available and not busy and bool(self._image_location_preview))
         preview=self._image_location_preview
         valid=bool(preview and preview['key']==self._image_location_key())
         self.btn_image_region_apply.setEnabled(valid and preview['kind']=='region')
@@ -111,6 +121,9 @@ class ImageLocationMixin:
         self.image_location_hint.setText('仅定位与创建 ROI；不补高度。参数随现有 Recipe 保存，复用时重新识别。' if available else '请先关联光学图；无光学图时图像定位不可用。')
 
     def _invalidate_image_location_preview(self,*_):
+        old=self._image_location_preview
+        if old is not None:
+            (self.image_region_status if old['kind']=='region' else self.image_mark_status).setText('预览已清除，请重新识别。')
         self._image_location_preview=None
         self._clear_image_location_artists();self._sync_image_location()
         self.canvas.ax_xy.figure.canvas.draw_idle()
@@ -154,6 +167,8 @@ class ImageLocationMixin:
     def _run_image_location(self,kind,job):
         if self.optical_overlay is None or self.df_raw is None or self._roi_task_busy():return False
         self._invalidate_image_location_preview();key=self._image_location_key()
+        status=self.image_region_status if kind=='region' else self.image_mark_status
+        status.setText('正在识别，可在下方查看进度或取消。')
         def success(value):
             if self._image_location_key()!=key:return
             self._image_location_preview=dict(key=key,kind=kind,value=value)
@@ -167,7 +182,9 @@ class ImageLocationMixin:
             self._invalidate_image_location_preview()
             (self.image_region_status if kind=='region' else self.image_mark_status).setText('识别未完成：'+str(message))
             self._show_status('图像定位失败：'+str(message),15000)
-        return self._run_background_task('区域识别' if kind=='region' else '双 Mark 定位',job,success,failed,timeout_s=75,on_cancel=lambda:self._invalidate_image_location_preview())
+        def cancelled():
+            self._invalidate_image_location_preview();status.setText('已取消识别，原数据与已有区域保持不变。')
+        return self._run_background_task('区域识别' if kind=='region' else '双 Mark 定位',job,success,failed,timeout_s=75,on_cancel=cancelled)
 
     def _preview_image_region(self):
         if 'region' not in self._image_location_searches:self._show_status('请先框选区域搜索范围。',6000);return
@@ -251,7 +268,7 @@ class ImageLocationMixin:
                 cross,=ax.plot(c['cx'],c['cy'],marker='+',color='#17a2b8',zorder=9);self._image_location_artists.append(cross)
                 self._image_location_artists.append(ax.annotate(text,(c['cx'],c['cy']),xytext=(8,8),textcoords='offset points',color='#12768a',zorder=9))
             cross,=ax.plot(s['cx'],s['cy'],marker='+',markersize=12,color='#337fb8',zorder=9);self._image_location_artists.append(cross)
-            self._image_location_artists.append(ax.annotate('新原点',(s['cx'],s['cy']),xytext=(8,8),textcoords='offset points',color='#337fb8',zorder=9))
+            self._image_location_artists.append(ax.annotate('新原点' if s['zero'] else '原点保留',(s['cx'],s['cy']),xytext=(8,8),textcoords='offset points',color='#337fb8',zorder=9))
 
     def _has_image_location_recipe(self):
         return any(a.startswith('MARK2D(') for a in self.transform_pipeline) or any(r.get('type')=='optical_region' for r in self.roi_shapes)

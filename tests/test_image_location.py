@@ -323,3 +323,10 @@ def test_workspace_snapshot_restores_existing_regions_and_pose_without_image(ui)
     np.testing.assert_array_equal(w.active_idx,indices)
     assert w.transform_pipeline==pose and len(w.roi_shapes)==1
     assert not w.btn_image_location.isEnabled()
+
+
+def test_new_optical_source_clears_old_result_text(ui):
+    w=ui;w.image_region_status.setText('OLD_REGION_RESULT');w.image_mark_status.setText('OLD_MARK_CENTRES')
+    w.optical_overlay=OpticalOverlay(fixture_image(shift=(2,3)),(0,8,0,6));w._sync_optical_controls()
+    assert 'OLD_' not in w.image_region_status.text() and 'OLD_' not in w.image_mark_status.text()
+    assert not w.btn_image_region_apply.isEnabled() and not w.btn_image_mark_apply.isEnabled()
