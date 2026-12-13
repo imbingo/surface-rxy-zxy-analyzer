@@ -34,7 +34,10 @@ class CompactPlotTests(unittest.TestCase):
             self.assertEqual(w.canvas.xy_mode.count(),2)
             self.assertFalse(w.canvas.xy_mode.isHidden())
             header = w.canvas._card_by_view['XY'].header_layout
-            self.assertGreaterEqual(header.indexOf(w.canvas.xy_mode),0)
+            self.assertEqual(header.indexOf(w.canvas.xy_mode),-1)
+            self.assertIs(w.canvas.xy_mode.parentWidget(),w.optical_bar)
+            self.assertGreaterEqual(header.indexOf(w.btn_optical),0)
+            self.assertEqual(w.btn_optical.text(),'显示 ▾')
             self.assertGreaterEqual(header.indexOf(w.canvas.title_xy),0)
             self.assertTrue(w.canvas.xy_resolution.isHidden())
             icons = [l for l in w.findChildren(QLabel) if l.objectName() == 'poseIcon']

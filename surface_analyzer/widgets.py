@@ -331,6 +331,9 @@ class MultiViewCanvas(QWidget):
         self.dock_host.setDockOptions(QMainWindow.DockOption.AllowNestedDocks |
             QMainWindow.DockOption.AllowTabbedDocks)
         layout.addWidget(self.dock_host)
+        # Layout.addWidget reparents this canvas below a plain page widget.
+        # Retain the settings handle rather than looking through parent() at exit.
+        self._layout_settings = getattr(parent, 'settings', None)
         self._docks = {}
         self._before_focus = None
         self.ax3d, c3, card3, self.title_3d, b3 = self._make_card("3D 原始高度", '3d', '3D')
@@ -403,7 +406,7 @@ class MultiViewCanvas(QWidget):
             card.header_layout.insertWidget(card.header_layout.count()-1, menu_button)
             self.dock_drag.register(view, card.header_widget, getattr(self, {'3D':'title_3d','XY':'title_xy','XZ':'title_xz','YZ':'title_yz'}[view]))
         self.reset_layout()
-        settings = getattr(parent, 'settings', None)
+        settings = self._layout_settings
         saved = settings.value('plots/dock_state') if settings is not None else None
         if saved is not None:
             try:
@@ -501,7 +504,7 @@ class MultiViewCanvas(QWidget):
 
     def shutdown_layout(self):
         self.dock_drag.finish(cancel=True)
-        settings=getattr(self.parent(), 'settings', None)
+        settings=self._layout_settings
         if settings is not None:
             settings.setValue('plots/dock_state', self._before_focus if self.focused_view else self.dock_host.saveState())
         for dock in self._docks.values():

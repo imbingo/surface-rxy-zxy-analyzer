@@ -106,3 +106,27 @@ def test_unified_display_isolation_and_missing_image_prompt(tmp_path,monkeypatch
         assert prompts==[True] and w.optical_mode.currentData()=='height'
     finally:
         w.xy_raster.executor.shutdown(wait=True,cancel_futures=True);w.close();app.processEvents()
+
+
+def test_saved_layout_survives_reparent_and_temporary_focus(tmp_path):
+    from PyQt6.QtWidgets import QWidget, QVBoxLayout
+    from PyQt6.QtCore import QCoreApplication
+    app=QApplication.instance() or QApplication([])
+    owner=QWidget(); owner.settings=QSettings(str(tmp_path/'layout.ini'),QSettings.Format.IniFormat)
+    page=QWidget(); layout=QVBoxLayout(page); page.resize(1000,700)
+    first=MultiViewCanvas(owner); layout.addWidget(first); page.show();QTest.qWait(60)
+    assert first.parentWidget() is page
+    first.set_view_visible('XZ',False);first.float_view('YZ');first._docks['YZ'].move(50,50)
+    first.set_focused_view('XY');first.shutdown_layout()
+    assert owner.settings.contains('plots/dock_state')
+    layout.removeWidget(first);first.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+    second=MultiViewCanvas(owner);layout.addWidget(second);second.show();QTest.qWait(60)
+    try:
+        assert second._docks['XZ'].isHidden()
+        assert second._docks['YZ'].isFloating()
+        assert second.focused_view is None and second._docks['XY'].isVisible()
+        second.reset_layout();QTest.qWait(30)
+        assert all(not d.isFloating() and d.isVisible() for d in second._docks.values())
+    finally:
+        second.shutdown_layout();page.close();page.deleteLater();owner.deleteLater()
+        QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete);app.processEvents()
