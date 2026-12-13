@@ -1894,7 +1894,9 @@ class ROIMixin:
         menu.deleteLater()
 
     def on_select(self, eclick, erelease, view_type):
-        if self.df_raw is None or self.active_idx is None: return
+        if self.df_raw is None: return
+        # Optical searches do not depend on an existing effective height ROI.
+        if self.active_idx is None and not str(self.selection_mode).startswith('image_location_'):return
         x1, y1, x2, y2 = eclick.xdata, eclick.ydata, erelease.xdata, erelease.ydata
         if None in (x1, y1, x2, y2): return
 

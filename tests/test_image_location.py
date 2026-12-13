@@ -303,3 +303,10 @@ def test_native_counts_nodata_masked_before_float32_conversion(tmp_path):
     with native_image(overlay) as original:
         circle=detect_circle(original,overlay.base_extent,np.eye(3),[3.7,4.3,4.8,5.4])
     assert circle['cx']==pytest.approx(4.005,abs=.008)
+
+
+def test_optical_search_available_with_empty_effective_height_roi(ui):
+    w=ui;w.active_idx=None
+    box(w,'region',[1,7,2,3])
+    assert w._image_location_searches['region']==[1.,7.,2.,3.]
+    assert w.active_idx is None
