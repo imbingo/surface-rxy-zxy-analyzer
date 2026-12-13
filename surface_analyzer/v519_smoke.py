@@ -73,7 +73,22 @@ def run(output=None):
             window.canvas.float_view('XZ');assert window.canvas._docks['XZ'].isFloating()
             window.canvas.reset_layout();app.processEvents()
             assert all(not d.isFloating() and d.isVisible() for d in window.canvas._docks.values())
-            report.update(ok=True,dock_focus_float_restore=True)
+            target=window.canvas._docks['XY']
+            for zone in ('left','right','top','bottom','center'):
+                window.canvas.dock_drag.dock_at('XZ','XY',zone)
+                app.processEvents()
+                assert not window.canvas._docks['XZ'].isFloating()
+                window.canvas.reset_layout();app.processEvents()
+            assert window.btn_optical.text()=='显示 ▾'
+            assert window.canvas.xy_mode.parentWidget() is window.optical_bar
+            # Reproduce the dangerous old/new index transition inside the frozen EXE.
+            window.cb_surface_display.setCurrentIndex(window.cb_surface_display.findData('residual_1'))
+            window.active_idx=np.arange(len(window.df_raw)-25,len(window.df_raw))
+            gx,gy=np.meshgrid(np.arange(5.),np.arange(4.))
+            window.load_memory_result(gx.ravel(),gy.ravel(),(.001*gx+.002*gy).ravel(),name='frozen gap result')
+            assert len(window.active_idx)==20 and window.active_idx.max()<20
+            report.update(ok=True,dock_focus_float_restore=True,guided_dock_five_zones=True,
+                          unified_display=True,memory_result_signal_transaction=True)
     except Exception as exc:
         report['error']=str(exc)
     finally:

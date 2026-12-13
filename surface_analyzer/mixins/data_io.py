@@ -13,6 +13,7 @@ import unicodedata
 import copy
 import time
 from collections import deque
+from contextlib import ExitStack
 from pathlib import Path
 from datetime import datetime
 from uuid import uuid4
@@ -32,7 +33,7 @@ from PyQt6.QtWidgets import (
     QDialog, QDialogButtonBox, QFrame, QSizePolicy, QGraphicsDropShadowEffect,
     QStackedWidget, QSizeGrip, QToolButton,
 )
-from PyQt6.QtCore import Qt, QPoint, QPointF, QEvent, QSettings, QThread
+from PyQt6.QtCore import Qt, QPoint, QPointF, QEvent, QSettings, QThread, QSignalBlocker
 from PyQt6.QtGui import QColor, QPixmap, QPainter, QPen
 from scipy.spatial import cKDTree
 from ..workers import TaskCancelled, sha256_file_dialog
@@ -4833,40 +4834,55 @@ class DataIOMixin:
         if valid.sum() < 1:
             raise ValueError('内存结果有效点不足')
         self._capture_workspace_file()
-        self.df_raw = pd.DataFrame(dict(zip(('X','Y','Z'), (v[valid] for v in arrays))))
-        self.absolute_raw_df = None  # Not a replayable source file.
-        self.derived_columns = []; self.worksheet_data = None; self.pending_recipe = None
-        self._df_version += 1
-        self.current_source_name = str(name)
-        q = deepcopy(quality or {})
-        q.setdefault('estimated', False)
-        q.setdefault('sampled', False)
-        q.setdefault('label', '抽样估计' if q['estimated'] else '全量计算')
-        q.setdefault('warning', '输入包含估计值，请核对结果质量。' if q['estimated'] else '')
-        self.optical_overlay = None
-        self.optical_options = self._default_optical_options()
-        self._sync_optical_controls()
-        self.import_info = {'source_path': '', 'source_sha256': '', 'strategy': '内存结果编辑副本',
-            'source_format': (metadata or {}).get('result_type', 'VIG image'), 'input_layout_mode': 'point_table',
-            'import_rows': len(self.df_raw), 'valid_rows': len(self.df_raw),
-            'source_valid_rows': len(self.df_raw), 'source_total_rows': len(self.df_raw),
-            'sampled': bool(q.get('estimated')), 'extrema_preserved': q.get('extrema_preserved', True),
-            'memory_result': True, 'memory_quality': q, 'memory_provenance': deepcopy(metadata or {})}
-        self.transform_pipeline = []; self.manual_delete_operations = []
-        self._manual_delete_mask_history = []; self.pending_delete_operation = None
-        self.manual_mask = np.ones(len(self.df_raw), dtype=bool)
-        self.temp_selected_mask = np.zeros(len(self.df_raw), dtype=bool)
-        self._sigma_async_result = None; self._spatial_async_result = None
-        self.cb_filter.setCurrentIndex(0)
-        self.cb_surface_display.setCurrentIndex(0)
-        self.canvas.xy_mode.setCurrentIndex(self.canvas.xy_mode.findData('points'))
-        self.display_surface_mode = 'raw'; self.display_detrended = False
-        self.clear_rois(update=False)
-        self._invalidate_smart_roi_runtime_cache(topology=True, masks=True, reason='载入内存结果编辑副本')
-        for cb, name_ in ((self.cb_x_col,'X'),(self.cb_y_col,'Y'),(self.cb_z_col,'Z')):
-            cb.clear(); cb.addItems(['X','Y','Z']); cb.setCurrentText(name_)
-        for cb in (self.cb_x_unit,self.cb_y_unit,self.cb_z_unit):cb.setCurrentText('mm')
-        self.lbl_source.setText('当前数据: ' + str(name))
+        # Install the new point set atomically. Display/filter signals otherwise
+        # repaint it with the previous file's ROI indices during setCurrentIndex.
+        self.xy_raster.reset()
+        with ExitStack() as signals:
+            controls = (self.cb_filter, self.cb_surface_display, self.canvas.xy_mode,
+                        self.cb_x_col, self.cb_y_col, self.cb_z_col,
+                        self.cb_x_unit, self.cb_y_unit, self.cb_z_unit)
+            for control in controls:
+                signals.enter_context(QSignalBlocker(control))
+            self.df_raw = pd.DataFrame(dict(zip(('X','Y','Z'), (v[valid] for v in arrays))))
+            self.absolute_raw_df = None  # Not a replayable source file.
+            self._point_selection_ready = False
+            self.active_idx = None
+            self.current_coeffs = self.last_metrics = None
+            self.high_order_models = {}
+            self._high_order_inputs = None
+            self._analysis_z_full = None
+            self.derived_columns = []; self.worksheet_data = None; self.pending_recipe = None
+            self._df_version += 1
+            self.current_source_name = str(name)
+            q = deepcopy(quality or {})
+            q.setdefault('estimated', False)
+            q.setdefault('sampled', False)
+            q.setdefault('label', '抽样估计' if q['estimated'] else '全量计算')
+            q.setdefault('warning', '输入包含估计值，请核对结果质量。' if q['estimated'] else '')
+            self.optical_overlay = None
+            self.optical_options = self._default_optical_options()
+            self._sync_optical_controls()
+            self.import_info = {'source_path': '', 'source_sha256': '', 'strategy': '内存结果编辑副本',
+                'source_format': (metadata or {}).get('result_type', 'VIG image'), 'input_layout_mode': 'point_table',
+                'import_rows': len(self.df_raw), 'valid_rows': len(self.df_raw),
+                'source_valid_rows': len(self.df_raw), 'source_total_rows': len(self.df_raw),
+                'sampled': bool(q.get('estimated')), 'extrema_preserved': q.get('extrema_preserved', True),
+                'memory_result': True, 'memory_quality': q, 'memory_provenance': deepcopy(metadata or {})}
+            self.transform_pipeline = []; self.manual_delete_operations = []
+            self._manual_delete_mask_history = []; self.pending_delete_operation = None
+            self.manual_mask = np.ones(len(self.df_raw), dtype=bool)
+            self.temp_selected_mask = np.zeros(len(self.df_raw), dtype=bool)
+            self._sigma_async_result = None; self._spatial_async_result = None
+            self.cb_filter.setCurrentIndex(0)
+            self.cb_surface_display.setCurrentIndex(0)
+            self.canvas.xy_mode.setCurrentIndex(self.canvas.xy_mode.findData('points'))
+            self.display_surface_mode = 'raw'; self.display_detrended = False
+            self.clear_rois(update=False)
+            self._invalidate_smart_roi_runtime_cache(topology=True, masks=True, reason='载入内存结果编辑副本')
+            for cb, name_ in ((self.cb_x_col,'X'),(self.cb_y_col,'Y'),(self.cb_z_col,'Z')):
+                cb.clear(); cb.addItems(['X','Y','Z']); cb.setCurrentText(name_)
+            for cb in (self.cb_x_unit,self.cb_y_unit,self.cb_z_unit):cb.setCurrentText('mm')
+            self.lbl_source.setText('当前数据: ' + str(name))
         self.update_analysis()
         self.tabs.setCurrentIndex(0)
         self._workspace_active = None

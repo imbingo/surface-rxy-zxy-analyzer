@@ -7,7 +7,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import numpy as np
 from matplotlib import font_manager
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QSettings, QPoint, QPointF, QEvent, Qt
+from PyQt6.QtGui import QMouseEvent, QPainter, QPixmap
 from PyQt6.QtTest import QTest
 from surface_analyzer.app import SurfaceAnalyzerPro
 out=Path(os.environ.get('OPTICAL_SCREENSHOTS','/workspace/v519-delivery'));out.mkdir(exist_ok=True,parents=True)
@@ -54,7 +55,26 @@ window.optical_bar.grab().save(str(out/'05-optical-settings-panel.png'))
 window.optical_bar.hide()
 window.canvas.float_view('XZ');QTest.qWait(200)
 window.canvas._docks['XZ'].grab().save(str(out/'06-floating-xz.png'))
-window.canvas.reset_layout()
+window.canvas.reset_layout();QTest.qWait(100)
+# Exercise the same header events as a user drag. Composite live widget grabs
+# because offscreen Qt has no physical desktop containing the top-level guide.
+header=window.canvas._cards[2].header_widget
+start=header.mapToGlobal(QPoint(90,12))
+def mouse(kind,point,button=Qt.MouseButton.NoButton):
+ QApplication.sendEvent(header,QMouseEvent(kind,QPointF(header.mapFromGlobal(point)),QPointF(point),button,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier))
+mouse(QEvent.Type.MouseButtonPress,start,Qt.MouseButton.LeftButton)
+target=window.canvas._docks['XY'];point=target.mapToGlobal(target.rect().center())-QPoint(38,0)
+mouse(QEvent.Type.MouseMove,point);QTest.qWait(150)
+guide=window.canvas.dock_drag.guide
+point=guide.mapToGlobal(guide.targets['left'].center())
+mouse(QEvent.Type.MouseMove,point);QTest.qWait(150)
+result=window.grab();painter=QPainter(result)
+source=window.canvas._docks['XZ']
+for widget in (source,window.canvas.dock_drag.guide):
+ painter.drawPixmap(window.mapFromGlobal(widget.mapToGlobal(QPoint())),widget.grab())
+painter.end();result.save(str(out/'09-live-docking-guide.png'))
+QTest.keyClick(header,Qt.Key.Key_Escape)
+window.canvas.reset_layout();QTest.qWait(100)
 module=next(m for m in window._extension_modules if m.key=='generic-plane-fit')
 window.tabs.setCurrentIndex(next(i for i,d in enumerate(window.module_descriptors) if d['key']=='generic-plane-fit'))
 module.name.setText('束区基准面 A')

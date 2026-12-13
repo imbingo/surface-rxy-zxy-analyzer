@@ -21,9 +21,11 @@ class OpticalToolsMixin:
         self.optical_options = self._default_optical_options()
         card = self.canvas._cards[1]
         header = card.header_layout
-        self.btn_optical = QPushButton('光学底图 ▾')
-        self.btn_optical.setMinimumWidth(self.btn_optical.fontMetrics().horizontalAdvance('光学底图 ▾') + 32)
-        self.btn_optical.setToolTip('关联和设置同源光学底图；仅辅助定位，不改变高度计算。')
+        self.btn_optical = QPushButton('显示 ▾')
+        self.btn_optical.setFixedHeight(24)
+        self.btn_optical.setStyleSheet('padding: 1px 8px;')
+        self.btn_optical.setMinimumWidth(self.btn_optical.fontMetrics().horizontalAdvance('显示 ▾') + 20)
+        self.btn_optical.setToolTip('显示内容、网格/点图和光学底图；仅影响显示，不改变计算。')
         header.insertWidget(header.count()-2, self.btn_optical)
         self.btn_optical.clicked.connect(self._show_optical_panel)
         self.optical_bar = QWidget(self, Qt.WindowType.Popup)
@@ -32,7 +34,7 @@ class OpticalToolsMixin:
         self.optical_bar.setMaximumWidth(480)
         box = QVBoxLayout(self.optical_bar)
         box.setContentsMargins(16,14,16,14); box.setSpacing(12)
-        title=QLabel('光学底图设置'); title.setObjectName('stepTitle'); box.addWidget(title)
+        title=QLabel('XY 显示'); title.setObjectName('stepTitle'); box.addWidget(title)
         self.btn_optical_load=QPushButton('关联同源图片…')
         box.addWidget(self.btn_optical_load)
         self.btn_optical_load.clicked.connect(self._load_optical_from_panel)
@@ -41,7 +43,12 @@ class OpticalToolsMixin:
         for label,key in [('高度图','height'),('光学图','optical'),('叠加对比','overlay')]:
             self.optical_mode.addItem(label,key)
         self.optical_mode.setAccessibleName('光学底图视图')
-        form.addRow('显示方式',self.optical_mode)
+        form.addRow('显示内容',self.optical_mode)
+        # Reuse the existing selector and its rendering signal; it now lives in
+        # the popup instead of occupying a second permanent header button.
+        self.canvas.xy_mode.show()
+        form.addRow('高度显示',self.canvas.xy_mode)
+        form.addRow('',self.canvas.btn_xy_filtered_toggle)
         self.optical_alpha = QSlider(Qt.Orientation.Horizontal)
         self.optical_alpha.setRange(0,100)
         self.optical_alpha.setToolTip('高度图不透明度；不改变分析点和结果')
@@ -79,13 +86,13 @@ class OpticalToolsMixin:
         if not hasattr(self,'optical_bar'):return
         image=getattr(self,'optical_overlay',None)
         options=getattr(self,'optical_options',None) or self._default_optical_options()
-        for control in (self.optical_mode, self.btn_optical_align, self.btn_optical_clear):
+        for control in (self.btn_optical_align, self.btn_optical_clear):
             control.setEnabled(image is not None)
         self.btn_optical_load.setText('更换同源图片…' if image is not None else '关联同源图片…')
         self.optical_alpha.setVisible(image is not None and options['mode']=='overlay')
         self.optical_alpha_label.setVisible(image is not None and options['mode']=='overlay')
         with QSignalBlocker(self.optical_mode), QSignalBlocker(self.optical_alpha):
-            self.optical_mode.setCurrentIndex(max(0,self.optical_mode.findData(options['mode'])))
+            self.optical_mode.setCurrentIndex(max(0,self.optical_mode.findData(options['mode'] if image is not None else 'height')))
             self.optical_alpha.setValue(round(options['alpha']*100))
         if image is not None:
             self.optical_hint.setText(image.mapping_status+' · 仅定位；无高度处不参与计算')
@@ -96,6 +103,10 @@ class OpticalToolsMixin:
         self.optical_alpha.setEnabled(options['mode']=='overlay')
 
     def _optical_display_changed(self,*_):
+        if self.optical_overlay is None and self.optical_mode.currentData() != 'height':
+            self._sync_optical_controls()
+            self._load_optical_from_panel()
+            return
         self.optical_options['mode']=self.optical_mode.currentData()
         self.optical_options['alpha']=self.optical_alpha.value()/100
         self.optical_alpha.setVisible(self.optical_overlay is not None and self.optical_options['mode']=='overlay')
