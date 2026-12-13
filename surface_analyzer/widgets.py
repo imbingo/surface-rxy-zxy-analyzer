@@ -329,7 +329,7 @@ class MultiViewCanvas(QWidget):
         self.dock_host.setWindowFlags(Qt.WindowType.Widget)
         self.dock_host.setObjectName('plotDockHost')
         self.dock_host.setDockOptions(QMainWindow.DockOption.AllowNestedDocks |
-            QMainWindow.DockOption.AllowTabbedDocks | QMainWindow.DockOption.AnimatedDocks)
+            QMainWindow.DockOption.AllowTabbedDocks)
         layout.addWidget(self.dock_host)
         self._docks = {}
         self._before_focus = None

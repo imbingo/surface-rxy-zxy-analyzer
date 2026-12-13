@@ -65,7 +65,7 @@ class PlotDockDrag(QObject):
         self.guide=DockGuide(workspace.dock_host)
         self.guide.hide()
         self.headers={}; self.source=None; self.target=None; self.start=None
-        self.dragging=False; self.state=None; self.native=False
+        self.dragging=False; self.state=None; self.native=False; self.last_point=None
         self.native_timer=QTimer(self); self.native_timer.setInterval(30)
         self.native_timer.timeout.connect(self.poll_native)
         QApplication.instance().installEventFilter(self)
@@ -84,9 +84,12 @@ class PlotDockDrag(QObject):
         self.native_timer.start()
 
     def poll_native(self):
-        if not QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
-            self.finish(); return
-        self.update_target(QCursor.pos())
+        if self.native:
+            if not QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+                self.finish(); return
+            self.update_target(QCursor.pos())
+        elif self.dragging and self.last_point is not None:
+            self.update_target(self.last_point)
 
     def update_target(self, point):
         self.target=None
@@ -138,8 +141,10 @@ class PlotDockDrag(QObject):
             return True
         if self.source and not self.native and kind==QEvent.Type.MouseMove:
             point=event.globalPosition().toPoint()
+            self.last_point=point
             if not self.dragging and (point-self.start).manhattanLength()>=QApplication.startDragDistance():
                 self.dragging=True
+                self.native_timer.start()
                 dock=self.workspace._docks[self.source]
                 size=dock.size(); dock.setFloating(True); dock.resize(size)
                 self.workspace._card_by_view[self.source].header_widget.grabMouse()

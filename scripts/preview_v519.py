@@ -64,7 +64,7 @@ def mouse(kind,point,button=Qt.MouseButton.NoButton):
  QApplication.sendEvent(header,QMouseEvent(kind,QPointF(header.mapFromGlobal(point)),QPointF(point),button,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier))
 mouse(QEvent.Type.MouseButtonPress,start,Qt.MouseButton.LeftButton)
 target=window.canvas._docks['XY'];point=target.mapToGlobal(target.rect().center())-QPoint(38,0)
-mouse(QEvent.Type.MouseMove,point);QTest.qWait(100)
+mouse(QEvent.Type.MouseMove,point);QTest.qWait(300)
 result=window.grab();painter=QPainter(result)
 source=window.canvas._docks['XZ']
 for widget in (source,window.canvas.dock_drag.guide):
