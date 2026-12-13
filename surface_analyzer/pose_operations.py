@@ -17,6 +17,11 @@ def parse_rz(action):
     return values
 
 def valid_action(action):
+    if isinstance(action,str) and action.startswith('MARK2D('):
+        try:
+            from .image_recognition import decode_mark
+            decode_mark(action);return True
+        except (ValueError,KeyError,TypeError,OverflowError):return False
     if isinstance(action,str) and action in LEGACY_ACTIONS | HEIGHT_FLIPS:
         return True
     try:
@@ -49,7 +54,10 @@ def evaluate_pose(x, y, z, pipeline, *, return_affine=False):
         if not valid_action(action):
             raise ValueError(f'未知姿态变换: {action}')
         step = np.eye(3)
-        if action.startswith('RZ('):
+        if action.startswith('MARK2D('):
+            from .image_recognition import decode_mark,mark_matrix
+            step=mark_matrix(decode_mark(action)['solution'])
+        elif action.startswith('RZ('):
             degrees, cx, cy = parse_rz(action)
             angle = math.radians(degrees)
             c, s = math.cos(angle), math.sin(angle)
@@ -78,3 +86,12 @@ def evaluate_pose(x, y, z, pipeline, *, return_affine=False):
             z = -z
         matrix = step @ matrix
     return (x, y, z, matrix) if return_affine else (x, y, z)
+
+
+def pipeline_text(pipeline):
+    def label(action):
+        if not str(action).startswith('MARK2D('):return str(action)
+        from .image_recognition import decode_mark
+        d=decode_mark(action);s=d['solution']
+        return f"双Mark建系(Rz={s['angle']:+.6f}°, 原点=({s['cx']:.5f},{s['cy']:.5f})mm, {'XY置零' if s['zero'] else '保留位置'})"
+    return ' -> '.join(label(a) for a in pipeline) if pipeline else '原始状态'

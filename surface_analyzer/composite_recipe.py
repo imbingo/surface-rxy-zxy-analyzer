@@ -96,7 +96,7 @@ def validate_single_snapshot(data):
     from .roi_geometry import validate_geometry
     for shape in data['roi'].get('shapes',[]):
         validate_geometry(shape)
-        if shape.get('type','rect') not in ('rect','circle','point','line','smart_face'):
+        if shape.get('type','rect') not in ('rect','circle','point','line','smart_face','optical_region'):
             raise ValueError('未知 ROI 类型')
         if shape.get('type','rect')=='rect':
             if any(not isinstance(shape.get(k),(int,float)) or not math.isfinite(shape[k]) or shape[k]<=0 for k in ('width','height')):

@@ -153,6 +153,8 @@ class ProcessingHistoryMixin:
                 action.setText(verb+('：'+stack[-1][0] if stack else '')+('\tCtrl+Z' if verb=='撤销' else '\tCtrl+Y'))
                 action.setEnabled(bool(stack) and not self._processing_history_busy())
 
+        if hasattr(self,'_sync_image_location'):self._sync_image_location()
+
     def undo_processing(self):self._move_processing_history(False)
     def redo_processing(self):self._move_processing_history(True)
 
@@ -197,6 +199,7 @@ class ProcessingHistoryMixin:
     def _cancel_processing_interaction(self):
         if self._processing_history_busy():return
         self.cancel_temp_selection()
+        if getattr(self,'_image_location_preview',None):self._invalidate_image_location_preview()
         if self.btn_point_query.isChecked():self.btn_point_query.setChecked(False)
         self.set_delete_selection_mode(show_message=False)
         self._restore_plot_grid()

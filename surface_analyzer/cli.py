@@ -28,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="surface-analyzer", description=f"面型及Rxy分析工具 {APP_VERSION}")
     parser.add_argument("--composite-worker", help=argparse.SUPPRESS)
+    parser.add_argument("--check-image-location",action="store_true",help="隔离验证光学区域识别、双 Mark 建系与 Recipe")
     parser.add_argument("--check-v519", action="store_true", help="隔离验证 V5.1.9 内置模块、DATX 和光学读取")
     parser.add_argument("--check-optical", action="store_true", help="隔离设置验证图像关联与内置 PLUX/ASC 后退出")
     parser.add_argument("--check", action="store_true", help="检查依赖和模块导入后退出")
@@ -322,6 +323,9 @@ def main(argv: list[str] | None = None) -> int:
         return run(args.vig_extension, args.output_json)
     if args.check_composite:
         from .composite_smoke import run
+        return run(args.output_json)
+    if args.check_image_location:
+        from .image_location_smoke import run
         return run(args.output_json)
     if args.check_v519:
         from .v519_smoke import run

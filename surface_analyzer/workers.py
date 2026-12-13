@@ -110,9 +110,15 @@ class FunctionWorker(QObject):
         self.cancel_event.set()
 
 
-def _subprocess_entry(fn, args, kwargs, result_queue):
+def _subprocess_entry(fn, args, kwargs, result_queue, child_progress=False):
     try:
-        value = fn(*args, **(kwargs or {}))
+        options=dict(kwargs or {})
+        if child_progress:
+            def report(value,message):
+                try:result_queue.put_nowait(('progress',(int(value),str(message))))
+                except queue_mod.Full:pass
+            options['progress']=report
+        value = fn(*args, **options)
         result_queue.put(('ok', value))
     except Exception as exc:
         result_queue.put(('err', f"{type(exc).__name__}: {exc}"))
@@ -135,14 +141,15 @@ def _terminate_process_safely(proc):
 
 
 def run_in_subprocess(fn, args=(), kwargs=None, *, timeout_s=60.0, cancel_event=None,
-                      progress=None, stage='后台独立进程', poll_interval=0.05):
+                      progress=None, stage='后台独立进程', poll_interval=0.05, child_progress=False):
     """Run non-cooperatively cancelable compute or blocking I/O in an isolated subprocess."""
     ctx = multiprocessing.get_context('spawn')
-    result_queue = ctx.Queue(maxsize=1)
-    proc = ctx.Process(target=_subprocess_entry, args=(fn, args, kwargs or {}, result_queue), daemon=True)
+    result_queue = ctx.Queue(maxsize=32 if child_progress else 1)
+    proc = ctx.Process(target=_subprocess_entry, args=(fn, args, kwargs or {}, result_queue, child_progress), daemon=True)
     started = time.monotonic()
     deadline = (started + float(timeout_s)) if timeout_s is not None and float(timeout_s) > 0 else None
     proc.start()
+    last_value,last_message=5,stage
     try:
         while True:
             if cancel_event is not None and cancel_event.is_set():
@@ -154,6 +161,10 @@ def run_in_subprocess(fn, args=(), kwargs=None, *, timeout_s=60.0, cancel_event=
                 raise TaskTimedOut(f"{stage}超时（超过 {float(timeout_s):.1f}s，已运行 {elapsed:.1f}s）")
             try:
                 status, payload = result_queue.get(timeout=poll_interval)
+                if status=='progress':
+                    last_value,last_message=payload
+                    if progress is not None:progress(last_value,last_message)
+                    continue
                 proc.join(0.5)
                 if status == 'ok':
                     return payload
@@ -162,6 +173,10 @@ def run_in_subprocess(fn, args=(), kwargs=None, *, timeout_s=60.0, cancel_event=
                 if not proc.is_alive():
                     try:
                         status, payload = result_queue.get_nowait()
+                        if status=='progress':
+                            last_value,last_message=payload
+                            if progress is not None:progress(last_value,last_message)
+                            continue
                         if status == 'ok':
                             return payload
                         raise RuntimeError(str(payload))
@@ -170,7 +185,7 @@ def run_in_subprocess(fn, args=(), kwargs=None, *, timeout_s=60.0, cancel_event=
                         raise RuntimeError(f"{stage}子进程异常退出（exitcode={code}）")
                 if progress is not None:
                     elapsed = time.monotonic() - started
-                    progress(50, f"{stage}（已耗时 {elapsed:.1f}s）")
+                    progress(last_value if child_progress else 50, f"{last_message}（已耗时 {elapsed:.1f}s）")
     finally:
         if proc.is_alive():
             _terminate_process_safely(proc)

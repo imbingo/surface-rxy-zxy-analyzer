@@ -6,7 +6,7 @@ import sys
 
 
 def group(name):
-    if any(k in name for k in ('optical','format','import','file_workspace','workspace_cache','v519')):
+    if any(k in name for k in ('optical','image_location','format','import','file_workspace','workspace_cache','v519')):
         return 'instruments'
     if any(k in name for k in ('roi','theme','color','workspace_navigation','edit_history','v518')):
         return 'interface'

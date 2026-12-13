@@ -1,4 +1,5 @@
 """ParallelismMixin extracted from the V3.9.3 application."""
+from ..pose_operations import pipeline_text as pose_pipeline_text
 
 import sys
 import os
@@ -68,7 +69,7 @@ class ParallelismMixin:
             'name': self.current_source_name or '--',
             'n': int(len(fz)),
             'filter': self.cb_filter.currentText(),
-            'pipeline': " -> ".join(self.transform_pipeline) if self.transform_pipeline else "原始状态",
+            'pipeline': pose_pipeline_text(self.transform_pipeline),
             'import_strategy': self.import_info.get('strategy', '--'),
             'sampled': bool(self.import_info.get('sampled', False)),
             'metric_quality': dict(quality),
