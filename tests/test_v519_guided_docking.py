@@ -58,6 +58,7 @@ def test_title_drag_guide_preview_escape_and_release(canvas):
     target=c._docks['XY']; point=target.mapToGlobal(target.rect().center())
     send(header,QEvent.Type.MouseMove,point)
     assert c.dock_drag.dragging and c._docks['XZ'].isFloating()
+    assert c._docks['XZ'].height()>=320 and c._docks['XZ'].width()>=480
     assert c.dock_drag.guide.isVisible() and c.dock_drag.guide.zone=='center'
     QTest.keyClick(header,Qt.Key.Key_Escape); QTest.qWait(30)
     assert not c._docks['XZ'].isFloating() and c.dock_drag.guide.isHidden()

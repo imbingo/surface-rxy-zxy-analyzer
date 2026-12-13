@@ -146,7 +146,8 @@ class PlotDockDrag(QObject):
                 self.dragging=True
                 self.native_timer.start()
                 dock=self.workspace._docks[self.source]
-                size=dock.size(); dock.setFloating(True); dock.resize(size)
+                size=dock.size(); dock.setFloating(True)
+                dock.resize(max(480,size.width()),max(320,size.height()))
                 self.workspace._card_by_view[self.source].header_widget.grabMouse()
             if self.dragging:
                 dock=self.workspace._docks[self.source]
