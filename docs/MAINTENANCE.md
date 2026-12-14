@@ -28,3 +28,17 @@ python scripts/ci_plan.py --run --full
 4. 遇到基础设施错误优先 Re-run failed jobs。单独重试发布会读取同一轮通过的附件，不重打包。打包任务重试会替换本轮附件，保留同一运行编号，具体字节以清单散列为准。发生部分发布时先查看已有标签及附件，避免覆盖。源码修改需新运行。发布后检查 Latest、安装包 SHA-256、主界面版本提示及下载表。
 
 旧自动化入口见 [历史工作流索引](WORKFLOW_INDEX.md)。旧版专用脚本只为追溯保留。主版本升级时同时复核安装脚本和打包自检兼容性。
+
+## 第二阶段维护入口
+
+| 修改内容 | 唯一实现或入口 | 优先验证 |
+| --- | --- | --- |
+| 单层拟合、滤波、姿态 | `analysis_core.py`，姿态几何在 `pose_operations.py` | `test_headless_core.py`、`test_v4_api.py`、`test_roi_shapes_and_rz.py` |
+| 主控缓存和异步调度 | `mixins/analysis_controller.py`，选点快照在 `mixins/analysis.py` | `test_performance_engine_v470.py` |
+| 配准、膜厚扣减、平行度 | `gap_core.py`、`parallel_core.py` | `test_gap_registration.py`、`test_composite_workflow.py`、`test_vig_automation.py` |
+| 导入 | `mixins/data_io.py` 分派到同目录的 `matrix_reader.py`、`point_reader.py`、`instrument_text_reader.py` | `test_vr_prefix_import.py`、`test_v476_csv_integrity.py`、`test_v519_readers_and_workspace.py` |
+| 通用三维拟合 | `surface_analyzer/generic_fit/` | `test_generic_plane_fit.py`、`test_feature_quality.py` |
+
+核心计算禁止导入 Qt、绘图和窗口模块。取消与超时统一使用 `task_control.py`。组合 Recipe 与 VIG 仍由桌面工作区处理文件、重放单层操作并生成报告。膜厚批算使用本组私有记录，配准会更新其中的偏移，调用前不要传入共享工作区的可变记录。只取计算结果时跳过界面回填。
+
+旧三维拟合扩展源码目录仅提供导入兼容。需要面向旧主程序制作独立包时使用 `scripts/build_module_extension.ps1`，安装脚本从内置目录取完整实现。直接复制兼容目录到旧主程序会缺少实现。新增模块时同步检查安装脚本文件列表。

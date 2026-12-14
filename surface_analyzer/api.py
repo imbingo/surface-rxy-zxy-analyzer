@@ -9,7 +9,7 @@ from typing import Any, Sequence
 import numpy as np
 
 from .file_io import LoadedPoints, load_xyz_points
-from .mixins.analysis import AnalysisMixin
+from .analysis_core import AnalysisCore
 from .version import APP_VERSION
 
 
@@ -119,13 +119,13 @@ def analyze_xyz(
         raise ValueError("ROI 内有效点少于 3，无法拟合平面")
 
     pipeline = list(options.transform_pipeline)
-    xa, ya, za = AnalysisMixin._apply_transform_pipeline(xa, ya, za, pipeline)
+    xa, ya, za = AnalysisCore._apply_transform_pipeline(xa, ya, za, pipeline)
     xb, yb, zb = xa[roi], ya[roi], za[roi]
 
     mode_key = str(options.filter_mode).strip().lower()
     if mode_key not in FILTER_MODES:
         raise ValueError(f"不支持的滤波模式: {options.filter_mode!r}")
-    keep, sigma_summary = AnalysisMixin.filter_keep_mask(
+    keep, sigma_summary = AnalysisCore.filter_keep_mask(
         xb,
         yb,
         zb,
@@ -143,10 +143,10 @@ def analyze_xyz(
     fx, fy, fz = xb[keep], yb[keep], zb[keep]
     spatial_summary = None
     if mode_key == "gaussian_lowpass":
-        fz, spatial_summary = AnalysisMixin.spatial_gaussian_filter(
+        fz, spatial_summary = AnalysisCore.spatial_gaussian_filter(
             fx, fy, fz, sigma_mm=float(options.gaussian_sigma_mm),
             return_summary=True)
-    metrics = AnalysisMixin.compute_plane_metrics(fx, fy, fz)
+    metrics = AnalysisCore.compute_plane_metrics(fx, fy, fz)
     clean_metrics = {key: float(value) for key, value in metrics.items() if key != "coeffs"}
     warnings: list[str] = []
     if sampled:

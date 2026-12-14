@@ -1,4 +1,5 @@
 """ParallelismMixin extracted from the V3.9.3 application."""
+from ..parallel_core import compare_records
 from ..pose_operations import pipeline_text as pose_pipeline_text
 
 import sys
@@ -153,27 +154,7 @@ class ParallelismMixin:
             self.parallel_canvas.plot_records(self.parallel_base, self.parallel_measure, color_config=cfg)
         self._update_parallel_result_ui()
 
-    @staticmethod
-    def _compute_parallel_result_from_records(parallel_base, parallel_measure):
-        b, m = parallel_base['metrics'], parallel_measure['metrics']
-        drx = m['rx'] - b['rx']
-        dry = m['ry'] - b['ry']
-        ref_x = (float(np.mean(parallel_base['x'])) + float(np.mean(parallel_measure['x']))) / 2.0
-        ref_y = (float(np.mean(parallel_base['y'])) + float(np.mean(parallel_measure['y']))) / 2.0
-        z_base = b['a'] * ref_x + b['b'] * ref_y + b['c']
-        z_measure = m['a'] * ref_x + m['b'] * ref_y + m['c']
-        step_height = z_measure - z_base
-        estimated = bool(parallel_base.get('metric_quality', {}).get('estimated', False)
-                         or parallel_measure.get('metric_quality', {}).get('estimated', False))
-        return {
-            'drx': float(drx),
-            'dry': float(dry),
-            'angle': float(np.hypot(drx, dry)),
-            'step_height': float(step_height),
-            'ref_x': float(ref_x),
-            'ref_y': float(ref_y),
-            'estimated': estimated,
-        }
+    _compute_parallel_result_from_records = staticmethod(compare_records)
 
     def _compute_parallel_result(self):
         return self._compute_parallel_result_from_records(self.parallel_base, self.parallel_measure)
