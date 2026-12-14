@@ -20,6 +20,9 @@ from uuid import uuid4
 
 import numpy as np
 import pandas as pd
+
+from .gap_core import GapCore, calculate_thickness
+from .parallel_core import compare_records
 from .composite_recipe import validate_composite, required_roles, validate_group
 from .recipe_library import atomic_json
 from .workers import TaskCancelled, sha256_file
@@ -143,7 +146,7 @@ def execute_group(recipe, files, output, report=lambda value,text:None, *, thick
                        'failed_points':result.get('n_errors',0)}
         elif recipe['module']=='parallelism':
             report(70,'调用现有平行度计算')
-            result=target._compute_parallel_result_from_records(records['base'],records['measure'])
+            result=compare_records(records['base'],records['measure'])
             target.parallel_base=records['base'];target.parallel_measure=records['measure'];target.parallel_result=result
             metrics={f'{k}_urad':result[k] for k in ('drx','dry','angle')}
             metrics.update(step_height_mm=result['step_height'],ref_x_mm=result['ref_x'],ref_y_mm=result['ref_y'])
@@ -151,21 +154,12 @@ def execute_group(recipe, files, output, report=lambda value,text:None, *, thick
                 for name,unit in (('rx','urad'),('ry','urad'),('pv','um'),('rms','um'),('ttv','um'),('mean_z','mm')):
                     metrics[f'{role}_{name}_{unit}']=records[role]['metrics'][name]
         else:
-            reg=recipe['registration'];mode=reg['mode'];tol=reg['tolerance_mm']
-            for role in roles[1:]:
-                dx,dy=reg['offsets'][role] if mode!='none' else (0.,0.)
-                records[role].update(offset_x=dx,offset_y=dy,registration_mode='manual' if mode!='none' else 'none')
-            if mode=='auto':
-                report(65,'按本组新数据重新执行现有自动配准')
-                registration_results=target._auto_registration_payload(records['stack'],records['base1'],records.get('base2'),tol,lambda v,t:report(65+int(v*.13),t),threading.Event())
-                for role,proposal in registration_results.items():
-                    # _optimize_translation returns explicit acceptance. Do not
-                    # silently reuse an old/fixed offset when auto matching fails.
-                    if not proposal.get('accepted'):
-                        raise ValueError(f'{role} 自动配准未接受：{proposal.get("reason", "unknown")}')
-                    records[role].update(offset_x=float(proposal['offset_x']),offset_y=float(proposal['offset_y']),registration_mode='auto')
-            report(78,'调用现有点匹配及膜厚扣减')
-            result=target._compute_gap_payload(records['stack'],records['base1'],records.get('base2'),tol,lambda v,t:report(78+int(v*.10),t),threading.Event())
+            reg = recipe['registration']
+            tol = reg['tolerance_mm']
+            result, registration_results = calculate_thickness(
+                records, reg, report, threading.Event())
+            if thickness_payload_only:
+                return result, records, registration_results, warnings
             target.data_stack=records['stack'];target.data_base1=records['base1'];target.data_base2=records.get('base2');target.gap_result=result
             # Synchronize the display without invalidating the freshly computed result.
             blocked=target.spin_tol.blockSignals(True)
@@ -198,7 +192,7 @@ def execute_group(recipe, files, output, report=lambda value,text:None, *, thick
         if recipe['export']['report']:
             path=output/'report.png';figure.savefig(path,dpi=150);figure.clear()
             paths['report']=str(path.resolve())
-        display_diagnostic=(target._registration_diagnostic(records['stack'],records['base1'],records.get('base2'),recipe['registration']['tolerance_mm']) if recipe['module']=='thickness' else None)
+        display_diagnostic=(GapCore._registration_diagnostic(records['stack'],records['base1'],records.get('base2'),recipe['registration']['tolerance_mm']) if recipe['module']=='thickness' else None)
         for record in records.values():record.pop('_gap_xy_tree',None)
         save_snapshot(output,dict(module=recipe['module'],records=records,result=result,display_diagnostic=display_diagnostic))
         metadata=dict(status='success',recipe=recipe,inputs=provenance,metrics=metrics,

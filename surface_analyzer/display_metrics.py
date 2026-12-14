@@ -5,7 +5,7 @@ measure the displayed residual itself: no second detrend for PV or RMS.
 Physical Z stays mm here, including Mean Z and specification values.
 """
 import numpy as np
-from .mixins.analysis import AnalysisMixin
+from .analysis_core import AnalysisCore
 from .polynomial import evaluate_polynomial_surface, fit_polynomial_surface
 
 SINGLE_ITEMS = (
@@ -40,7 +40,7 @@ def display_metrics(x, y, z_mm, mode='raw', model=None):
         order = int(mode.rsplit('_', 1)[1])
         model = model or fit_polynomial_surface(x, y, z, order)
         z = z - evaluate_polynomial_surface(model, x, y)
-    metrics = AnalysisMixin.compute_plane_metrics(x, y, z)
+    metrics = AnalysisCore.compute_plane_metrics(x, y, z)
     if mode != 'raw':
         metrics['pv'] = float(np.ptp(z) * 1000.)
         metrics['rms'] = float(np.sqrt(np.mean(z**2)) * 1000.)

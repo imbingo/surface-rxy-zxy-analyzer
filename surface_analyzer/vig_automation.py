@@ -16,6 +16,8 @@ import zipfile
 import numpy as np
 import pandas as pd
 
+from .analysis_core import AnalysisCore
+
 from .composite_recipe import supported_suffixes, validate_composite
 from .composite_runner import execute_group, load_snapshot, plain, save_snapshot
 from .file_workspace import WorkspaceFile, fingerprint, read_group, result_details, write_group
@@ -524,7 +526,7 @@ def execute_stage(job, files, output, progress):
                 record = w._current_gap_record()
                 if record['metric_quality'].get('estimated'):
                     raise ValueError(f'{LABELS[role]}：四层膜厚计算需要全量测点。')
-                metrics = w.compute_plane_metrics(record['x'], record['y'], record['z'])
+                metrics = AnalysisCore.compute_plane_metrics(record['x'], record['y'], record['z'])
                 fits[role] = dict(rx_urad=metrics['rx'], ry_urad=metrics['ry'], points=record['n'])
                 source_recipes[role] = record['single_recipe']
             cur_progress(95, '计算四层膜厚 Rx/Ry 分量差')
