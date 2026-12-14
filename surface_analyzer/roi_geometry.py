@@ -1,6 +1,7 @@
 """Chunked XY/display-plane region masks; no interpolation or point resampling."""
 import numpy as np
-from .workers import check_task_control
+from .polynomial import evaluate_polynomial_surface
+from .task_control import check_task_control
 
 def geometry_mask(first,second,roi,*,eligible=None,cancel_event=None,deadline=None):
     first,second=np.asarray(first),np.asarray(second)
@@ -68,3 +69,46 @@ def validate_geometry(roi):
         if not np.isfinite(float(roi.get('angle_deg',0))):raise ValueError()
     except (KeyError,TypeError,ValueError,OverflowError):
         raise ValueError('ROI坐标必须有限，尺寸为正，线段端点不能重合') from None
+
+
+class ManualRegions:
+    @staticmethod
+    def _gate_plot_z(x, y, z, gate):
+        model = gate.get('display_polynomial_model')
+        if isinstance(model, dict):
+            return (z - evaluate_polynomial_surface(model, x, y)) * 1000.0
+        coeffs = gate.get('display_plane_coeffs')
+        if gate.get('display_mode') == 'detrended_um' and coeffs is not None and len(coeffs) == 3:
+            return (z - (float(coeffs[0]) * x + float(coeffs[1]) * y + float(coeffs[2]))) * 1000.0
+        return z
+
+    def _manual_roi_domain_mask(self, x, y, z, shapes, enabled=True, *, eligible=None, cancel_event=None, deadline=None):
+        """Union inside each manual view, intersection across active views."""
+        if not enabled:
+            return np.ones(len(x), dtype=bool)
+        manual_by_view = {view: None for view in ('XY', 'XZ', 'YZ')}
+        for roi in shapes or []:
+            if (not roi.get('enabled', True) or
+                    roi.get('type') == 'smart_face'):
+                continue
+            view = str(roi.get('view', 'XY')).upper()
+            if view not in manual_by_view:
+                view = 'XY'
+            mask = self._manual_roi_mask_for_arrays(
+                x, y, z, roi, eligible=eligible, cancel_event=cancel_event, deadline=deadline)
+            if manual_by_view[view] is None:
+                manual_by_view[view] = mask
+            else:
+                manual_by_view[view] |= mask
+        keep = np.ones(len(x), dtype=bool)
+        for mask in manual_by_view.values():
+            if mask is not None:
+                keep &= mask
+        return keep
+
+    def _manual_roi_mask_for_arrays(self, x, y, z, roi, *, cancel_event=None, deadline=None, eligible=None):
+        view = str(roi.get('view', 'XY')).upper()
+        first = x if view in ('XY', 'XZ') else y
+        second = y if view == 'XY' else self._gate_plot_z(x, y, z, roi)
+        return geometry_mask(first, second, roi, eligible=eligible,
+                             cancel_event=cancel_event, deadline=deadline)

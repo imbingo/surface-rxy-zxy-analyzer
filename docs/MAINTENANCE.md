@@ -42,3 +42,30 @@ python scripts/ci_plan.py --run --full
 核心计算禁止导入 Qt、绘图和窗口模块。取消与超时统一使用 `task_control.py`。组合 Recipe 与 VIG 仍由桌面工作区处理文件、重放单层操作并生成报告。膜厚批算使用本组私有记录，配准会更新其中的偏移，调用前不要传入共享工作区的可变记录。只取计算结果时跳过界面回填。
 
 旧三维拟合扩展源码目录仅提供导入兼容。需要面向旧主程序制作独立包时使用 `scripts/build_module_extension.ps1`，安装脚本从内置目录取完整实现。直接复制兼容目录到旧主程序会缺少实现。新增模块时同步检查安装脚本文件列表。
+
+## 第三阶段 · 无界面 Recipe 引擎
+
+入口为 `surface_analyzer.recipe_engine.run_recipe`。使用当前版本导出的完整单层参数快照，或内含这些快照的平行度、膜厚组合 Recipe。每次调用显式绑定文件，不读取主控或上一次运行的状态。以下为仓库根目录下的命令示例。
+
+```powershell
+python -m surface_analyzer --headless --recipe single.json --input sample.csv --output-json single-result.json
+python -m surface_analyzer --headless --recipe parallel.json --role base=a.csv --role measure=b.csv --output-json parallel-result.json
+python -m surface_analyzer --headless --recipe thickness.json --role stack=total.csv --role base1=a.csv --role base2=b.csv --output-json thickness-result.json
+```
+
+只扣一层时不传 base2。含空格的路径用双引号包住整个参数，如 `--role "base1=D:\Lab Data\a.csv"`。命令行分析参数由 Recipe 决定。省略输出路径时 JSON 写到标准输出。调用方仅在退出码 0 时消费本次结果，失败时旧 JSON 可能仍在。退出码 2 为参数错误，10 为输入错误，20 为计算异常，30 为输出失败。
+
+```python
+from surface_analyzer.recipe_engine import run_recipe
+from surface_analyzer.recipe_library import read_recipe
+
+job = run_recipe(read_recipe("single.json"), {"single": "sample.csv"})
+print(job.report["layers"]["single"]["displayed"])
+rows = job.records["single"]["source_indices"]
+```
+
+- 使用有唯一列名的分隔文本点表，推荐 UTF-8，自动编码按 UTF-8 BOM 兼容读取。其他编码在导出前指定。每行一条记录，按保存的列名和单位读取。关闭自动抽样时处理全部点，内存随点数增长。开启自动抽样且达到文件大小或超过点数限制会停止。
+- 姿态后执行手动 ROI，同视图取并集，跨视图取交集。支持矩形、圆、点、线及五种滤波模式。支持固定偏移、自动配准或不配准。取消使用 threading.Event，进度回调接收百分比及阶段名称。取消在各检查点生效。
+- JSON 为指标报告。每层 metrics 是原始分析指标，displayed 和 judgment 使用显示面型。坐标和 Mean Z 用 mm，PV、TTV、RMS、3σ 用 µm，角度用 µrad。source_indices 是去除无效值之前的零基数据行索引，跳过表头和空行。点数组及膜厚匹配明细保留在 Python 结果中。
+- 此入口只输出 JSON，不执行桌面 CSV、PNG 或导出归零设置。矩阵、仪器格式、公式、手动删除、图像定位、智能抓面、VIG 和三维工作流继续走桌面流程。引擎未替换现有双击入口。
+- 改动后先运行 `python -m pytest -q tests/test_recipe_engine.py tests/test_headless_core.py`。测试包含真实主窗口与禁用 Qt 的子进程。

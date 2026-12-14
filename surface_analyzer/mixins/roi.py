@@ -33,10 +33,10 @@ from ..polynomial import evaluate_polynomial_surface
 from ..smart_roi import build_adaptive_topology, grow_surface_roi, grow_surface_roi_v2
 from ..workers import TaskCancelled, TaskTimedOut, check_task_control
 from ..pose_operations import valid_action
+from ..roi_geometry import ManualRegions
 
 
-
-class ROIMixin:
+class ROIMixin(ManualRegions):
     def _ensure_smart_roi_cache_state(self):
         if not hasattr(self, '_smart_topology_cache'):
             self._smart_topology_cache = {}
@@ -756,16 +756,6 @@ class ROIMixin:
         result[eligible_idx[np.asarray(local_keep, dtype=bool)]] = True
         return result
 
-    @staticmethod
-    def _gate_plot_z(x, y, z, gate):
-        model = gate.get('display_polynomial_model')
-        if isinstance(model, dict):
-            return (z - evaluate_polynomial_surface(model, x, y)) * 1000.0
-        coeffs = gate.get('display_plane_coeffs')
-        if gate.get('display_mode') == 'detrended_um' and coeffs is not None and len(coeffs) == 3:
-            return (z - (float(coeffs[0]) * x + float(coeffs[1]) * y + float(coeffs[2]))) * 1000.0
-        return z
-
     def _smart_candidate_gate_mask(self, x, y, z, roi):
         keep = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
         for key, view in (('optional_xy_gate', 'XY'), ('optional_xz_gate', 'XZ'),
@@ -785,26 +775,6 @@ class ROIMixin:
                 inside = ((y >= b['x_min']) & (y <= b['x_max']) &
                           (plot_z >= b['y_min']) & (plot_z <= b['y_max']))
             keep &= inside
-        return keep
-
-    def _manual_roi_domain_mask(self, x, y, z, shapes, enabled=True, *, eligible=None, cancel_event=None, deadline=None):
-        """Union inside each manual view, intersection across active views."""
-        if not enabled:
-            return np.ones(len(x), dtype=bool)
-        manual_by_view = {view: [] for view in ('XY', 'XZ', 'YZ')}
-        for roi in shapes or []:
-            if (not roi.get('enabled', True) or
-                    roi.get('type') == 'smart_face'):
-                continue
-            view = str(roi.get('view', 'XY')).upper()
-            if view not in manual_by_view:
-                view = 'XY'
-            manual_by_view[view].append(
-                self._manual_roi_mask_for_arrays(x, y, z, roi, eligible=eligible, cancel_event=cancel_event, deadline=deadline))
-        keep = np.ones(len(x), dtype=bool)
-        for masks in manual_by_view.values():
-            if masks:
-                keep &= np.logical_or.reduce(masks)
         return keep
 
     def _roi_keep_mask_for_arrays(self, x, y, z=None, roi_shapes=None,
@@ -860,14 +830,6 @@ class ROIMixin:
         if progress is not None:
             progress(100, f"ROI 掩码重建完成（保留 {int(keep.sum()):,} / {len(x):,} 点）")
         return keep
-
-    def _manual_roi_mask_for_arrays(self, x, y, z, roi, *, cancel_event=None, deadline=None, eligible=None):
-        from ..roi_geometry import geometry_mask
-        view = str(roi.get('view', 'XY')).upper()
-        first = x if view in ('XY', 'XZ') else y
-        second = y if view == 'XY' else self._gate_plot_z(x, y, z, roi)
-        return geometry_mask(first, second, roi, eligible=eligible,
-                             cancel_event=cancel_event, deadline=deadline)
 
     def _sync_roi_input_state(self):
         if not hasattr(self, 'cb_roi_shape'):

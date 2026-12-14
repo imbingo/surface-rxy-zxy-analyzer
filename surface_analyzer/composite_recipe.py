@@ -88,7 +88,7 @@ def validate_single_snapshot(data):
                                        or not math.isfinite(value) or not lo <= value <= hi):
                 raise ValueError(f'单层 Recipe {section}.{key} 超出有效范围')
     from .rendering.settings import validate_display
-    from .adjustment_panel import validate_fixture, default_fixture
+    from .fixture_config import validate_fixture, default_fixture
     validate_display(data.get('display',{}))
     validate_fixture(data.get('adjustment_config',default_fixture()))
     if data['input'].get('pitch_source','auto') not in ('auto','manual'):

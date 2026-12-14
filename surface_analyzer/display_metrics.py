@@ -16,7 +16,7 @@ SINGLE_ITEMS = (
 
 
 def normalize_single_config(data=None):
-    from .judgment import _finite
+    from .judgment_core import _finite
     data = data if isinstance(data, dict) else {}
     keys = [item[0] for item in SINGLE_ITEMS]
     visible = data.get('visible', keys)
@@ -50,7 +50,7 @@ def display_metrics(x, y, z_mm, mode='raw', model=None):
 
 
 def judge_single(values, config):
-    from .judgment import _finite
+    from .judgment_core import _finite
     config = normalize_single_config(config)
     items = []
     for key, label, unit in SINGLE_ITEMS:

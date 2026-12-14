@@ -40,6 +40,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-module-extension", metavar="DIR",
                         help="验证并自检可选模块扩展后退出")
     parser.add_argument("--input", help="启动 GUI 后自动载入文件，或作为无界面分析输入")
+    parser.add_argument("--recipe", help="无界面执行已导出的单层、膜厚或平行度 Recipe")
+    parser.add_argument("--role", action="append", default=[], metavar="ROLE=PATH",
+                        help="组合 Recipe 的文件角色，可重复指定")
     parser.add_argument("--headless", action="store_true", help="不打开 GUI，输出 JSON 结果")
     parser.add_argument("--output-json", help="无界面分析 JSON 输出路径；省略时写到标准输出")
     parser.add_argument("--x-column", type=_column, default=0, help="X 列名或 0 基列索引")
@@ -142,6 +145,39 @@ def _run_check_module_extension(extension_dir: str, output_json: str | None) -> 
         print(f"[error] 模块扩展检查失败: {payload.get('error', 'invalid results')}",
               file=sys.stderr)
         return EXIT_ANALYSIS
+    return EXIT_OK
+
+
+def _run_recipe(args):
+    from .recipe_engine import run_recipe
+    from .recipe_library import atomic_json, read_recipe
+
+    try:
+        files = {'single': args.input} if args.input else {}
+        for pair in args.role:
+            role, _, path = pair.partition('=')
+            if not role or not path or role in files:
+                raise ValueError('文件角色格式错误或重复')
+            files[role] = path
+        if args.output_json and Path(args.output_json).resolve() in {
+                Path(p).resolve() for p in [args.recipe, *files.values()]}:
+            raise ValueError('报告路径不能覆盖 Recipe 或数据源')
+        result = run_recipe(read_recipe(args.recipe), files)
+        payload = json.dumps(result.report, ensure_ascii=False, allow_nan=False, indent=2)
+    except (ValueError, KeyError, OSError, TypeError) as exc:
+        print(f'[error] {exc}', file=sys.stderr)
+        return EXIT_INPUT
+    except Exception as exc:
+        print(f'[error] Recipe 计算失败 {exc}', file=sys.stderr)
+        return EXIT_ANALYSIS
+    if args.output_json:
+        try:
+            atomic_json(args.output_json, result.report)
+        except OSError as exc:
+            print(f'[error] {exc}', file=sys.stderr)
+            return EXIT_OUTPUT
+    else:
+        print(payload)
     return EXIT_OK
 
 
@@ -311,8 +347,13 @@ def _run_vig_batch(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     from .runtime_profile import activate
-    activate()
     args = build_parser().parse_args(argv)
+    if args.recipe or args.role:
+        if not args.headless or not args.recipe:
+            print('[error] 需要同时指定 --headless --recipe', file=sys.stderr)
+            return EXIT_ARGUMENT
+        return _run_recipe(args)
+    activate()
     if args.composite_worker:
         from .composite_runner import child_main
         return child_main(args.composite_worker)
