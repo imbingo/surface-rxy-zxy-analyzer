@@ -1,8 +1,6 @@
-name: Validate and build V5.1.9 image location
+name: Historical V5.1.9 image location (manual)
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/v519-image-location]
 permissions:
   contents: read
 concurrency:

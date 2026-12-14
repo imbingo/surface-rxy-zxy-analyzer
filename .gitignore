@@ -18,3 +18,4 @@ installer/generated_build_info.json
 
 .qa/
 review_package/
+.ci-times/
