@@ -36,6 +36,7 @@ def _check_feature_removal():
     from PyQt6.QtWidgets import QApplication, QWidget
     from .alignment import Feature
     from .module import GenericPlaneFitModule
+    from .multisurface import prepare
 
     class RemovalCheckHost:
         @staticmethod
@@ -60,9 +61,16 @@ def _check_feature_removal():
         points = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
         for name in ('A', 'B'):
             feature = Feature('平面', 'check', points.mean(axis=0), np.array([0., 0., 1.]), points)
-            module.records[name] = dict(geometry=feature, snapshot={'xyz': points},
+            module.records[name] = dict(geometry=feature, snapshot={'xyz': points}, surface=prepare(points),
                                         fit=None, scope='当前有效点')
         module.refresh(select='A')
+        module.table.selectAll()
+        module.view.setCurrentText('多面形貌')
+        module.layers.canvas.draw()
+        if len(module.layers.items) != 2 or len(module.layers.ax.collections) != 2:
+            raise ValueError('多面形貌叠加异常。')
+        module.view.setCurrentIndex(0)
+        module.table.selectRow(0)
         module.sources[0].setCurrentText('A')
         module.origin.setCurrentText('A')
         module.build_frame()

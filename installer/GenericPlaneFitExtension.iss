@@ -22,6 +22,7 @@ Source: "..\extensions\generic-plane-fit\extension.json"; DestDir: "{app}"; Flag
 Source: "..\surface_analyzer\generic_fit\__init__.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\surface_analyzer\generic_fit\quality.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\surface_analyzer\generic_fit\engine.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\surface_analyzer\generic_fit\multisurface.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\surface_analyzer\generic_fit\module.py"; DestDir: "{app}"; Flags: ignoreversion
 
 Source: "..\surface_analyzer\generic_fit\alignment.py"; DestDir: "{app}"; Flags: ignoreversion

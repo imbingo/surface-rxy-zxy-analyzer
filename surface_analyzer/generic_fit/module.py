@@ -290,13 +290,14 @@ class GenericPlaneFitModule:
         self.pages.addWidget(page)
         views = QHBoxLayout()
         self.view = NoWheelComboBox()
-        self.view.addItems(('3D 点云', 'XY 投影', 'XZ 投影', 'YZ 投影', '拟合残差'))
+        self.view.addItems(('3D 点云', 'XY 投影', 'XZ 投影', 'YZ 投影', '拟合残差', '多面形貌'))
         self.view.currentIndexChanged.connect(self.render)
         views.addWidget(self.view)
         reset = QPushButton('复位视图')
         reset.clicked.connect(self.reset_view)
         views.addWidget(reset)
-        views.addWidget(label('着色方式'))
+        self.color_title = label('着色方式')
+        views.addWidget(self.color_title)
         self.color_mode = QTabBar()
         for title in ('特征颜色', '坐标高度', '拟合残差'):
             self.color_mode.addTab(title)
@@ -330,6 +331,10 @@ class GenericPlaneFitModule:
         self.detail.setStyleSheet('QPlainTextEdit { border: none; background: transparent; }')
         self.detail.setPlainText('尚无特征。请从主控添加当前点集。')
         layout.addWidget(self.detail)
+        from .multisurface import MultiSurface
+        self.layers = MultiSurface(self.host, NoWheelComboBox, NoWheelDoubleSpinBox)
+        layout.addWidget(self.layers, 1)
+        self.layers.hide()
         self.workflow.currentChanged.connect(self.change_step)
         self.unit.currentIndexChanged.connect(self.render)
         for combo in (*self.sources, *self.axes, self.origin, *self.axis_origins):
@@ -570,7 +575,9 @@ class GenericPlaneFitModule:
                 quality = evaluate_quality(geometry, xyz, input_count, notes,
                     center_fit['radius_mm'] if center_fit else None, check)
             geometry.preview = xyz[np.linspace(0, len(xyz)-1, min(len(xyz), 2500), dtype=int)]
-            return dict(geometry=geometry, snapshot=snapshot, fit=fit, scope=scope,
+            from .multisurface import prepare
+            surface = prepare(xyz, check) if kind in ('平面', '测点集') else None
+            return dict(geometry=geometry, snapshot=snapshot, fit=fit, scope=scope, surface=surface,
                         center_fit=center_fit, full_quality=full_quality, quality=quality,
                         fitting=dict(kind=kind, reject=reject))
 
@@ -996,7 +1003,14 @@ class GenericPlaneFitModule:
         payloads = [self.display_payload(name, converted_view) for name in shown]
         self._display_payloads = payloads
         self.figure.subplots_adjust(left=.08, right=.97, bottom=.12, top=.97)
-        self.prepare_colors(payloads)
+        multi = self.view.currentIndex() == 5
+        for widget in (self.canvas, self.detail, self.color_title, self.color_mode):
+            widget.setVisible(not multi)
+        self.layers.setVisible(multi)
+        if multi:
+            self.color_scale.hide()
+        else:
+            self.prepare_colors(payloads)
         details = []
         extents = []
         marker_fg = '#f8fafc' if _is_dark_theme() else '#111827'
@@ -1019,6 +1033,8 @@ class GenericPlaneFitModule:
                 item = QTableWidgetItem(text)
                 item.setToolTip(text if column == 7 else (quality['definition'] if quality else text))
                 self.results.setItem(row, column, item)
+            if multi:
+                continue
             points, color = payload['points'], payload['color']
             extents.extend((points.min(axis=0), points.max(axis=0), payload['center']))
             if payload['has_cloud']:
@@ -1062,6 +1078,9 @@ class GenericPlaneFitModule:
                     (' · '+' · '.join(quality['warnings']) if quality['warnings'] else ''))
         self._frame_display = None
         drawing_frame = self.frame or (getattr(self, 'draft_frame', None) if self.workflow.currentIndex()==1 else None)
+        if multi:
+            self.layers.bind(self.records, shown)
+            return
         if drawing_frame:
             basis = np.eye(3) if converted_view else drawing_frame['basis']
             origin = np.zeros(3) if converted_view else drawing_frame['origin']
@@ -1157,6 +1176,10 @@ class GenericPlaneFitModule:
             ax.legend()
 
     def reset_view(self):
+        if self.view.currentIndex() == 5:
+            self.layers.ax = None
+            self.layers.draw()
+            return
         self.ax.view_init(elev=DEFAULT_3D_ELEVATION, azim=DEFAULT_3D_AZIMUTH)
         self.render()
 
