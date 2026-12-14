@@ -1,5 +1,7 @@
 # Surface Rxy ZXY Analyzer
 
+**[做之前必读 · 每次更新先确定试用或正式发布](AGENTS.md)**
+
 <!-- downloads:start -->
 ## 最新版 Windows 安装包
 
