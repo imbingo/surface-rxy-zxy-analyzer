@@ -212,7 +212,9 @@ def changed_stages(state, changed, plans, tolerance, config, zero_xy, angle_reci
                 dirty.add(stage)
         if stage in VIG_STAGES:
             # Rebuild the dedicated PNG as well as the CSV on the next VIG run.
-            if config is not None and 'z_um' not in (info.get('vig_summary') or {}):
+            if (config is not None and state.get('reports_included')
+                    and state.get('source_report_version', 0) < SOURCE_REPORT_VERSION
+                    and info.get('vig_summary') and 'z_um' not in info['vig_summary']):
                 dirty.add(stage)
             z_role = ZLOW_ROLES[stage]
             if z_role in changed:

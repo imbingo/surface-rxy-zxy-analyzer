@@ -468,8 +468,9 @@ def test_z_report_update_only_affects_image_stages():
     from surface_analyzer.vig_automation import reports_current
     state = dict(reports_included=True, source_report_version=4, done={'gap3_pre': {}})
     assert reports_current(state)
-    state['done'] = {'vig_pre': {'vig_config': {}}}
+    state['done'] = {'vig_pre': {'vig_config': {}, 'vig_summary': {'rx_urad': 2.}}}
     assert not reports_current(state)
     assert 'vig_pre' in changed_stages(state, set(), {}, .001, {}, False, {})
     state['source_report_version'] = 5
     assert reports_current(state)
+    assert not changed_stages(state, set(), {}, .001, {}, False, {})
