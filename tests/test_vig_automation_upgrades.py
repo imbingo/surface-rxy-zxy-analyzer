@@ -251,6 +251,7 @@ def test_fix5_and_fix6_vig_summary_sign_exclusive_report_and_incremental_cache(t
         std3_idx = header.index('3σ (µm)')
         quality_idx = header.index('结果质量')
         vig_row = next(r for r in rows[1:] if 'VIG像面' in r[1])
+        assert float(vig_row[header.index('VIG Z (µm)')]) == pytest.approx(vs['z_um'])
         assert float(vig_row[3]) == pytest.approx(vs['rx_urad'], rel=1e-5, abs=1e-3)
         assert float(vig_row[4]) == pytest.approx(vs['ry_urad'], rel=1e-5, abs=1e-3)
         assert float(vig_row[std3_idx]) == pytest.approx(vs['std3_um'], rel=1e-5, abs=1e-3)

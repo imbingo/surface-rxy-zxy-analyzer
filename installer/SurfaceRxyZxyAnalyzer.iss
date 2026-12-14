@@ -44,6 +44,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: unchecked
 
 [Files]
+#if GetEnv("GITHUB_HEAD_REF") == "codex/trial-v519-views"
+Source: "..\extensions\vig-image\*.py"; DestDir: "{app}\trial_modules\vig-image"; Flags: ignoreversion
+Source: "..\extensions\vig-image\extension.json"; DestDir: "{app}\trial_modules\vig-image"; Flags: ignoreversion
+#endif
 Source: "..\dist\SurfaceRxyZxyAnalyzer\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]

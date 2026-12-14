@@ -140,7 +140,7 @@ def execute_group(recipe, files, output, report=lambda value,text:None, *, thick
             for error in result.get('errors', []):
                 warnings.append(f"VIG 点 {error['index']}: {error['message']}")
             plane = result['plane']
-            metrics = {'rx_urad':plane['rx']*1e6,'ry_urad':plane['ry']*1e6,
+            metrics = {'z_um':-plane['z']*1e6, 'rx_urad':plane['rx']*1e6,'ry_urad':plane['ry']*1e6,
                        'rms_um':plane['rms']*1e6,'std3_um':plane['std3']*1e6,
                        'p97_half_um':plane['p97_half']*1e6,'matched_points':result['n_points'],
                        'failed_points':result.get('n_errors',0)}

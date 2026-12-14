@@ -58,12 +58,12 @@ class ROIToolsMixin:
         self.roi_details.setObjectName('roiCoordinateDetails')
         self.roi_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         box.addWidget(self.roi_details)
-        row=QHBoxLayout();self.btn_roi_edit=QPushButton('编辑当前');self.btn_roi_precise=QPushButton('精确创建…')
-        row.addWidget(self.btn_roi_edit);row.addWidget(self.btn_roi_precise);box.addLayout(row)
+        self.btn_roi_edit=QPushButton('编辑当前');self.btn_roi_precise=QPushButton('精确创建…')
         self.btn_roi_edit.clicked.connect(lambda:self._edit_roi_dialog(False))
         self.btn_roi_precise.clicked.connect(lambda:self._edit_roi_dialog(True))
         self.roi_region_list.currentRowChanged.connect(self._update_roi_details)
         self.roi_region_list.itemDoubleClicked.connect(lambda *_:self._edit_roi_dialog(False))
+        self.roi_details_panel = panel
         layout.addWidget(panel,8,0,1,2)
         self._update_roi_details()
 
@@ -74,6 +74,7 @@ class ROIToolsMixin:
     def _update_roi_details(self,*_):
         if not hasattr(self,'roi_details'):return
         roi=self._selected_roi_record();self.btn_roi_edit.setEnabled(roi is not None and roi.get('type')!='optical_region')
+        self.roi_details_panel.setVisible(roi is not None)
         if roi is None:self.roi_details.setText('选择一个区域，查看坐标与尺寸。');return
         typ=roi.get('type');typ='rect' if typ=='rectangle' else typ;view=roi.get('view','XY')
         name=roi.get('name',f"ROI {roi.get('id','')}")

@@ -108,12 +108,12 @@ def image_shape(image):
     return (image.height,image.width) if hasattr(image,'crop') else image.shape[:2]
 
 
-def crop_patch(image,extent,frame,bounds,cancel=None,deadline=None):
+def crop_patch(image,extent,frame,bounds,cancel=None,deadline=None,margin=3):
     bounds=validate_bounds(bounds);shape=image_shape(image);a=pixel_affine(extent,shape,frame)
     x0,x1,y0,y1=bounds
     corners=np.linalg.solve(a,np.array([[x0,x1,x1,x0],[y0,y0,y1,y1],[1,1,1,1]]))[:2]
-    c0,r0=np.maximum(0,np.floor(corners.min(axis=1))-3).astype(int)
-    c1,r1=np.minimum([shape[1],shape[0]],np.ceil(corners.max(axis=1))+4).astype(int)
+    c0,r0=np.maximum(0,np.floor(corners.min(axis=1))-margin).astype(int)
+    c1,r1=np.minimum([shape[1],shape[0]],np.ceil(corners.max(axis=1))+margin+1).astype(int)
     if c1-c0<8 or r1-r0<8:raise ValueError('搜索框内光学像素不足，请扩大框选范围')
     if (c1-c0)*(r1-r0)>MAX_PATCH:raise ValueError('单次搜索超过 800 万像素，请缩小搜索框')
     _check(cancel,deadline,'读取搜索范围内原始像素')
@@ -185,7 +185,7 @@ def validate_region(roi):
 
 def validate_region_spec(spec):
     validate_bounds(spec['bounds'])
-    if spec.get('method') not in ('texture','dark','bright'):raise ValueError('未知区域识别方式')
+    if spec.get('method') not in ('texture','dark','bright','fizeau'):raise ValueError('未知区域识别方式')
     if not np.isfinite([spec['inset_mm'],spec.get('sensitivity',1)]).all() or spec['inset_mm']<0 or not .25<=spec.get('sensitivity',1)<=3:raise ValueError('区域识别参数无效')
     return spec
 
@@ -214,15 +214,46 @@ def outlines(mask,a):
     return result
 
 
+def _fizeau_texture(g, domain, sensitivity, tick):
+    """Weak multidirectional detail survives where a single fringe direction does not."""
+    score = np.zeros_like(g, dtype=np.float32)
+    for step, sigma in enumerate((.65, 1.45)):
+        tick(31 + 6 * step, '菲索弱纹理：抑制定向条纹')
+        smooth = ndi.gaussian_filter(g, sigma)
+        dx = ndi.sobel(smooth, axis=1) / 8
+        dy = ndi.sobel(smooth, axis=0) / 8
+        width = 7 + step * 6
+        xx = ndi.uniform_filter(dx * dx, width)
+        yy = ndi.uniform_filter(dy * dy, width)
+        xy = ndi.uniform_filter(dx * dy, width)
+        # Smaller eigenvalue of the local structure tensor.
+        minor = np.maximum(0., (xx + yy - np.hypot(xx - yy, 2 * xy)) * .5)
+        np.maximum(score, np.sqrt(minor) * sigma, out=score)
+        del smooth, dx, dy, xx, yy, xy, minor
+    border = ndi.binary_erosion(domain, iterations=7) & ~ndi.binary_erosion(domain, iterations=12)
+    if not border.any():
+        raise ValueError('菲索搜索框过小，请在目标周围留出背景')
+    background = score[border]
+    base = float(np.median(background))
+    noise = float(np.median(np.abs(background - base))) * 1.4826
+    floor = base + max(.12, 4 * noise) / sensitivity
+    if np.percentile(score[domain], 99.5) <= floor:
+        raise ValueError('菲索纹理与背景差异不足，请调整搜索框或切换明暗识别')
+    threshold = max(floor, otsu(score[domain]) / sensitivity)
+    return ndi.binary_opening((score > threshold) & domain, iterations=1)
+
+
 def detect_region(image,extent,frame,spec,*,cancel=None,progress=None,deadline=None):
     validate_region_spec(spec)
-    g,domain,a=crop_patch(image,extent,frame,spec['bounds'],cancel,deadline)
+    g,domain,a=crop_patch(image,extent,frame,spec["bounds"],cancel,deadline,margin=14 if spec["method"]=="fizeau" else 3)
     def tick(v,s):
         _check(cancel,deadline,s)
         if progress:progress(v,s)
     tick(28,'抑制缓变亮度，提取局部区域特征')
     mode=spec['method'];sensitivity=spec.get('sensitivity',1.)
-    if mode=='texture':
+    if mode=='fizeau':
+        selected=_fizeau_texture(g,domain,sensitivity,tick)
+    elif mode=='texture':
         feature=ndi.uniform_filter(np.abs(g-ndi.gaussian_filter(g,2.)),size=9)
         if np.percentile(feature[domain],95)<1.2:raise ValueError('局部纹理不足；可改用明暗区域，或重新框选')
         selected=feature>otsu(feature[domain])/sensitivity
@@ -231,7 +262,7 @@ def detect_region(image,extent,frame,spec,*,cancel=None,progress=None,deadline=N
         selected=smooth<threshold*sensitivity if mode=='dark' else smooth>threshold/sensitivity
     selected &= domain
     tick(45,'筛选连通区域与实际边界')
-    selected=ndi.binary_closing(selected,iterations=3)&domain
+    selected=ndi.binary_closing(selected,iterations=5 if mode=='fizeau' and sensitivity>1 else 3)&domain
     labels,count=ndi.label(selected)
     areas=np.bincount(labels.ravel());areas[0]=0
     if count<1 or areas.max()<32:raise ValueError('未识别到稳定区域，请调整框选或识别方式')

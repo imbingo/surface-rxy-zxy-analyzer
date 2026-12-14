@@ -1828,7 +1828,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         rg = QGridLayout(roi_group)
         rg.setContentsMargins(2, 2, 2, 2)
         rg.setHorizontalSpacing(8)
-        rg.setVerticalSpacing(7)
+        rg.setVerticalSpacing(5)
 
         self.chk_roi_enable = QCheckBox("启用 ROI 分析")
         self.chk_roi_enable.setToolTip(
@@ -1851,7 +1851,10 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.btn_roi_mouse.setCheckable(True)
         self.btn_roi_mouse.setObjectName("accentSoftBtn")
         self.btn_roi_mouse.clicked.connect(self.start_mouse_roi)
-        rg.addWidget(self.btn_roi_mouse, 2, 0, 1, 2)
+        roi_create_row = QHBoxLayout()
+        roi_create_row.setSpacing(6)
+        roi_create_row.addWidget(self.btn_roi_mouse, 3)
+        rg.addLayout(roi_create_row, 2, 0, 1, 2)
 
         self.cb_roi_select = NoWheelComboBox(roi_group)
         self.cb_roi_select.setMinimumContentsLength(12)
@@ -1860,13 +1863,17 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.roi_region_list = QListWidget()
         self.roi_region_list.setItemDelegate(ROIRegionDelegate(self.roi_region_list))
         self.roi_region_list.setMinimumHeight(92)
-        self.roi_region_list.setMaximumHeight(150)
+        self.roi_region_list.setMaximumHeight(116)
         self.roi_region_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.roi_region_list.setAccessibleName("区域列表，右侧开关启用区域，空格键切换")
         self.roi_region_list.currentRowChanged.connect(self.cb_roi_select.setCurrentIndex)
         self.roi_region_list.itemChanged.connect(self._on_roi_list_item_changed)
-        rg.addWidget(QLabel("区域列表"), 3, 0, 1, 2)
-        rg.addWidget(self.roi_region_list, 4, 0, 1, 2)
+        self._install_image_location_tools(rg, 3)
+        self.image_location_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        rg.setAlignment(Qt.AlignmentFlag.AlignTop)
+        roi_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        rg.addWidget(QLabel("区域列表"), 4, 0, 1, 2)
+        rg.addWidget(self.roi_region_list, 5, 0, 1, 2)
 
         roi_manage_row = QHBoxLayout()
         roi_manage_row.setSpacing(8)
@@ -1877,24 +1884,18 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.btn_roi_clear.clicked.connect(self.clear_rois)
         roi_manage_row.addWidget(self.btn_roi_delete)
         roi_manage_row.addWidget(self.btn_roi_clear)
-        rg.addLayout(roi_manage_row, 5, 0, 1, 2)
+        rg.addLayout(roi_manage_row, 6, 0, 1, 2)
 
         self.lbl_roi_info = QLabel("ROI: 关闭 | 未定义")
         self.lbl_roi_info.setObjectName("mutedNote")
         self.lbl_roi_info.setWordWrap(True)
-        rg.addWidget(self.lbl_roi_info, 6, 0, 1, 2)
+        rg.addWidget(self.lbl_roi_info, 7, 0, 1, 2)
 
-        # Insert the collapsible image tools before the existing ROI list.
-        items=[]
-        for index in range(rg.count()):
-            item=rg.itemAt(index);items.append((item.widget(),item.layout(),rg.getItemPosition(index)))
-        for widget,sub,pos in reversed(items):
-            row,col,rs,cs=pos
-            if row>=3:
-                if widget is not None:rg.removeWidget(widget);rg.addWidget(widget,row+1,col,rs,cs)
-                elif sub is not None:rg.removeItem(sub);rg.addLayout(sub,row+1,col,rs,cs)
-        self._install_image_location_tools(rg,3)
         self._install_roi_inspector(rg)
+        roi_create_row.addWidget(self.btn_roi_precise, 2)
+        roi_manage_row.insertWidget(0, self.btn_roi_edit)
+        for button in (self.btn_roi_edit, self.btn_roi_delete, self.btn_roi_clear):
+            button.setStyleSheet("padding: 4px 6px;")
         self.chk_roi_advanced = QCheckBox("抓面参数")
         self.chk_roi_advanced.setToolTip("展开智能抓面的模式、容差及连通性参数。")
         self.chk_roi_advanced.stateChanged.connect(self._sync_roi_input_state)
@@ -1970,6 +1971,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.btn_roi_add_input.clicked.connect(self.add_roi_from_inputs)
         adv.addWidget(self.btn_roi_add_input, 9, 0, 1, 2)
         rg.addWidget(self.roi_advanced_widget, 10, 0, 1, 2)
+        ll.setAlignment(Qt.AlignmentFlag.AlignTop)
         ll.addWidget(roi_group)
         self._sync_roi_input_state()
         self._refresh_roi_ui(update=False)

@@ -46,7 +46,7 @@ LABELS = {key + suffix: label + '·' + region
 STATE = 'vig-automation.json'
 CACHE = ('snapshot.json', 'snapshot.npz')
 DEFAULT_GAP_TOLERANCE_UM = 500.0
-SOURCE_REPORT_VERSION = 4
+SOURCE_REPORT_VERSION = 5
 VIG_ZLOW_SCHEMA_VERSION = 2
 
 
@@ -584,6 +584,7 @@ def execute_stage(job, files, output, progress):
             })
             plane = result.get('plane') or {}
             vig_summary = dict(
+                z_um=-float(plane['z']) * 1e6 if 'z' in plane else None,
                 rx_urad=float(plane.get('rx', 0.0)) * 1e6,
                 ry_urad=float(plane.get('ry', 0.0)) * 1e6,
                 rms_um=float(plane.get('rms', 0.0)) * 1e6,
@@ -1039,7 +1040,13 @@ def checkpoint_stages(
                                 tag = 'VIG像面(-image口径)'
                                 if tag not in note and 0 <= q_col < len(body[idx]):
                                     body[idx][q_col] = f'{note}；{tag}' if note else tag
-                    summary_rows = body
+                    # Keep cached single-layer rows in their original schema.
+                    summary_rows = [row[:] for row in body]
+                    header.append('VIG Z (µm)')
+                    for index, row in enumerate(body):
+                        entry = archived[index] if index < len(archived) else None
+                        plane = ((entry.result or {}).get('metadata') or {}).get('plane') if entry and entry.role in VIG_STAGES else None
+                        row.append(-float(plane['z']) * 1e6 if plane and 'z' in plane else '')
                     with summary_csv_path.open('w', encoding='utf-8-sig', newline='') as fh:
                         writer = csv.writer(fh)
                         writer.writerow(header)
@@ -1088,7 +1095,7 @@ def checkpoint_stages(
                 with summary_csv_path.open('a', encoding='utf-8', newline='') as summary:
                     row += 1
                     csv.writer(summary).writerow((row, LABELS[angle_stage], '',
-                        angles['rx_urad'], angles['ry_urad'], '', '', '', '', '', '独立拟合角度差'))
+                        angles['rx_urad'], angles['ry_urad'], '', '', '', '', '', '独立拟合角度差', ''))
             for gap in THREE_STAGES:
                 if gap in state['done']:
                     attachments.extend((cache_member(gap, n), cache / gap / n) for n in CACHE)

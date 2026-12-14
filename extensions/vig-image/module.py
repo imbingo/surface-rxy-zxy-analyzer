@@ -200,6 +200,7 @@ class VigImageModule:
             ('n_points', '参与计算点', '--'),
             ('rx', 'Rx (µrad)', '--'),
             ('ry', 'Ry (µrad)', '--'),
+            ('z', 'Z (µm)', '--'),
             ('rms', 'RMS (µm)', '--'),
             ('std3', '3σ (µm)', '--'),
             ('p97_half', 'P97/2 (µm)', '--'),
@@ -214,14 +215,15 @@ class VigImageModule:
             label = AdaptiveMetricLabel(value)
             label.setObjectName('metricValue')
             card_layout.addWidget(label)
-            grid.addWidget(card, index // 3, index % 3)
+            grid.addWidget(card, index // 4, index % 4)
             self.metric_labels[key] = label
         self.judgment_card = self.host.make_judgment_card(
             self.key,
             {'rx': self.metric_labels['rx'], 'ry': self.metric_labels['ry']},
             ('rx', 'ry'),
         )
-        grid.addWidget(self.judgment_card, 0, 3, 2, 1)
+        grid.addWidget(self.judgment_card, 1, 3)
+        self.metric_labels['z'].setToolTip('报告 Z 与 image 同向，为有效点 image 均值，等于拟合截距的相反数。')
         self.metric_labels['std3'].setToolTip('VIG 原定义：-image 去平面残差的总体标准差 × 3；主控 3σ 跟随所选显示面型。')
         for key in ('rx','ry'):
             self.metric_labels[key].setToolTip('VIG 原拟合使用 -image；主控编辑副本保留 image 原符号。')
@@ -522,6 +524,7 @@ class VigImageModule:
         self.metric_labels['rx'].setToolTip(f"{plane['rx'] * 1e3:.6f} mrad")
         self.metric_labels['ry'].setText(f"{plane['ry'] * 1e6:.4f}")
         self.metric_labels['ry'].setToolTip(f"{plane['ry'] * 1e3:.6f} mrad")
+        self.metric_labels['z'].setText(f"{-plane['z'] * 1e6:.5g}")
         for key in ('rms', 'std3', 'p97_half'):
             self.metric_labels[key].setText(f"{plane[key] * 1e6:.5g}")
         judgment_values = {
@@ -716,7 +719,7 @@ class VigImageModule:
             f"# 错误详情: {json.dumps(payload.get('errors', []), ensure_ascii=False)}",
             f"# Rx: {plane['rx'] * 1e6:.9g} µrad ({plane['rx'] * 1e3:.9g} mrad)",
             f"# Ry: {plane['ry'] * 1e6:.9g} µrad ({plane['ry'] * 1e3:.9g} mrad)",
-            f"# Z: {plane['z']:.12g} m",
+            f"# Z: {-plane['z'] * 1e6:.12g} µm (image)",
             f"# RMS: {plane['rms'] * 1e6:.9g} µm；3σ: {plane['std3'] * 1e6:.9g} µm；"
             f"P97/2: {plane['p97_half'] * 1e6:.9g} µm",
             f"# 判定: {self.host.judgment_summary(self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6})}",
@@ -881,6 +884,7 @@ class VigImageModule:
             f"参与计算 {payload['n_points']:,} 点  ·  "
             f"Rx {plane['rx'] * 1e6:.4f} µrad  ·  "
             f"Ry {plane['ry'] * 1e6:.4f} µrad  ·  "
+            f"Z {-plane['z'] * 1e6:.5g} µm  ·  "
             f"RMS {plane['rms'] * 1e6:.4g} µm  ·  "
             f"3σ {plane['std3'] * 1e6:.4g} µm  ·  "
             f"P97/2 {plane['p97_half'] * 1e6:.4g} µm",

@@ -52,8 +52,13 @@ class ImageLocationMixin:
         actions=QHBoxLayout();self.btn_image_region_box=QPushButton('框选搜索范围');self.btn_image_region_detect=QPushButton('识别区域')
         actions.addWidget(self.btn_image_region_box);actions.addWidget(self.btn_image_region_detect);form.addLayout(actions)
         settings=QFormLayout();self.image_region_method=NoWheelComboBox()
-        for text,key in [('纹理区域','texture'),('暗色区域','dark'),('亮色区域','bright')]:self.image_region_method.addItem(text,key)
+        for text,key in [('纹理区域','texture'),('菲索 · 弱纹理','fizeau'),('暗色区域','dark'),('亮色区域','bright')]:self.image_region_method.addItem(text,key)
         settings.addRow('识别方式',self.image_region_method)
+        self.image_sensitivity = NoWheelComboBox()
+        for label, value in [('标准', 1.), ('宽松', 1.20), ('严格', .88)]:
+            self.image_sensitivity.addItem(label, value)
+        settings.addRow('灵敏度', self.image_sensitivity)
+        self.image_region_method.setToolTip('菲索弱纹理模式抑制定向条纹。请在目标四周留出背景，并核对识别预览。')
         self.image_region_inset=NoWheelDoubleSpinBox();self.image_region_inset.setRange(0,100);self.image_region_inset.setDecimals(4);self.image_region_inset.setSuffix(' mm');self.image_region_inset.setValue(.1);self.image_region_inset.setSingleStep(.01)
         settings.addRow('边缘内缩',self.image_region_inset);form.addLayout(settings)
         self.image_region_holes=QCheckBox('排除可分辨孔洞');form.addWidget(self.image_region_holes)
@@ -87,13 +92,14 @@ class ImageLocationMixin:
         self.btn_image_mark_detect.clicked.connect(self._preview_image_marks)
         self.btn_image_region_apply.clicked.connect(self._commit_image_region)
         self.btn_image_mark_apply.clicked.connect(self._commit_image_marks)
-        for control in (self.image_region_method,self.image_mark_origin):control.currentIndexChanged.connect(self._invalidate_image_location_preview)
+        for control in (self.image_region_method,self.image_sensitivity,self.image_mark_origin):control.currentIndexChanged.connect(self._invalidate_image_location_preview)
         self.image_region_inset.valueChanged.connect(self._invalidate_image_location_preview)
         for control in (self.image_region_holes,self.image_mark_zero,self.image_mark_rz):control.toggled.connect(self._invalidate_image_location_preview)
         self._sync_image_location()
 
     def _toggle_image_location(self,opened):
         if not opened:self._redraw_image_location()
+        self.image_location_hint.setVisible(opened and self.optical_overlay is not None)
         self.image_location_tabs.setVisible(opened and self.optical_overlay is not None)
         self.btn_image_location.setArrowType(Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow)
         if opened and self.optical_overlay is not None:
@@ -137,11 +143,13 @@ class ImageLocationMixin:
         else:self.image_location_tabs.setVisible(self.btn_image_location.isChecked())
         busy=self._roi_task_busy() if available else False
         self.image_location_tabs.setEnabled(available and not busy)
+        self.btn_image_preview_clear.setVisible(bool(self._image_location_preview))
         self.btn_image_preview_clear.setEnabled(available and not busy and bool(self._image_location_preview))
         preview=self._image_location_preview
         valid=bool(preview and preview['key']==self._image_location_key())
         self.btn_image_region_apply.setEnabled(valid and preview['kind']=='region')
         self.btn_image_mark_apply.setEnabled(valid and preview['kind']=='marks' and not any(a.startswith('MARK2D(') for a in self.transform_pipeline))
+        self.image_location_hint.setVisible(available and self.btn_image_location.isChecked())
         self.image_location_hint.setText('仅定位与创建 ROI；不补高度。参数随现有 Recipe 保存，复用时重新识别。' if available else '请先关联光学图；无光学图时图像定位不可用。')
 
     def _invalidate_image_location_preview(self,*_):
@@ -214,7 +222,7 @@ class ImageLocationMixin:
         if 'region' not in self._image_location_searches:self._show_status('请先框选区域搜索范围。',6000);return
         image=self.optical_overlay
         if image is None:return
-        frame=self._image_location_frame();xyz=tuple(self.df_raw[k].to_numpy(dtype=float) for k in ('X','Y','Z'));pipeline=list(self.transform_pipeline);spec=dict(bounds=self._image_location_searches['region'],method=self.image_region_method.currentData(),inset_mm=self.image_region_inset.value(),exclude_holes=self.image_region_holes.isChecked(),sensitivity=1.,alignment={k:self.optical_options[k] for k in ALIGN_KEYS})
+        frame=self._image_location_frame();xyz=tuple(self.df_raw[k].to_numpy(dtype=float) for k in ('X','Y','Z'));pipeline=list(self.transform_pipeline);spec=dict(bounds=self._image_location_searches['region'],method=self.image_region_method.currentData(),inset_mm=self.image_region_inset.value(),exclude_holes=self.image_region_holes.isChecked(),sensitivity=self.image_sensitivity.currentData(),alignment={k:self.optical_options[k] for k in ALIGN_KEYS})
         def task(progress,cancel):
             deadline=time.monotonic()+75;progress(5,'读取当前光学原始像素')
             result=isolated_recognition('regions',image,frame,[spec],cancel=cancel,progress=progress)[0]

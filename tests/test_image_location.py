@@ -343,3 +343,20 @@ def test_wrapped_results_expand_instead_of_clipping():
         label.show();app.processEvents()
         assert label.height()>=label.heightForWidth(label.width())
     label.close()
+
+
+def test_fizeau_weak_texture_under_moving_fringes():
+    y, x = np.indices((180, 360))
+    target = (abs(y-90)<23) & (abs(x-180)<132)
+    spec = dict(method='fizeau', sensitivity=1.2, bounds=[10,350,10,170],
+                inset_mm=0., exclude_holes=False)
+    for phase in (0., 1.7):
+        fringes = 60+24*np.cos(.31*x+.18*y+phase)
+        with pytest.raises(ValueError):
+            detect_region(fringes, (0,360,0,180), np.eye(3), spec)
+        signal = 3*np.sin(x*1.4)*np.cos(y*1.3)
+        image = np.round(fringes + signal*target)
+        result = detect_region(image, (0,360,0,180), np.eye(3), spec)
+        assert abs(result['cx']-180)<4 and abs(result['cy']-90)<4
+        assert .80 < result['recognition_summary']['pixels']/target.sum() < 1.30
+        assert result['recognition']['method']=='fizeau'

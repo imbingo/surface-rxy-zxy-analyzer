@@ -290,6 +290,10 @@ class VigExtensionModuleTests(unittest.TestCase):
         report_text = '\n'.join(
             [axis.get_title() for axis in report.axes]
             + [text.get_text() for axis in report.axes for text in axis.texts])
+        z_um = -payload['plane']['z'] * 1e6
+        self.assertIn(f'Z {z_um:.5g} µm', report_text)
+        self.assertEqual(self.module.metric_labels['z'].text(), f'{z_um:.5g}')
+        self.assertAlmostEqual(z_um, float(np.mean(payload['image'])), places=6)
         for expected in (
                 'VIG 像面报告', f'主程序 {self.window.APP_VERSION}', 'vig-image', '1.5.0',
                 'two.csv', 'three.csv', 'XY 匹配容差', '匹配摘要',

@@ -43,6 +43,7 @@ def module_extension_root():
 
 class ModuleExtensionRegistry:
     def __init__(self, root=None, app_version=APP_VERSION):
+        self._use_trial_vig = root is None and getattr(sys, 'frozen', False)
         self.root = Path(root) if root is not None else module_extension_root()
         self.app_version = app_version
         self._entries = None
@@ -58,6 +59,10 @@ class ModuleExtensionRegistry:
             manifests = sorted(self.root.glob('*/extension.json'))
         except OSError:
             manifests = []
+        if self._use_trial_vig:
+            bundled = Path(sys.executable).parent / 'trial_modules' / 'vig-image' / 'extension.json'
+            if bundled.is_file():
+                manifests = [m for m in manifests if m.parent.name != 'vig-image'] + [bundled]
         for manifest_path in manifests:
             path = manifest_path.parent
             item = {
