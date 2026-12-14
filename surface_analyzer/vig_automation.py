@@ -125,8 +125,9 @@ def stage_dependencies(stage):
 
 
 def reports_current(state):
-    return bool(state.get('reports_included') and
-                state.get('source_report_version',0)>=SOURCE_REPORT_VERSION)
+    # v5 adds only image-plane Z. Thickness-only archives remain valid at v4.
+    required = SOURCE_REPORT_VERSION if any(k in VIG_STAGES for k in state.get('done', {})) else 4
+    return bool(state.get('reports_included') and state.get('source_report_version', 0) >= required)
 
 
 def report_recipe_bindings(entries,state,plans,angle_recipes):
@@ -210,6 +211,9 @@ def changed_stages(state, changed, plans, tolerance, config, zero_xy, angle_reci
             if _three_source_has_z_down(state, stage, folder):
                 dirty.add(stage)
         if stage in VIG_STAGES:
+            # Rebuild the dedicated PNG as well as the CSV on the next VIG run.
+            if config is not None and 'z_um' not in (info.get('vig_summary') or {}):
+                dirty.add(stage)
             z_role = ZLOW_ROLES[stage]
             if z_role in changed:
                 dirty.add(stage)
