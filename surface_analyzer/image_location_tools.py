@@ -97,10 +97,35 @@ class ImageLocationMixin:
         for control in (self.image_region_holes,self.image_mark_zero,self.image_mark_rz):control.toggled.connect(self._invalidate_image_location_preview)
         self._sync_image_location()
 
+    def _set_location_expanded(self, expanded):
+        changed = self.image_location_tabs.isHidden() == expanded
+        self.image_location_hint.setVisible(expanded)
+        self.image_location_tabs.setVisible(expanded)
+        if not changed:
+            return
+        # Qt can retain an expanded QWidgetItem heightForWidth after hiding
+        # wrapped labels. Renew only the ROI section's layout items, keeping
+        # the widgets, focus, values and signals intact.
+        child = self.image_location_container.parentWidget()
+        while child is not None:
+            parent = child.parentWidget()
+            layout = parent.layout() if parent else None
+            if not isinstance(layout, QVBoxLayout):
+                break
+            index = layout.indexOf(child)
+            if index < 0:
+                break
+            stretch = layout.stretch(index)
+            alignment = layout.itemAt(index).alignment()
+            layout.removeWidget(child)
+            layout.insertWidget(index, child, stretch, alignment)
+            if child.objectName() == 'inspectorSection':
+                break
+            child = parent
+
     def _toggle_image_location(self,opened):
         if not opened:self._redraw_image_location()
-        self.image_location_hint.setVisible(opened and self.optical_overlay is not None)
-        self.image_location_tabs.setVisible(opened and self.optical_overlay is not None)
+        self._set_location_expanded(opened and self.optical_overlay is not None)
         self.btn_image_location.setArrowType(Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow)
         if opened and self.optical_overlay is not None:
             self.canvas.set_focused_view('XY')
@@ -138,9 +163,7 @@ class ImageLocationMixin:
         self.btn_image_location.setEnabled(available)
         self.btn_image_location.setToolTip('区域识别与双 Mark 定位' if available else '请先关联光学图，图像定位不可用')
         if not available:
-            self.image_location_tabs.hide()
             if str(getattr(self,'selection_mode','')).startswith('image_location_'):self.set_delete_selection_mode(show_message=False)
-        else:self.image_location_tabs.setVisible(self.btn_image_location.isChecked())
         busy=self._roi_task_busy() if available else False
         self.image_location_tabs.setEnabled(available and not busy)
         self.btn_image_preview_clear.setVisible(bool(self._image_location_preview))
@@ -149,7 +172,7 @@ class ImageLocationMixin:
         valid=bool(preview and preview['key']==self._image_location_key())
         self.btn_image_region_apply.setEnabled(valid and preview['kind']=='region')
         self.btn_image_mark_apply.setEnabled(valid and preview['kind']=='marks' and not any(a.startswith('MARK2D(') for a in self.transform_pipeline))
-        self.image_location_hint.setVisible(available and self.btn_image_location.isChecked())
+        self._set_location_expanded(available and self.btn_image_location.isChecked())
         self.image_location_hint.setText('仅定位与创建 ROI；不补高度。参数随现有 Recipe 保存，复用时重新识别。' if available else '请先关联光学图；无光学图时图像定位不可用。')
 
     def _invalidate_image_location_preview(self,*_):

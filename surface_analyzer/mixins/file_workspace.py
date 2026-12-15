@@ -225,7 +225,9 @@ class FileWorkspaceMixin:
             self._sigma_async_result = self._spatial_async_result = None
             self._trans_cache_key = (self._df_version, tuple(self.transform_pipeline))
             self.xy_raster.reset()
-            columns = [str(col) for col in self.absolute_raw_df.columns]
+            # In-memory analysis results have XYZ but no replayable source table.
+            source = self.absolute_raw_df if self.absolute_raw_df is not None else self.df_raw
+            columns = [str(col) for col in source.columns]
             for axis in 'xyz':
                 combo = getattr(self, f'cb_{axis}_col')
                 combo.clear()
@@ -337,12 +339,24 @@ class FileWorkspaceMixin:
         self._workspace_live_snapshot = None
         if departing and departing[0] != entry.path and any(e.path == departing[0] for e in entries):
             self._workspace_cache.put(*departing)
-        if (cached and cached['fingerprint'] == observed
+        if (departing and cached and cached.get('fingerprint') == observed
                 and self._workspace_recipe_identity(cached['recipe']) ==
                     self._workspace_recipe_identity(entry.recipe)):
-            self._restore_workspace_snapshot(cached)
-            done(True)
-            return True
+            try:
+                self._restore_workspace_snapshot(cached)
+            except Exception as exc:
+                # A restore can already have replaced controls and point arrays.
+                # Roll back before invoking the usual asynchronous file reader.
+                try:
+                    self._restore_workspace_snapshot(departing[1])
+                except Exception as rollback:
+                    self._workflow_notice('warning', '无法恢复工作区', f'{exc}；{rollback}')
+                    done(False)
+                    return False
+                self._show_status(f'缓存恢复失败，重新读取 {entry.path.name}：{exc}', 5000)
+            else:
+                done(True)
+                return True
 
         self._workspace_skip_recent = entry.storage is not None
         try:

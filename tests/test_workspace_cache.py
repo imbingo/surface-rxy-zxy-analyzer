@@ -91,3 +91,44 @@ def test_cache_budget_evicts_oldest_and_prune_releases_files():
     assert cache.size_bytes <= cache.budget_bytes
     cache.prune(set())
     assert cache.size_bytes == 0 and not cache.entries
+
+
+def test_gap_memory_result_cache_roundtrip_and_failed_restore(tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+    from surface_analyzer.qt_worker_lifecycle import dispose_analysis_windows
+    app = QApplication.instance() or QApplication([])
+    w = SurfaceAnalyzerPro(settings=QSettings(str(tmp_path/'gap.ini'), QSettings.Format.IniFormat))
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(w, '_confirm_estimated_metrics', lambda *args: True)
+    try:
+        x, y = np.meshgrid(np.arange(10.), np.arange(9.))
+        for i, slot in enumerate(('stack', 'base1')):
+            path = tmp_path/(slot+'.csv')
+            np.savetxt(path, np.c_[x.ravel(), y.ravel(), (2-i+.01*x+.02*y+.0001*i*x*y).ravel()],
+                       delimiter=',', header='X (mm),Y (mm),Z (mm)', comments='')
+            assert w.open_workspace_file(path)
+            wait(app, w)
+            w.set_memory_slot(slot)
+        w.calculate_gap()
+        wait(app, w)
+        assert w._workspace_active == 1 and w.absolute_raw_df is None
+        original = w.df_raw.copy()
+        for row in (0, 1, 0, 1):
+            w._switch_workspace_item(w._workspace_list.item(row))
+            wait(app, w)
+            assert w._workspace_active == row
+            if row:
+                assert w.absolute_raw_df is None and w.df_raw.equals(original)
+        restore = w._restore_workspace_snapshot
+        def fail_source(snapshot):
+            if snapshot['state']['absolute_raw_df'] is not None:
+                w.df_raw = None
+                raise ValueError('broken snapshot')
+            restore(snapshot)
+        monkeypatch.setattr(w, '_restore_workspace_snapshot', fail_source)
+        with patch.object(w, 'load_path', wraps=w.load_path) as reader:
+            w._switch_workspace_item(w._workspace_list.item(0))
+            wait(app, w)
+            assert reader.called and w._workspace_active == 0 and w.df_raw is not None
+    finally:
+        dispose_analysis_windows([w])
