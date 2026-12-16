@@ -69,6 +69,23 @@ def _check_feature_removal():
         module.layers.canvas.draw()
         if len(module.layers.items) != 2 or len(module.layers.ax.collections) != 2:
             raise ValueError('多面形貌叠加异常。')
+        layers = module.layers
+        layers.scope.setCurrentIndex(1)
+        layers.scale.set_config(dict(mode='custom', min=-2., max=2., cmap='viridis'), emit=True)
+        layers.canvas.draw()
+        if not np.allclose(layers.fig.axes[-1].get_ylim(), (-2., 2.)):
+            raise ValueError('独立色标范围异常。')
+        layers.layer.setCurrentIndex(1)
+        if layers.scale.config()['mode'] != 'auto':
+            raise ValueError('图层之间的色标设置未隔离。')
+        layers.layer.setCurrentIndex(0)
+        layers.color.setCurrentIndex(2)
+        if layers.scale.config()['mode'] != 'auto':
+            raise ValueError('高度与残差色标单位混用。')
+        layers.color.setCurrentIndex(0)
+        if layers.scale.config()['cmap'] != 'viridis':
+            raise ValueError('图层色图恢复异常。')
+        layers.scope.setCurrentIndex(0)
         module.view.setCurrentIndex(0)
         module.table.selectRow(0)
         module.sources[0].setCurrentText('A')

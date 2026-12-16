@@ -1,6 +1,8 @@
 """Bounded previews of measured surfaces in their original write coordinates."""
 import numpy as np
 from matplotlib import colormaps
+from surface_analyzer.color_scale_widget import ColorScaleButton
+from surface_analyzer.plotting import resolve_color_limits
 from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 from matplotlib.cm import ScalarMappable
@@ -53,6 +55,26 @@ def offset(layer, mode, value):
     return (0., value, value-layer['mean'])[mode]
 
 
+def scale_limits(layers, mode, config):
+    """Use written extrema for auto, and the displayed samples for 3 sigma."""
+    if mode == 0:
+        extrema = np.array([s['limits'] for _, s, _ in layers]) * 1000
+    else:
+        extrema = np.array([np.asarray(s['z']) + dz for _, s, dz in layers])
+    low, high = extrema.min(), extrema.max()
+    values = extrema.ravel()
+    if config['mode'] == 'sigma3':
+        values = np.concatenate([(s['grid'][:, :, 3]*1000 if mode == 0 else
+                                  s['grid'][:, :, 2]+dz).ravel() for _, s, dz in layers])
+    if config['mode'] == 'auto' and mode == 0:
+        span = max(abs(low), abs(high), 1e-9)
+        limits = (-span, span)
+    else:
+        limits = resolve_color_limits(values, mode=config['mode'], vmin=config.get('min'),
+                                      vmax=config.get('max'), half_span=config.get('half_span'))
+    return (low, high), Normalize(*limits)
+
+
 class MultiSurface(QWidget):
     def __init__(self, host, combo, spin):
         super().__init__()
@@ -88,13 +110,19 @@ class MultiSurface(QWidget):
 
         bar = row()
         self.color = choice(bar, '着色', ['去倾斜残差', '特征颜色', '坐标高度'], self.draw)
+        self.scope = choice(bar, '', ['统一色标', '独立色标'], self.draw)
+        self.scope.setToolTip('独立模式下选择图层即可查看和调整该层色标，颜色不能跨层直接比较。')
+        self.scale = ColorScaleButton(allow_global=False, default_cmap='turbo')
+        self.configs = {}
+        self.scale.configChanged.connect(self.change_scale)
+        bar.addWidget(self.scale)
         self.gain = choice(bar, '起伏', ['1×', '10×', '100×', '1000×'], self.draw)
         self.gap = number(bar, '展开', 0, 1e5, ' mm', self.draw)
         self.alpha = number(bar, '不透明度', 0, 100, '%', self.draw)
         self.alpha.setValue(90)
         bar.addStretch()
         bar = row()
-        self.layer = choice(bar, '图层', [], self.restore)
+        self.layer = choice(bar, '图层', [], self.select_layer)
         self.layer.setMaximumWidth(165)
         self.position = choice(bar, '', ['原始 Z', '偏移 Z', '指定均值 Z'], self.change_mode)
         self.value = number(bar, '', -1e6, 1e6, ' mm', self.save)
@@ -109,7 +137,20 @@ class MultiSurface(QWidget):
         layout.addWidget(self.info)
         self.ax = None
 
+    def select_layer(self):
+        self.restore()
+        if self.scope.currentIndex():
+            self.draw()
+
+    def change_scale(self, config):
+        name = self.layer.currentText() if self.scope.currentIndex() else None
+        self.configs[self.color.currentIndex(), name] = config.copy()
+        self.draw()
+
     def bind(self, records, shown):
+        self.configs = {k: v for k, v in self.configs.items()
+                        if k[1] is None or (k[1] in records and
+                            (k[1] not in self.items or records[k[1]].get('surface') is self.items[k[1]]))}
         old = self.layer.currentText()
         self.indices = {n: i for i, n in enumerate(records)}
         self.items = {n: records[n]['surface'] for n in shown if records[n].get('surface')}
@@ -153,26 +194,38 @@ class MultiSurface(QWidget):
         self.ax = ax = self.fig.add_axes([.01, .28 if section else .06, .79,
                                           .69 if section else .91], projection='3d', proj_type='ortho')
         ax.view_init(*camera)
+        mode = self.color.currentIndex()
+        for control in (self.scope, self.scale):
+            control.setVisible(mode != 1)
+            control.setEnabled(bool(self.items))
         if not self.items:
             ax.set_axis_off()
             self.info.setText('请在左侧选择有二维 XY 分布的测点集或平面，Ctrl 可多选。')
             self.canvas.draw_idle()
             return
         line = self.fig.add_axes([.12, .11, .72, .15]) if section else None
-        mode = self.color.currentIndex()
         layers = []
         for n, s in self.items.items():
             _, method, value = self.settings.get(n, (None, 0, 0))
             layers.append((n, s, offset(s, method, value)))
         layers.sort(key=lambda t: t[1]['mean']+t[2], reverse=True)
-        limit = max(1e-9, max(abs(r)*1000 for _, s, _ in layers for r in s['limits']))
-        norm = Normalize(-limit, limit) if mode != 2 else Normalize(
-            min(s['z'][0]+dz for _, s, dz in layers), max(s['z'][1]+dz for _, s, dz in layers))
-        cmap = colormaps['turbo']
+        independent = bool(self.scope.currentIndex())
+        scales = {}
+        if mode != 1:
+            groups = [(item[0], [item]) for item in layers] if independent else [(None, layers)]
+            for key, group in groups:
+                config = self.configs.get((mode, key), {'mode': 'auto', 'cmap': 'turbo'})
+                extent, norm = scale_limits(group, mode, config)
+                scales[key] = norm, colormaps[config['cmap']]
+                if key is None or key == self.layer.currentText():
+                    self.scale.set_data_context(extent, 'µm' if mode == 0 else 'mm')
+                    self.scale.set_config(config)
         alpha = self.alpha.value()/100
         bounds = []
         for i, (name, s, dz) in enumerate(layers):
             color = ('#db712b', '#009486', '#3478ce', '#995ac5', '#b44b68', '#74952c')[self.indices[name] % 6]
+            if mode != 1:
+                norm, cmap = scales[name if independent else None]
             g = s['grid']
             xyz = g[:, :, :3].copy()
             xyz[:, :, 2] += dz
@@ -203,7 +256,11 @@ class MultiSurface(QWidget):
         ax.set_box_aspect((1.6, 1, .75))
         ax.legend(loc='upper center', fontsize=8, frameon=False, ncol=2)
         if mode != 1:
-            self.fig.colorbar(ScalarMappable(norm, cmap), cax=self.fig.add_axes([.85,.36,.021,.48]),
+            key = self.layer.currentText() if independent else None
+            norm, cmap = scales[key]
+            axis = self.fig.add_axes([.84,.36,.021,.48])
+            axis.set_title(key if independent else '统一', fontsize=9)
+            self.fig.colorbar(ScalarMappable(norm, cmap), cax=axis,
                               label='Z (mm)' if mode == 2 else '去倾斜残差 (µm)')
         if line is not None:
             line.set(xlabel=('X' if section == 1 else 'Y')+' (mm)', ylabel='残差 (µm)')
@@ -212,4 +269,6 @@ class MultiSurface(QWidget):
                 line.text(.5, .5, '截面超出范围', transform=line.transAxes, ha='center')
         self.info.setText(f'共 {len(layers)} 层 · 主控写入坐标 · 独立一阶去倾斜 · 网格预览，截面取邻近格点。'
                           'Z 设置仅在此视图生效，展开和放大不参与统计。')
+        if independent and mode != 1:
+            self.info.setText(self.info.text() + ' 独立色标仅显示当前图层范围，跨层请比较数值。')
         self.canvas.draw_idle()

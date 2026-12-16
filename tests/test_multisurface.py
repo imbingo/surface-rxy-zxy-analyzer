@@ -21,3 +21,18 @@ def test_degenerate_and_empty_cells():
     layer = prepare(data[abs(data[:, 0]-.5) > .1])
     assert np.isnan(layer['grid'][23:27]).all()
     assert layer['grid'].shape == (50, 50, 4)
+
+
+def test_shared_and_independent_scales():
+    from surface_analyzer.generic_fit.multisurface import scale_limits
+    x, y = np.meshgrid(np.arange(8.), np.arange(8.))
+    a = prepare(np.c_[x.ravel(), y.ravel(), (x*y*.001).ravel()])
+    b = prepare(np.c_[x.ravel(), y.ravel(), (x*y*.002).ravel()])
+    layers = [('A', a, .5), ('B', b, 1.)]
+    for group, span in [(layers, 24.5), (layers[:1], 12.25)]:
+        _, norm = scale_limits(group, 0, dict(mode='auto'))
+        np.testing.assert_allclose([norm.vmin, norm.vmax], [-span, span])
+    _, norm = scale_limits(layers, 2, dict(mode='auto'))
+    np.testing.assert_allclose([norm.vmin, norm.vmax], [.5, 1.098])
+    _, norm = scale_limits(layers, 0, dict(mode='custom', min=-1., max=2.))
+    assert (norm.vmin, norm.vmax) == (-1., 2.)
