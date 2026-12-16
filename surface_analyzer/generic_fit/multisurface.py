@@ -47,7 +47,30 @@ def prepare(xyz, check=lambda: None):
         np.minimum.at(best, ij, dist)
         keep = (dist < prev) & (dist == best[ij])
         grid[tuple(ix[keep].T)] = np.column_stack((pts[keep], res[keep]))
-    return dict(grid=grid, mean=center[2], limits=(lo, hi), z=(low[2], high[2]),
+    # Project the written XYZ cloud independently of the coarse 3D mesh.
+    # Bound interactive redraws for large scans, preserving both profiles'
+    # Z and residual envelopes in each horizontal bin.
+    if len(xyz) <= 60000:
+        preview = xyz
+    else:
+        indices = [np.linspace(0, len(xyz)-1, 40000, dtype=int)]
+        extrema = np.full((2, 2, 2, 512), -np.inf)
+        picks = np.full(extrema.shape, -1, dtype=int)
+        start = 0
+        for pts in blocks():
+            residual = pts[:, 2]-center[2]-(pts[:, :2]-center[:2]) @ slope
+            for axis in (0, 1):
+                bins = np.clip(((pts[:, axis]-low[axis])/span[axis]*512).astype(int), 0, 511)
+                for k, values in enumerate((pts[:, 2], residual)):
+                    for side, sign in enumerate((-1, 1)):
+                        limits = extrema[axis, k, side]
+                        np.maximum.at(limits, bins, sign*values)
+                        hits = np.flatnonzero(sign*values == limits[bins])
+                        picks[axis, k, side, bins[hits]] = start + hits
+            start += len(pts)
+        indices.append(picks[picks >= 0])
+        preview = xyz[np.unique(np.concatenate(indices))]
+    return dict(grid=grid, preview=preview, center=center, slope=slope, count=len(xyz), mean=center[2], limits=(lo, hi), z=(low[2], high[2]),
                 pitch=span/(shape-1), origin=low[:2])
 
 
@@ -73,6 +96,18 @@ def scale_limits(layers, mode, config):
         limits = resolve_color_limits(values, mode=config['mode'], vmin=config.get('min'),
                                       vmax=config.get('max'), half_span=config.get('half_span'))
     return (low, high), Normalize(*limits)
+
+
+def projection_height(surface, offset_mm, display_mode, gain, expansion):
+    pts = surface['preview']
+    z = pts[:, 2]
+    if display_mode == 0:
+        return z + offset_mm
+    center = surface['center']
+    residual = z-center[2]-(pts[:, :2]-center[:2]) @ surface['slope']
+    if display_mode == 1:
+        return residual*1000
+    return z+offset_mm+(gain-1)*residual-expansion
 
 
 class MultiSurface(QWidget):
@@ -126,7 +161,10 @@ class MultiSurface(QWidget):
         self.layer.setMaximumWidth(165)
         self.position = choice(bar, '', ['原始 Z', '偏移 Z', '指定均值 Z'], self.change_mode)
         self.value = number(bar, '', -1e6, 1e6, ' mm', self.save)
-        self.section = choice(bar, '截面', ['关闭', 'XZ · Y', 'YZ · X'], self.draw)
+        self.section = choice(bar, '辅助视图', ['关闭', 'XZ 剖面 · Y', 'YZ 剖面 · X',
+                                            'XZ 投影', 'YZ 投影', 'XZ + YZ 投影', '四视图'], self.draw)
+        self.height_mode = choice(bar, '', ['实际高度', '去倾斜残差', '跟随 3D'], self.draw)
+        self.height_mode.setToolTip('实际高度含图层 Z 设置。跟随 3D 额外应用起伏放大和展开。')
         self.coord = number(bar, '', -1e6, 1e6, ' mm', self.draw)
         bar.addStretch()
         self.fig = Figure(figsize=(7, 5))
@@ -190,9 +228,13 @@ class MultiSurface(QWidget):
         camera = (self.ax.elev, self.ax.azim) if self.ax is not None else (25, -58)
         self.fig.clear()
         section = self.section.currentIndex()
-        self.coord.setEnabled(bool(section))
-        self.ax = ax = self.fig.add_axes([.01, .28 if section else .06, .79,
-                                          .69 if section else .91], projection='3d', proj_type='ortho')
+        four = section == 6
+        profile = section in (1, 2)
+        self.coord.setVisible(profile)
+        self.height_mode.setVisible(section >= 3)
+        area = [.01, .43, .46, .54] if four else [.01, .32 if section else .06, .79,
+                                                   .65 if section else .91]
+        self.ax = ax = self.fig.add_axes(area, projection='3d', proj_type='ortho')
         ax.view_init(*camera)
         mode = self.color.currentIndex()
         for control in (self.scope, self.scale):
@@ -203,7 +245,21 @@ class MultiSurface(QWidget):
             self.info.setText('请在左侧选择有二维 XY 分布的测点集或平面，Ctrl 可多选。')
             self.canvas.draw_idle()
             return
-        line = self.fig.add_axes([.12, .11, .72, .15]) if section else None
+        line = self.fig.add_axes([.12, .11, .72, .15]) if profile else None
+        xy = self.fig.add_axes([.51,.51,.29,.38]) if four else None
+        projections = {}
+        if section >= 3:
+            dimensions = [section-3] if section < 5 else [0, 1]
+            for dim in dimensions:
+                rect = ([.09+.48*dim, .12, .37, .23 if four else .17]
+                        if len(dimensions) == 2 else [.11, .12, .82, .17])
+                axis = projections[dim] = self.fig.add_axes(rect)
+                axis.set(xlabel='XY'[dim]+' (mm)', ylabel=['Z (mm)', '残差 (µm)', '显示 Z (mm)'][self.height_mode.currentIndex()])
+                axis.grid(alpha=.2)
+                axis.tick_params(labelsize=8)
+        if four:
+            xy.set(xlabel='X (mm)', ylabel='Y (mm)', aspect='equal')
+            xy.tick_params(labelsize=8)
         layers = []
         for n, s in self.items.items():
             _, method, value = self.settings.get(n, (None, 0, 0))
@@ -245,6 +301,14 @@ class MultiSurface(QWidget):
                            alpha=alpha, depthshade=False)
             pv = (s['limits'][1]-s['limits'][0])*1000
             ax.plot([], [], [], color=color, lw=3, label=f"{name}   Z {s['mean']+dz:.5f} mm   PV {pv:.3f} µm")
+            if projections:
+                pts = s['preview']
+                height = projection_height(s, dz, self.height_mode.currentIndex(),
+                                           10**self.gain.currentIndex(), i*self.gap.value())
+                for dim, plot in projections.items():
+                    plot.scatter(pts[:, dim], height, s=2, linewidths=0, color=color, alpha=.7)
+                if four:
+                    xy.scatter(pts[:, 0], pts[:, 1], s=1, linewidths=0, color=color, alpha=.35)
             if line is not None:
                 axis = 2-section
                 j = round((self.coord.value()-s['origin'][axis])/s['pitch'][axis])
@@ -254,11 +318,14 @@ class MultiSurface(QWidget):
         ax.auto_scale_xyz(*np.asarray(bounds).T)
         ax.set(xlabel='X (mm)', ylabel='Y (mm)', zlabel='显示 Z (mm)')
         ax.set_box_aspect((1.6, 1, .75))
-        ax.legend(loc='upper center', fontsize=8, frameon=False, ncol=2)
+        if four:
+            self.fig.legend(*ax.get_legend_handles_labels(), loc='upper center', fontsize=8, frameon=False, ncol=3)
+        else:
+            ax.legend(loc='upper center', fontsize=8, frameon=False, ncol=2)
         if mode != 1:
             key = self.layer.currentText() if independent else None
             norm, cmap = scales[key]
-            axis = self.fig.add_axes([.84,.36,.021,.48])
+            axis = self.fig.add_axes([.84,.49,.021,.37] if four else [.84,.36,.021,.48])
             axis.set_title(key if independent else '统一', fontsize=9)
             self.fig.colorbar(ScalarMappable(norm, cmap), cax=axis,
                               label='Z (mm)' if mode == 2 else '去倾斜残差 (µm)')
@@ -269,6 +336,11 @@ class MultiSurface(QWidget):
                 line.text(.5, .5, '截面超出范围', transform=line.transAxes, ha='center')
         self.info.setText(f'共 {len(layers)} 层 · 主控写入坐标 · 独立一阶去倾斜 · 网格预览，截面取邻近格点。'
                           'Z 设置仅在此视图生效，展开和放大不参与统计。')
+        if projections:
+            sampled = any(s['count'] > len(s['preview']) for _, s, _ in layers)
+            scope = '投影显示抽样，保留分段极值' if sampled else '投影覆盖全部写入点'
+            detail = ['含图层 Z 设置，不含展开和放大', '各层独立去倾斜', '含起伏放大与展开，仅供显示'][self.height_mode.currentIndex()]
+            self.info.setText(f'共 {len(layers)} 层 · {scope} · {detail}。投影按图层颜色区分。')
         if independent and mode != 1:
             self.info.setText(self.info.text() + ' 独立色标仅显示当前图层范围，跨层请比较数值。')
         self.canvas.draw_idle()

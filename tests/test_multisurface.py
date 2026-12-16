@@ -36,3 +36,25 @@ def test_shared_and_independent_scales():
     np.testing.assert_allclose([norm.vmin, norm.vmax], [.5, 1.098])
     _, norm = scale_limits(layers, 0, dict(mode='custom', min=-1., max=2.))
     assert (norm.vmin, norm.vmax) == (-1., 2.)
+
+
+def test_projection_z_and_residual_bounds():
+    from surface_analyzer.generic_fit.multisurface import projection_height
+    x, y = np.meshgrid(np.arange(420.), np.arange(330.))
+    pts = np.c_[x.ravel(), y.ravel(), (.01*x-.001*y).ravel()]
+    pts[70013, 2] = 14.
+    pts[132312, 2] = -8.
+    layer = prepare(pts)
+    assert len(layer['preview']) <= 44096
+    z = projection_height(layer, .5, 0, 100, 2.)
+    assert (min(z), max(z)) == (-7.5, 14.5)
+    r = projection_height(layer, .5, 1, 100, 2.)
+    np.testing.assert_allclose([r.min(), r.max()], np.array(layer['limits'])*1000)
+    np.testing.assert_allclose(projection_height(layer, .5, 2, 100, 2.), z+99*r/1000-2.)
+
+
+def test_container_sources_are_never_replayed_as_text():
+    from surface_analyzer.generic_fit.module import replayable
+    for source in ('sensofar_plux', 'fizeau_asc', 'fizeau_datx'):
+        assert not replayable(dict(import_info=dict(sampled=True, height_matrix=True,
+                                                     builtin_instrument=source)))

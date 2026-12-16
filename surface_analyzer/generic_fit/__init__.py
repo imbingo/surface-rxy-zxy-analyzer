@@ -86,6 +86,12 @@ def _check_feature_removal():
         if layers.scale.config()['cmap'] != 'viridis':
             raise ValueError('图层色图恢复异常。')
         layers.scope.setCurrentIndex(0)
+        for view, height in ((5, 0), (6, 1), (3, 2), (4, 0)):
+            layers.section.setCurrentIndex(view)
+            layers.height_mode.setCurrentIndex(height)
+            layers.canvas.draw()
+            if len(layers.fig.axes[1].collections) != 2:
+                raise ValueError('多面形貌投影图层丢失。')
         module.view.setCurrentIndex(0)
         module.table.selectRow(0)
         module.sources[0].setCurrentText('A')

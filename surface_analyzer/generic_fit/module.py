@@ -81,7 +81,13 @@ def matrix_spec(snapshot, cancelled):
 
 def replayable(snapshot):
     info = snapshot['import_info']
+    # Only the text matrix reader has a replayable row layout. Container
+    # formats expose a grid too, but their source is not a table of heights.
+    fields = ('matrix_rows', 'matrix_cols', 'matrix_data_start_row',
+              'matrix_pitch_x_um', 'matrix_pitch_y_um', 'matrix_z_unit')
     return (info.get('sampled') and info.get('height_matrix')
+            and not info.get('builtin_instrument') and not info.get('format_extension_id')
+            and snapshot.get('source_path') and all(info.get(k) for k in fields)
             and not info.get('selection_processed') and not snapshot.get('transform_pipeline')
             and not snapshot['roi']['shapes']
             and not len(snapshot['manual_deletion']['deleted_point_indices'])
@@ -585,7 +591,7 @@ class GenericPlaneFitModule:
             self.records[name] = record
             self.name.clear()
             self.refresh(select=name)
-            self.message('已添加 '+name+'。请确认各特征坐标可直接比较。')
+            self.message(f"已添加 {name} · {record['scope']}。请确认各特征坐标可直接比较。")
         self.host.run_task('添加与拟合测量特征', work, accept,
                            on_error=lambda e: self.message('添加失败：'+str(e)))
 
