@@ -335,6 +335,9 @@ class MultiViewCanvas(QWidget):
         # Retain the settings handle rather than looking through parent() at exit.
         self._layout_settings = getattr(parent, 'settings', None)
         self._docks = {}
+        self._grid_timer = QTimer(self)
+        self._grid_timer.setSingleShot(True)
+        self._grid_timer.timeout.connect(self._balance_docks)
         self._before_focus = None
         self.ax3d, c3, card3, self.title_3d, b3 = self._make_card("3D 原始高度", '3d', '3D')
         self.ax_xy, cxy, cardxy, self.title_xy, bxy = self._make_card("XY 俯视分布", None, 'XY')
@@ -422,6 +425,15 @@ class MultiViewCanvas(QWidget):
             except (TypeError, RuntimeError):
                 self.reset_layout()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._grid_timer.start(30)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, '_grid_timer'):
+            self._grid_timer.start(50)
+
     def _layout_cards(self):
         self.setMinimumHeight(0)
 
@@ -445,11 +457,20 @@ class MultiViewCanvas(QWidget):
         QTimer.singleShot(0, self._balance_docks)
 
     def _balance_docks(self):
-        if getattr(self, '_keep_restored_layout', False):
-            self._keep_restored_layout = False
-            return
+        # Equalize only a complete two-by-two grid. Leave custom splits,
+        # tabbed, hidden and floating panels untouched.
         if self.focused_view is None and not getattr(self.parent(), '_window_destroyed', False):
-            docks=list(self._docks.values())
+            docks = list(self._docks.values())
+            if len(docks) != 4 or any(d.isHidden() or d.isFloating() or
+                    self.dock_host.tabifiedDockWidgets(d) for d in docks):
+                return
+            docks.sort(key=lambda d: (d.x(), d.y()))
+            left = sorted(docks[:2], key=lambda d: d.y())
+            right = sorted(docks[2:], key=lambda d: d.y())
+            if (left[0].x() != left[1].x() or right[0].x() != right[1].x()
+                    or left[0].x() == right[0].x()):
+                return
+            docks = [left[0], right[0], left[1], right[1]]
             half_w=max(1,self.dock_host.width()//2)
             half_h=max(1,self.dock_host.height()//2)
             self.dock_host.resizeDocks(docks[:2], [half_w,half_w], Qt.Orientation.Horizontal)
@@ -463,6 +484,7 @@ class MultiViewCanvas(QWidget):
         if not visible and sum(not d.isHidden() for d in self._docks.values()) <= 1:
             return
         dock.setVisible(visible)
+        self._grid_timer.start(30)
 
     def float_view(self, view):
         if self.focused_view is not None:
@@ -490,6 +512,7 @@ class MultiViewCanvas(QWidget):
                 dock.setVisible(key == view)
         else:
             self._before_focus=None
+            self._grid_timer.start(30)
         for key,button in self.focus_buttons.items():
             restore=view == key
             bind_icon(button, lambda value=restore: focus_icon(value))
@@ -503,6 +526,7 @@ class MultiViewCanvas(QWidget):
         self.set_focused_view(None if self.focused_view == view else view)
 
     def shutdown_layout(self):
+        self._grid_timer.stop()
         self.dock_drag.finish(cancel=True)
         settings=self._layout_settings
         if settings is not None:

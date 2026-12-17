@@ -15,7 +15,10 @@ class AnalysisMixin(AnalysisCore):
         if frame is None or not info.get('mapped_point_frame'):
             raise ValueError('请先在主控导入 XYZ 点表并应用列映射。')
         is_height_matrix = allow_height_matrix and bool(info.get('height_matrix'))
-        if (info.get('input_semantics') != 'xyz_physical' and not is_height_matrix) or (info.get('mapped_xyz_derived') and not allow_processed):
+        # The generic fitting host consumes the mapped millimetre frame, including
+        # calibrated Pixel XY. Raw-only consumers retain their source restrictions.
+        if not allow_processed and ((info.get('input_semantics') != 'xyz_physical'
+                                     and not is_height_matrix) or info.get('mapped_xyz_derived')):
             raise ValueError('请使用各轴为实际长度的原始 XYZ 点表及原始坐标列。')
         if info.get('sampled') and not is_height_matrix and not allow_processed:
             raise ValueError('当前导入已抽样，可能遗漏侧壁点。请使用完整 XYZ 点表。')

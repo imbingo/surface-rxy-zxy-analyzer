@@ -75,3 +75,7 @@ rows = job.records["single"]["source_indices"]
 - JSON 为指标报告。每层 metrics 是原始分析指标，displayed 和 judgment 使用显示面型。坐标和 Mean Z 用 mm，PV、TTV、RMS、3σ 用 µm，角度用 µrad。source_indices 是去除无效值之前的零基数据行索引，跳过表头和空行。点数组及膜厚匹配明细保留在 Python 结果中。
 - 此入口只输出 JSON，不执行桌面 CSV、PNG 或导出归零设置。矩阵、仪器格式、公式、手动删除、图像定位、智能抓面、VIG 和三维工作流继续走桌面流程。引擎未替换现有双击入口。
 - 改动后先运行 `python -m pytest -q tests/test_recipe_engine.py tests/test_headless_core.py`。测试包含真实主窗口与禁用 Qt 的子进程。
+
+### V5.2.0 试用升级检查
+
+试用期保留 `RELEASE_CHANNEL = "trial"`，正式发布前核对版本与渠道、窗口显示和安装包来源。主程序不再内置试用 VIG。升级时只清理安装目录下的 `trial_modules`，保留用户扩展目录。验收时模拟旧目录残留，确认升级后只从正常模块目录加载 vig-image。仅装过随包试用 VIG 的用户需要另装正式扩展。

@@ -46,7 +46,7 @@ LABELS = {key + suffix: label + '·' + region
 STATE = 'vig-automation.json'
 CACHE = ('snapshot.json', 'snapshot.npz')
 DEFAULT_GAP_TOLERANCE_UM = 500.0
-SOURCE_REPORT_VERSION = 4
+SOURCE_REPORT_VERSION = 5
 VIG_ZLOW_SCHEMA_VERSION = 2
 
 
@@ -125,8 +125,9 @@ def stage_dependencies(stage):
 
 
 def reports_current(state):
-    return bool(state.get('reports_included') and
-                state.get('source_report_version',0)>=SOURCE_REPORT_VERSION)
+    # v5 adds only image-plane Z. Thickness-only archives remain valid at v4.
+    required = SOURCE_REPORT_VERSION if any(k in VIG_STAGES for k in state.get('done', {})) else 4
+    return bool(state.get('reports_included') and state.get('source_report_version', 0) >= required)
 
 
 def report_recipe_bindings(entries,state,plans,angle_recipes):
@@ -210,6 +211,11 @@ def changed_stages(state, changed, plans, tolerance, config, zero_xy, angle_reci
             if _three_source_has_z_down(state, stage, folder):
                 dirty.add(stage)
         if stage in VIG_STAGES:
+            # Rebuild the dedicated PNG as well as the CSV on the next VIG run.
+            if (config is not None and state.get('reports_included')
+                    and state.get('source_report_version', 0) < SOURCE_REPORT_VERSION
+                    and info.get('vig_summary') and 'z_um' not in info['vig_summary']):
+                dirty.add(stage)
             z_role = ZLOW_ROLES[stage]
             if z_role in changed:
                 dirty.add(stage)
@@ -584,6 +590,7 @@ def execute_stage(job, files, output, progress):
             })
             plane = result.get('plane') or {}
             vig_summary = dict(
+                z_um=-float(plane['z']) * 1e6 if 'z' in plane else None,
                 rx_urad=float(plane.get('rx', 0.0)) * 1e6,
                 ry_urad=float(plane.get('ry', 0.0)) * 1e6,
                 rms_um=float(plane.get('rms', 0.0)) * 1e6,
@@ -1039,7 +1046,13 @@ def checkpoint_stages(
                                 tag = 'VIG像面(-image口径)'
                                 if tag not in note and 0 <= q_col < len(body[idx]):
                                     body[idx][q_col] = f'{note}；{tag}' if note else tag
-                    summary_rows = body
+                    # Keep cached single-layer rows in their original schema.
+                    summary_rows = [row[:] for row in body]
+                    header.append('VIG Z (µm)')
+                    for index, row in enumerate(body):
+                        entry = archived[index] if index < len(archived) else None
+                        plane = ((entry.result or {}).get('metadata') or {}).get('plane') if entry and entry.role in VIG_STAGES else None
+                        row.append(-float(plane['z']) * 1e6 if plane and 'z' in plane else '')
                     with summary_csv_path.open('w', encoding='utf-8-sig', newline='') as fh:
                         writer = csv.writer(fh)
                         writer.writerow(header)
@@ -1088,7 +1101,7 @@ def checkpoint_stages(
                 with summary_csv_path.open('a', encoding='utf-8', newline='') as summary:
                     row += 1
                     csv.writer(summary).writerow((row, LABELS[angle_stage], '',
-                        angles['rx_urad'], angles['ry_urad'], '', '', '', '', '', '独立拟合角度差'))
+                        angles['rx_urad'], angles['ry_urad'], '', '', '', '', '', '独立拟合角度差', ''))
             for gap in THREE_STAGES:
                 if gap in state['done']:
                     attachments.extend((cache_member(gap, n), cache / gap / n) for n in CACHE)

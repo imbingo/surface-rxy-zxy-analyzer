@@ -130,3 +130,13 @@ def test_saved_layout_survives_reparent_and_temporary_focus(tmp_path):
     finally:
         second.shutdown_layout();page.close();page.deleteLater();owner.deleteLater()
         QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete);app.processEvents()
+
+
+def test_quadrants_rebalance_on_resize_and_focus_restore(canvas):
+    for width, height in [(1040, 642), (951, 577), (1211, 754)]:
+        canvas.resize(width,height)
+        canvas.set_focused_view('XY')
+        canvas.set_focused_view(None)
+        QTest.qWait(180)
+        sizes = [(dock.width(), dock.height()) for dock in canvas._docks.values()]
+        assert np.ptp(sizes, axis=0).max() <= 2, sizes

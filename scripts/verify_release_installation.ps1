@@ -62,7 +62,13 @@ if (Test-Path -LiteralPath (Join-Path $Install 'SurfaceRxyZxyAnalyzer.exe')) { t
 if ($PreviousSetup) {
     Install-Package $PreviousSetup (Join-Path $WorkRoot 'previous-install.log')
     Assert-Data
+    $TrialDir = Join-Path $Install 'trial_modules\vig-image'
+    New-Item -ItemType Directory -Path $TrialDir -Force | Out-Null
+    '{}' | Set-Content -LiteralPath (Join-Path $TrialDir 'extension.json')
     Install-Package $Setup (Join-Path $WorkRoot 'upgrade-install.log')
+    if (Test-Path -LiteralPath (Join-Path $Install 'trial_modules')) {
+        throw 'Upgrade left the old trial module override in place'
+    }
     Assert-Data
     Check-Installed 'upgraded'
     Uninstall-Package

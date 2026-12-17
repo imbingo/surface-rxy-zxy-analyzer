@@ -36,6 +36,7 @@ def _check_feature_removal():
     from PyQt6.QtWidgets import QApplication, QWidget
     from .alignment import Feature
     from .module import GenericPlaneFitModule
+    from .multisurface import prepare
 
     class RemovalCheckHost:
         @staticmethod
@@ -60,9 +61,39 @@ def _check_feature_removal():
         points = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
         for name in ('A', 'B'):
             feature = Feature('平面', 'check', points.mean(axis=0), np.array([0., 0., 1.]), points)
-            module.records[name] = dict(geometry=feature, snapshot={'xyz': points},
+            module.records[name] = dict(geometry=feature, snapshot={'xyz': points}, surface=prepare(points),
                                         fit=None, scope='当前有效点')
         module.refresh(select='A')
+        module.table.selectAll()
+        module.view.setCurrentText('多面形貌')
+        module.layers.canvas.draw()
+        if len(module.layers.items) != 2 or len(module.layers.ax.collections) != 2:
+            raise ValueError('多面形貌叠加异常。')
+        layers = module.layers
+        layers.scope.setCurrentIndex(1)
+        layers.scale.set_config(dict(mode='custom', min=-2., max=2., cmap='viridis'), emit=True)
+        layers.canvas.draw()
+        if not np.allclose(layers.fig.axes[-1].get_ylim(), (-2., 2.)):
+            raise ValueError('独立色标范围异常。')
+        layers.layer.setCurrentIndex(1)
+        if layers.scale.config()['mode'] != 'auto':
+            raise ValueError('图层之间的色标设置未隔离。')
+        layers.layer.setCurrentIndex(0)
+        layers.color.setCurrentIndex(2)
+        if layers.scale.config()['mode'] != 'auto':
+            raise ValueError('高度与残差色标单位混用。')
+        layers.color.setCurrentIndex(0)
+        if layers.scale.config()['cmap'] != 'viridis':
+            raise ValueError('图层色图恢复异常。')
+        layers.scope.setCurrentIndex(0)
+        for view, height in ((5, 0), (6, 1), (3, 2), (4, 0)):
+            layers.section.setCurrentIndex(view)
+            layers.height_mode.setCurrentIndex(height)
+            layers.canvas.draw()
+            if len(layers.fig.axes[1].collections) != 2:
+                raise ValueError('多面形貌投影图层丢失。')
+        module.view.setCurrentIndex(0)
+        module.table.selectRow(0)
         module.sources[0].setCurrentText('A')
         module.origin.setCurrentText('A')
         module.build_frame()
