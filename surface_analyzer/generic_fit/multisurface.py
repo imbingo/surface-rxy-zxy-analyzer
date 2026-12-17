@@ -1,4 +1,7 @@
-"""Bounded previews of measured surfaces in their original write coordinates."""
+"""Bounded previews of measured surfaces in the active measurement frame."""
+from concurrent.futures import ThreadPoolExecutor, CancelledError
+from threading import Event
+from PyQt6.QtCore import QTimer
 import numpy as np
 from matplotlib import colormaps
 from surface_analyzer.color_scale_widget import ColorScaleButton
@@ -110,10 +113,40 @@ def projection_height(surface, offset_mm, display_mode, gain, expansion):
     return z+offset_mm+(gain-1)*residual-expansion
 
 
+_preview_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="surface-frame")
+
+
+def aligned_surfaces(clouds, origin, basis, cancel):
+    """Rebuild from the written points, never from pre-binned or converted previews."""
+    def check():
+        if cancel.is_set():
+            raise CancelledError()
+
+    result = {}
+    for name, xyz in clouds.items():
+        check()
+        local = np.empty(xyz.shape, dtype=float)
+        for start in range(0, len(xyz), 65536):
+            check()
+            block = slice(start, start+65536)
+            local[block] = (xyz[block]-origin) @ basis.T
+        result[name] = prepare(local, check)
+        del local
+    return result
+
+
 class MultiSurface(QWidget):
     def __init__(self, host, combo, spin):
         super().__init__()
         self.items = {}
+        self.frame_key = None
+        self.frame_label = '主控写入坐标'
+        self.pending = None
+        self.signature = None
+        self.poll = QTimer(self)
+        self.poll.setInterval(60)
+        self.poll.timeout.connect(self.finish_frame)
+        self.coordinate_label = QLabel(self.frame_label)
         self.settings = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -167,6 +200,7 @@ class MultiSurface(QWidget):
         self.height_mode.setToolTip('实际高度含图层 Z 设置。跟随 3D 额外应用起伏放大和展开。')
         self.coord = number(bar, '', -1e6, 1e6, ' mm', self.draw)
         bar.addStretch()
+        layout.addWidget(self.coordinate_label)
         self.fig = Figure(figsize=(7, 5))
         self.canvas = host.make_canvas(self.fig)
         layout.addWidget(self.canvas, 1)
@@ -185,12 +219,81 @@ class MultiSurface(QWidget):
         self.configs[self.color.currentIndex(), name] = config.copy()
         self.draw()
 
-    def bind(self, records, shown):
+    def bind(self, records, shown, frame=None):
+        sources = {n: records[n] for n in shown if records[n].get('snapshot') is not None
+                   and records[n]['geometry'].kind in ('平面', '测点集')}
+        self.indices = {n: i for i, n in enumerate(records)}
+        key = None
+        if frame is not None:
+            origin = np.array(frame['origin'], dtype=float)
+            basis = np.array(frame['basis'], dtype=float)
+            key = (frame['name'], origin.tobytes(), basis.tobytes())
+        if key != self.frame_key:
+            # Do not carry an absolute Z override or section into another frame.
+            self.settings.clear()
+            self.configs.clear()
+            self.coord.setValue(0)
+            self.frame_key = key
+        self.frame_label = '工件坐标系 · '+key[0] if key else '主控写入坐标'
+        signature = (key, tuple((n, id(r['snapshot']['xyz'])) for n, r in sources.items()))
+        if self.pending is not None:
+            if self.signature == signature:
+                return
+            self.pending[1].set()
+            self.pending[0].cancel()
+            self.poll.stop()
+            self.pending = None
+        if self.signature != signature:
+            self.coordinate_label.setText(self.frame_label)
+            self.coordinate_label.setToolTip('')
+        if not key:
+            self.signature = signature
+            self.show_surfaces(records, shown)
+            return
+        if self.signature == signature:
+            self.draw()
+            return
+        self.signature = signature
+        clouds = {n: r['snapshot']['xyz'] for n, r in sources.items()}
+        cancel = Event()
+        if sum(map(len, clouds.values())) > 8000:
+            future = _preview_worker.submit(aligned_surfaces, clouds, origin, basis, cancel)
+            self.pending = (future, cancel)
+            self.show_surfaces({}, [])
+            self.poll.start()
+        else:
+            try:
+                self.apply_aligned(aligned_surfaces(clouds, origin, basis, cancel))
+            except Exception as exc:
+                self.signature = None
+                self.show_surfaces({}, [])
+                self.info.setText(f'坐标转换失败，请重新选择图层。{exc}')
+
+    def finish_frame(self):
+        if self.pending is None or not self.pending[0].done():
+            return
+        self.poll.stop()
+        future, _ = self.pending
+        self.pending = None
+        try:
+            self.apply_aligned(future.result())
+        except Exception as exc:
+            self.signature = None
+            self.info.setText(f'坐标转换失败，请重新选择图层。{exc}')
+
+    def apply_aligned(self, surfaces):
+        skipped = [n for n, surface in surfaces.items() if surface is None]
+        if skipped:
+            self.coordinate_label.setText(self.frame_label + f' · {len(skipped)} 层无法投影')
+        self.coordinate_label.setToolTip('XY 分布退化：' + '、'.join(skipped) if skipped else '')
+        records = {n: dict(surface=s) for n, s in surfaces.items()}
+        self.show_surfaces(records, list(records))
+
+    def show_surfaces(self, records, shown):
         self.configs = {k: v for k, v in self.configs.items()
                         if k[1] is None or (k[1] in records and
                             (k[1] not in self.items or records[k[1]].get('surface') is self.items[k[1]]))}
         old = self.layer.currentText()
-        self.indices = {n: i for i, n in enumerate(records)}
         self.items = {n: records[n]['surface'] for n in shown if records[n].get('surface')}
         self.settings = {n: v for n, v in self.settings.items()
                          if n in records and records[n].get('surface') is v[0]}
@@ -242,6 +345,10 @@ class MultiSurface(QWidget):
             control.setEnabled(bool(self.items))
         if not self.items:
             ax.set_axis_off()
+            if self.pending is not None:
+                self.info.setText('正在按当前工件坐标系重算各层形貌…')
+                self.canvas.draw_idle()
+                return
             self.info.setText('请在左侧选择有二维 XY 分布的测点集或平面，Ctrl 可多选。')
             self.canvas.draw_idle()
             return
@@ -334,7 +441,7 @@ class MultiSurface(QWidget):
             line.grid(alpha=.2)
             if not line.has_data():
                 line.text(.5, .5, '截面超出范围', transform=line.transAxes, ha='center')
-        self.info.setText(f'共 {len(layers)} 层 · 主控写入坐标 · 独立一阶去倾斜 · 网格预览，截面取邻近格点。'
+        self.info.setText(f'共 {len(layers)} 层 · 独立一阶去倾斜 · 网格预览，截面取邻近格点。'
                           'Z 设置仅在此视图生效，展开和放大不参与统计。')
         if projections:
             sampled = any(s['count'] > len(s['preview']) for _, s, _ in layers)

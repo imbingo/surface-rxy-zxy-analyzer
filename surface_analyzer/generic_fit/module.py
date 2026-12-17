@@ -1085,7 +1085,7 @@ class GenericPlaneFitModule:
         self._frame_display = None
         drawing_frame = self.frame or (getattr(self, 'draft_frame', None) if self.workflow.currentIndex()==1 else None)
         if multi:
-            self.layers.bind(self.records, shown)
+            self.layers.bind(self.records, shown, self.frame)
             return
         if drawing_frame:
             basis = np.eye(3) if converted_view else drawing_frame['basis']

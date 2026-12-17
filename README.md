@@ -1,5 +1,9 @@
 # Surface Rxy ZXY Analyzer
 
+**[做之前必读 · 每次更新先确定试用或正式发布](AGENTS.md)**
+
+[开发与 Agent 快速接手](docs/PROJECT_OVERVIEW.md) · [按功能查代码和测试](docs/MODULE_MAP.md) · [计量公式与单位](docs/ALGORITHMS.md)
+
 <!-- downloads:start -->
 ## 最新版 Windows 安装包
 

@@ -6,8 +6,8 @@ from pathlib import Path
 
 
 APP_VERSION = "V5.2.0"
-RELEASE_CHANNEL = "stable"
-DISPLAY_VERSION = APP_VERSION
+RELEASE_CHANNEL = "trial"
+DISPLAY_VERSION = APP_VERSION + (" 试用版" if RELEASE_CHANNEL == "trial" else "")
 SOURCE_BASE_VERSION = "V3.9.3"
 
 

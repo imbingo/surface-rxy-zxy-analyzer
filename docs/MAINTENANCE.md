@@ -1,8 +1,14 @@
 # 维护与发布
 
+**[做之前必读 · 每次更新先确定试用或正式发布](../AGENTS.md)**
+
+需要 EXE 时默认快速试用，只有明确要求正式发布才允许勾选 Publish。当前 Windows release 手动运行即使不勾选 Publish 也会执行完整验收。快速流程尚未接入时，使用不发布模式并说明耗时差异。文档规定的目标时间不代表现有工作流已经达到。
+
 日常使用 Change checks、Nightly Windows regression、Windows release。产品版本继续由 surface_analyzer/version.py 管理。无需为每次更新复制 YAML。
 
 ## 日常开发
+
+接手任务先看[项目概览](PROJECT_OVERVIEW.md)和[模块地图](MODULE_MAP.md)。变更完成后按 [AGENTS.md](../AGENTS.md) 同步相应说明，并用当前分支核验相对链接、测试文件和示例命令。
 
 向 main 提交 PR，更新 PR 时自动取消旧的检查。直接推 main 仍有旧专项检查，新流程依靠 PR 和每晚回归，避免合并后再重复一遍。手动运行 Change checks 可随时跑完整测试。只有发布脚本、安装配置等改动的 PR 才额外试装，PR 无发布权限。
 
@@ -20,7 +26,7 @@ python scripts/ci_plan.py --run --full
 
 每天香港时间 02:27 计划全量运行，实际开始时间以 GitHub 排队为准。按文件从耗时最长开始，依次放入预计耗时最短的组，最多六组。首轮参考 Actions 49129356991 各文件日志时间差，后续优先读取成功的 main 全量运行缓存。缓存只包含耗时，不能跳过任何测试。新文件按 15 秒预估。检查摘要列出范围与估时，各组上传 results.xml、耗时和截图，日志列出最慢的 15 项。单测试 240 秒上限，Windows 测试任务 35 分钟上限。若某一文件长期拖慢整组，先拆该测试文件，再调整并行数。
 
-## 正式发布
+## 完整验收与正式发布
 
 1. 在 main 上打开 Windows release → Run workflow。默认不发布，生成试装附件。要正式发布，在启动时勾选 Publish 并填写说明。两个模式均完整回归。试装和正式运行分别编号，不跨运行复用二进制。
 2. 同一轮内回归与打包并行。Windows 执行真实界面截图、打包自检、全新安装、覆盖 GitHub Latest 主包、卸载及用户数据保留验证。缺少旧包或其 SHA-256 会停止。附件 candidate 含主程序、VIG、清单和报告。下载后再次核验版本、来源、构建号、两份安装包散列及验收结果。
@@ -69,3 +75,7 @@ rows = job.records["single"]["source_indices"]
 - JSON 为指标报告。每层 metrics 是原始分析指标，displayed 和 judgment 使用显示面型。坐标和 Mean Z 用 mm，PV、TTV、RMS、3σ 用 µm，角度用 µrad。source_indices 是去除无效值之前的零基数据行索引，跳过表头和空行。点数组及膜厚匹配明细保留在 Python 结果中。
 - 此入口只输出 JSON，不执行桌面 CSV、PNG 或导出归零设置。矩阵、仪器格式、公式、手动删除、图像定位、智能抓面、VIG 和三维工作流继续走桌面流程。引擎未替换现有双击入口。
 - 改动后先运行 `python -m pytest -q tests/test_recipe_engine.py tests/test_headless_core.py`。测试包含真实主窗口与禁用 Qt 的子进程。
+
+### V5.2.0 试用升级检查
+
+试用期保留 `RELEASE_CHANNEL = "trial"`，正式发布前核对版本与渠道、窗口显示和安装包来源。主程序不再内置试用 VIG。升级时只清理安装目录下的 `trial_modules`，保留用户扩展目录。验收时模拟旧目录残留，确认升级后只从正常模块目录加载 vig-image。仅装过随包试用 VIG 的用户需要另装正式扩展。

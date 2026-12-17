@@ -628,3 +628,47 @@ def test_zygo_pixel_xy_write_plane_and_cloud(workspace, tmp_path):
         cloud = module.records['Zygo'+kind]['snapshot']['xyz']
         assert len(cloud) == width*height
         np.testing.assert_allclose(cloud, w.df_raw[['X','Y','Z']].to_numpy()[w.active_idx])
+
+
+def test_multisurface_frame_switch(workspace, tmp_path):
+    app, window, module = workspace
+    x, y = np.indices((101, 101)).reshape(2, -1)
+    add_points(app, window, module, tmp_path, 'A', np.c_[x, y, .02*x+.03*y])
+    layers = module.layers
+    original = module.records['A']['snapshot']['xyz'].copy()
+    basis = np.array([[0, 1, 0], [-.8, 0, .6], [.6, 0, .8]])
+    frame = dict(name='F', origin=[0, 0, 0], basis=basis)
+    layers.bind(module.records, ['A'], frame)
+    frame['origin'] = [3, 4, 5]
+    layers.bind(module.records, ['A'], frame)
+    deadline = time.monotonic()+15
+    while layers.pending:
+        assert time.monotonic()<deadline
+        app.processEvents()
+        time.sleep(.01)
+    expected = (original-frame['origin']) @ basis.T
+    np.testing.assert_allclose(layers.items['A']['preview'], expected)
+    assert 'F' in layers.coordinate_label.text()
+    layers.bind(module.records, ['A'])
+    np.testing.assert_array_equal(layers.items['A']['preview'], original)
+
+
+def test_old_trial_cannot_override_vig(tmp_path, monkeypatch):
+    import json
+    import sys
+    import surface_analyzer.module_extensions as me
+    root = tmp_path/'installed'
+    monkeypatch.setattr(me, 'module_extension_root', lambda: root)
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    monkeypatch.setattr(sys, 'executable', str(tmp_path/'app.exe'))
+    for base in (root, tmp_path/'trial_modules'):
+        folder = base/'vig-image'
+        folder.mkdir(parents=True)
+        (folder/'__init__.py').touch()
+        (folder/'extension.json').write_text(json.dumps(dict(
+            id='vig-image', name='VIG', version='1.0.0', api_version=me.API_VERSION,
+            minimum_app_version='V5.0.0', entrypoint='__init__.py')))
+    entry, = me.ModuleExtensionRegistry().entries()
+    assert entry['path'] == root/'vig-image' and entry['status'] == 'ready'
+    (root/'vig-image'/'extension.json').unlink()
+    assert not me.ModuleExtensionRegistry().entries()
