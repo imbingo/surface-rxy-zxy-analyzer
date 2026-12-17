@@ -1004,3 +1004,51 @@ def compute_vig_image(
         'matched_reference_indices': ref_indices[valid_input][valid],
         'valid_result_indices': np.flatnonzero(valid),
     }
+
+
+DEFAULT_OPTICS = dict(D1=100., D2=100., D3=100., Ek=5000., V1=0., V2=-3685., V3=0.,
+                      radii_um=[0.,2.,5.,10.,15.,20.,25.])
+_compute_default = compute_vig_image
+
+def validate_optics(values=None):
+    result = deepcopy(DEFAULT_OPTICS)
+    if values:
+        if set(values)-set(result):
+            raise ValueError('未知电子光学参数')
+        result.update(deepcopy(values))
+    for key in ('D1','D2','D3','Ek','V1','V2','V3'):
+        result[key] = float(result[key])
+        if not np.isfinite(result[key]):
+            raise ValueError('参数必须为有限数值')
+    if min(result[k] for k in ('D1','D2','D3','Ek')) <= 0 or result['Ek']+result['V1']<=0:
+        raise ValueError('孔径和入射动能必须为正，Ek+V1 必须大于零')
+    r = np.asarray(result['radii_um'],dtype=float)
+    if r.ndim!=1 or not 3<=len(r)<=64 or not np.isfinite(r).all() or r[0]!=0 or np.any(np.diff(r)<=0):
+        raise ValueError('追迹半径需要 3～64 个递增数值，首项为 0')
+    if r[-1]>=min(result[k] for k in ('D1','D2','D3'))/2:
+        raise ValueError('追迹半径必须小于最小孔径的一半')
+    result['radii_um']=r.tolist()
+    return result
+
+def compute_vig_image(*args, optical_parameters=None, **kwargs):
+    """Bind a complete private engine namespace for each calculation."""
+    import types
+    config=validate_optics(optical_parameters)
+    env=globals().copy()
+    for key in ('D1','D2','D3'):
+        env[key]=globals()[key] if config[key]==DEFAULT_OPTICS[key] else config[key]*1e-6
+    for key in ('Ek','V1','V2','V3'):
+        env[key]=config[key]
+    env['R0_RANGE']=R0_RANGE.copy() if config['radii_um']==DEFAULT_OPTICS['radii_um'] else np.array(config['radii_um'])*1e-6
+    env['_CS_DESIGN']=np.column_stack((env['R0_RANGE'],env['R0_RANGE']**3))
+    env['_CS_PINV_T']=np.linalg.pinv(env['_CS_DESIGN']).T
+    for name, value in list(env.items()):
+        if isinstance(value, types.FunctionType) and value.__globals__ is globals():
+            clone=types.FunctionType(value.__code__,env,value.__name__,value.__defaults__,value.__closure__)
+            clone.__kwdefaults__=value.__kwdefaults__
+            env[name]=clone
+    env['_trace_rays_batch'].__defaults__=(None,config['Ek'],False)
+    env['_image_traces_batch'].__defaults__=(None,config['Ek']+config['V1'])
+    result=env['_compute_default'](*args,**kwargs)
+    result['optical_parameters']=config
+    return result

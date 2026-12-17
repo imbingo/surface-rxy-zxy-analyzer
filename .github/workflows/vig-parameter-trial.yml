@@ -1,0 +1,45 @@
+name: VIG parameter trial setup
+on:
+  push:
+    branches: [codex/vig-parameters-trial]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      QT_QPA_PLATFORM: offscreen
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Import extension and verify calculation
+        run: python scripts/check_vig_parameter_trial.py
+      - name: Build extension Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup --yes --no-progress }
+          & $iscc /DExtensionVersion=1.5.1 installer/VigImageExtension.iss
+          if ($LASTEXITCODE) { throw 'Inno Setup failed' }
+          Rename-Item release/SurfaceAnalyzer_VigImageExtension_Setup_V1.5.1.exe SurfaceAnalyzer_VigImageExtension_Setup_V1.5.1_Trial.exe
+      - name: Install and verify deployed extension
+        shell: pwsh
+        run: |
+          $setup = Resolve-Path release/SurfaceAnalyzer_VigImageExtension_Setup_V1.5.1_Trial.exe
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+          if ($p.ExitCode) { throw 'Trial setup installation failed' }
+          $env:VIG_TRIAL_INSTALLED = "$env:LOCALAPPDATA\SurfaceRxyZxyAnalyzer\module_extensions\vig-image"
+          python scripts/check_vig_parameter_trial.py
+          if ($LASTEXITCODE) { throw 'Installed calculation check failed' }
+          Get-FileHash $setup -Algorithm SHA256 | Format-List | Out-File release/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VIG-Image-1.5.1-Trial-Setup
+          path: release/*
+          retention-days: 30

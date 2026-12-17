@@ -25,7 +25,7 @@ from surface_analyzer import APP_VERSION
 from surface_analyzer.theme import is_dark
 from surface_analyzer.workers import TaskCancelled
 
-from .engine import compute_vig_image, reuse_thickness_inputs
+from .engine import compute_vig_image, reuse_thickness_inputs, validate_optics, DEFAULT_OPTICS
 from .matching_diagnostics import format_diagnostic
 
 _EXTENSION_MANIFEST = json.loads(
@@ -113,6 +113,9 @@ class VigImageModule:
         group_z_low = self._group("4. low 表面高度 z_low（可选，留空自动用三层 Z-Down）")
         self._slot_row(group_z_low, 'z_low', 'z_low')
         layout.addWidget(group_z_low)
+        optical_button = QPushButton("电子光学参数…")
+        optical_button.clicked.connect(self.edit_optics)
+        layout.addWidget(optical_button)
         group_calc = self._group("5. 计算")
         row = QHBoxLayout()
         row.addWidget(QLabel("XY 匹配容差 (mm)"))
@@ -369,11 +372,56 @@ class VigImageModule:
         self.on_idle()
         self.host.refresh_module_chrome()
 
+    def optics(self):
+        return validate_optics(json.loads(self.host.settings_value('optical_parameters', json.dumps(DEFAULT_OPTICS))))
+
+    def edit_optics(self):
+        dialog=QDialog()
+        dialog.setWindowTitle('电子光学参数 · 试用')
+        layout=QVBoxLayout(dialog)
+        controls={}
+        current=self.optics()
+        labels=dict(D1='上孔径 (µm)', D2='中孔径 (µm)', D3='下孔径 (µm)', Ek='入射能量 (eV)', V1='上电压 (V)', V2='中电压 (V)', V3='下电压 (V)')
+        for key,label in labels.items():
+            row=QHBoxLayout()
+            row.addWidget(QLabel(label))
+            control=QDoubleSpinBox()
+            control.setDecimals(4)
+            control.setRange(-1000000,1000000)
+            control.setValue(current[key])
+            row.addWidget(control)
+            controls[key]=control
+            layout.addLayout(row)
+        layout.addWidget(QLabel('追迹半径 (µm)，逗号分隔'))
+        radii=QPlainTextEdit(', '.join(map(str,current['radii_um'])))
+        radii.setMaximumHeight(60)
+        layout.addWidget(radii)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel|QDialogButtonBox.StandardButton.RestoreDefaults)
+        def restore():
+            for key,control in controls.items(): control.setValue(DEFAULT_OPTICS[key])
+            radii.setPlainText(', '.join(map(str,DEFAULT_OPTICS['radii_um'])))
+        buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(restore)
+        def accept():
+            try:
+                config={key:control.value() for key,control in controls.items()}
+                config['radii_um']=[float(v.strip()) for v in radii.toPlainText().replace('，',',').split(',')]
+                config=validate_optics(config)
+            except (ValueError,TypeError) as exc:
+                QMessageBox.warning(dialog,'参数错误',str(exc))
+                return
+            self.host.set_setting('optical_parameters',json.dumps(config))
+            self._invalidate_result()
+            dialog.accept()
+        buttons.accepted.connect(accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
     def compute_snapshot(self, records, config, progress=lambda value,text: None, check_cancel=lambda: None):
         thickness = {key: (records[key] if config['electrodes'][key]['mode'] == 'file'
                     else config['electrodes'][key]['value_um']) for key in ('up','mid','low')}
         payload = compute_vig_image(records['two'], records['three'], thickness,
-            tolerance_mm=config['calculation']['tolerance_mm'], progress=progress, check_cancel=check_cancel,
+            optical_parameters=config['calculation'].get('optical_parameters'), tolerance_mm=config['calculation']['tolerance_mm'], progress=progress, check_cancel=check_cancel,
             z_low=records.get('z_low'))
         return self._trace_payload(payload, records)
 
@@ -428,13 +476,14 @@ class VigImageModule:
         diagnostic_state={}
         self.on_idle()
 
+        optical_snapshot = self.optics()
         def task(progress, cancel_event):
             def check_cancel():
                 if cancel_event.is_set():
                     raise TaskCancelled()
             payload = compute_vig_image(
                 self.slots['two'], self.slots['three'], thickness,
-                tolerance_mm=self.tolerance_spin.value(),
+                optical_parameters=optical_snapshot, tolerance_mm=self.tolerance_spin.value(),
                 progress=progress, check_cancel=check_cancel,
                 diagnostic_callback=lambda value:diagnostic_state.update(value=value),
                 z_low=self.slots.get('z_low'))
@@ -715,6 +764,7 @@ class VigImageModule:
             f"# 阶段点数: {json.dumps(payload.get('stage_counts', {}), ensure_ascii=False)}",
             f"# 点位追溯: {json.dumps(payload.get('diagnostics', []), ensure_ascii=False)}",
             f"# 失败点数: {payload.get('n_errors', 0)}",
+            "# 电子光学参数: " + json.dumps(payload.get("optical_parameters", {}), ensure_ascii=False),
             "# 输入处理参数快照: " + json.dumps(payload.get('input_traces', {}), ensure_ascii=False, default=lambda v: v.tolist() if isinstance(v,np.ndarray) else str(v)),
             f"# 错误详情: {json.dumps(payload.get('errors', []), ensure_ascii=False)}",
             f"# Rx: {plane['rx'] * 1e6:.9g} µrad ({plane['rx'] * 1e3:.9g} mrad)",
