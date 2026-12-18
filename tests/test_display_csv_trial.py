@@ -33,3 +33,35 @@ def test_projection_colors_and_sparse_size():
     assert marker_area(10)>marker_area(10000)
     assert marker_area(10000,17)==17
     np.testing.assert_array_equal(points,before)
+
+
+def test_actual_multisurface_projection_colors(tmp_path):
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QApplication, QComboBox, QDoubleSpinBox
+    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+    from surface_analyzer.generic_fit.multisurface import MultiSurface
+    app=QApplication.instance() or QApplication([])
+    panel=MultiSurface(SimpleNamespace(make_canvas=FigureCanvasQTAgg),QComboBox,QDoubleSpinBox)
+    x,y=np.meshgrid(np.arange(6.),np.arange(5.))
+    pts=np.c_[x.ravel(),y.ravel(),(.01*x+.02*y+.001*x*y).ravel()]
+    surface=prepare(pts)
+    panel.bind({'A':dict(snapshot=dict(xyz=pts),geometry=SimpleNamespace(kind='平面'),surface=surface)},['A'])
+    panel.section.setCurrentIndex(6)
+    panel.color.setCurrentIndex(2)
+    panel.canvas.draw()
+    panels=[ax for ax in panel.fig.axes if ax is not panel.ax and ax.collections]
+    assert len(panels)>=3
+    for ax in panels:
+        scatter=ax.collections[0]
+        assert len(scatter.get_facecolors())==len(pts)
+        assert np.unique(scatter.get_facecolors(),axis=0).shape[0]>1
+    panel.point_size.setValue(25)
+    panel.draw()
+    panel.canvas.draw()
+    for ax in panel.fig.axes:
+        if ax is not panel.ax and ax.collections:
+            assert ax.collections[0].get_sizes()[0]==25
+    from pathlib import Path
+    Path('.qa').mkdir(exist_ok=True)
+    panel.fig.savefig('.qa/csv-projection-trial.png',dpi=120)
+    panel.close()
