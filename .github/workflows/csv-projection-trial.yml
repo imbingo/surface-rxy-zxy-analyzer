@@ -8,7 +8,7 @@ env:
   SURFACE_BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_id }}
 jobs:
   regression:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push'
     uses: ./.github/workflows/ci.yml
     with:
       full: true
@@ -78,6 +78,7 @@ jobs:
           name: candidate
           overwrite: true
           path: |
+            .qa/csv-projection-trial.png
             .qa/v519
             .qa/image-location
             .qa/image-location-smoke.json

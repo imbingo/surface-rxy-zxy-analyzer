@@ -41,6 +41,8 @@ def test_actual_multisurface_projection_colors(tmp_path):
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
     from surface_analyzer.generic_fit.multisurface import MultiSurface
     app=QApplication.instance() or QApplication([])
+    from matplotlib import rcParams
+    rcParams['font.sans-serif']=['Microsoft YaHei','DejaVu Sans']
     panel=MultiSurface(SimpleNamespace(make_canvas=FigureCanvasQTAgg),QComboBox,QDoubleSpinBox)
     x,y=np.meshgrid(np.arange(6.),np.arange(5.))
     pts=np.c_[x.ravel(),y.ravel(),(.01*x+.02*y+.001*x*y).ravel()]
@@ -49,7 +51,8 @@ def test_actual_multisurface_projection_colors(tmp_path):
     panel.section.setCurrentIndex(6)
     panel.color.setCurrentIndex(2)
     panel.canvas.draw()
-    panels=[ax for ax in panel.fig.axes if ax is not panel.ax and ax.collections]
+    from matplotlib.collections import PathCollection
+    panels=[ax for ax in panel.fig.axes if ax is not panel.ax and ax.collections and isinstance(ax.collections[0],PathCollection)]
     assert len(panels)>=3
     for ax in panels:
         scatter=ax.collections[0]
@@ -59,7 +62,7 @@ def test_actual_multisurface_projection_colors(tmp_path):
     panel.draw()
     panel.canvas.draw()
     for ax in panel.fig.axes:
-        if ax is not panel.ax and ax.collections:
+        if ax is not panel.ax and ax.collections and isinstance(ax.collections[0],PathCollection):
             assert ax.collections[0].get_sizes()[0]==25
     from pathlib import Path
     Path('.qa').mkdir(exist_ok=True)
