@@ -56,6 +56,8 @@ def grid_extent(shape, pitch, origin=(0., 0.)):
 def load_external_image(path, *, cancel_event=None, progress=None):
     check_task_control(cancel_event, stage='读取光学图')
     if progress: progress(10, '正在读取光学图片（仅用于定位）')
+    if Path(path).suffix.lower() == '.csv':
+        return load_gray_csv(path, cancel_event=cancel_event, progress=progress)
     from .image_decoding import decode_image
     original, decoder_note = decode_image(path, cancel_event)
     with original:
@@ -82,3 +84,57 @@ def alignment_affine(extent, *, dx=0., dy=0., angle=0., sx=1., sy=1., flip_x=Fal
     before=np.eye(3);before[:2,2]=[-cx,-cy]
     after=np.eye(3);after[:2,2]=[cx+dx,cy+dy]
     return after @ rotate @ scale @ before
+
+
+def load_gray_csv(path, *, cancel_event=None, progress=None):
+    """Read a rectangular intensity matrix with bounded memory and cancellation."""
+    import csv
+    import tempfile
+    for encoding in ('utf-8-sig', 'gb18030'):
+        try:
+            with tempfile.TemporaryFile() as spool, open(path, encoding=encoding, newline='') as stream:
+                width = height = 0
+                delimiter = None
+                for line_number, line in enumerate(stream, 1):
+                    check_task_control(cancel_event, stage='读取 CSV 灰度矩阵')
+                    if len(line) > 16_000_000:
+                        raise ValueError('CSV 单行过长')
+                    if not line.strip():
+                        if height: raise ValueError(f'第 {line_number} 行为空')
+                        continue
+                    if delimiter is None:
+                        delimiter = max((',', '\t', ';'), key=line.count)
+                    cells = next(csv.reader([line], delimiter=delimiter))
+                    try:
+                        row = np.asarray([float(v) for v in cells], dtype=np.float32)
+                        if np.isinf(row).any(): raise ValueError('无穷灰度值')
+                    except ValueError:
+                        if not height and line_number <= 128:
+                            delimiter = None
+                            continue
+                        raise ValueError(f'第 {line_number} 行不是有效灰度数值')
+                    if not height:
+                        width = len(row)
+                        if width < 2: raise ValueError('灰度矩阵至少需要两列')
+                    if len(row) != width:
+                        raise ValueError(f'第 {line_number} 行有 {len(row)} 列，应为 {width} 列')
+                    height += 1
+                    if height*width > MAX_IMAGE_PIXELS: raise ValueError('灰度矩阵超过像素上限')
+                    spool.write(row.tobytes())
+                    if progress and height % 256 == 0:
+                        progress(50, f'已读取灰度矩阵 {height:,} 行 × {width:,} 列')
+                if height < 2: raise ValueError('未找到至少 2×2 的灰度矩阵')
+                spool.flush()
+                matrix = np.memmap(spool, dtype=np.float32, mode='r', shape=(height, width))
+                try:
+                    image = Image.fromarray(matrix)
+                    image.thumbnail((TEXTURE_SIDE, TEXTURE_SIDE), Image.Resampling.LANCZOS)
+                    data = display_uint8(np.asarray(image)).copy()
+                    image.close()
+                finally:
+                    matrix._mmap.close()
+                data.flags.writeable = False
+                if progress: progress(100, f'灰度矩阵读取完成 {width}×{height}，请确认像素间距与方向')
+                return data, (width, height)
+        except UnicodeDecodeError:
+            if encoding == 'gb18030': raise ValueError('请将 CSV 另存为 UTF-8')

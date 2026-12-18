@@ -1,0 +1,128 @@
+name: CSV and projection trial Setup
+on:
+  push:
+    branches: [codex/csv-projection-trial]
+permissions:
+  contents: read
+env:
+  SURFACE_BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_id }}
+jobs:
+  regression:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true
+  build:
+    name: Windows installer and frozen acceptance
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      QT_QPA_PLATFORM: offscreen
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONIOENCODING: utf-8
+      OPTICAL_SCREENSHOTS: .qa/v519
+      IMAGE_LOCATION_SCREENSHOTS: .qa/image-location
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: CSV and projection regression
+        run: python -m pytest -q tests/test_display_csv_trial.py tests/test_optical_overlay.py tests/test_multisurface.py
+      - name: Read product version
+        run: |
+          $version = python -c "from surface_analyzer import APP_VERSION; print(APP_VERSION)"
+          if ($LASTEXITCODE -or $version -notmatch '^V\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          "PRODUCT_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Capture actual application
+        run: |
+          python scripts/preview_v519.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/preview_image_location.py
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { choco install innosetup --yes --no-progress }
+      - name: Build main and VIG installers
+        shell: pwsh
+        run: |
+          ./scripts/build_release.ps1 -Python python -SkipTests
+          ./scripts/build_module_extension.ps1 -Id vig-image
+      - name: Frozen DATX, TIFF, builtin module and dock acceptance
+        shell: pwsh
+        run: |
+          $exe = "$PWD/dist/SurfaceRxyZxyAnalyzer/SurfaceRxyZxyAnalyzer.exe"
+          $process = Start-Process $exe -ArgumentList '--check-v519', '--output-json', '".qa/v519/frozen-smoke.json"' -PassThru
+          if (!$process.WaitForExit(240000)) { & taskkill /PID $process.Id /T /F; throw 'Frozen check timed out' }
+          $process.Refresh()
+          if ($process.ExitCode -ne 0) { throw 'Frozen V5.1.9 check failed' }
+          $report = Get-Content .qa/v519/frozen-smoke.json -Raw | ConvertFrom-Json
+          if (!$report.ok -or $report.version -ne $env:PRODUCT_VERSION -or $report.source_commit -ne '${{ github.sha }}') { throw 'Frozen provenance or checks failed' }
+      - name: Frozen isolated region, dual Mark and Recipe acceptance
+        shell: pwsh
+        run: |
+          $exe = "$PWD/dist/SurfaceRxyZxyAnalyzer/SurfaceRxyZxyAnalyzer.exe"
+          $process = Start-Process $exe -ArgumentList '--check-image-location', '--output-json', '".qa/image-location-smoke.json"' -PassThru
+          if (!$process.WaitForExit(240000)) { & taskkill /PID $process.Id /T /F; throw 'Frozen optical recognition timed out' }
+          $process.Refresh()
+          if ($process.ExitCode -ne 0) { throw 'Frozen optical recognition failed' }
+          $report = Get-Content .qa/image-location-smoke.json -Raw | ConvertFrom-Json
+          if (!$report.ok -or $report.source_commit -ne '${{ github.sha }}' -or $report.version -ne $env:PRODUCT_VERSION) { throw 'Recognition frozen provenance or checks failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate
+          overwrite: true
+          path: |
+            .qa/v519
+            .qa/image-location
+            .qa/image-location-smoke.json
+            .qa/installer/*.json
+            .qa/installer/*.log
+            release/SurfaceRxyZxyAnalyzer_Setup_*
+            release/*VigImageExtension*
+            release/update_manifest.json
+          include-hidden-files: true
+          if-no-files-found: error
+
+  verify:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate
+          path: artifacts
+      - run: python3 scripts/verify_candidate.py
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: [regression, verify]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    concurrency: stable-publication
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate
+          path: artifacts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          version=$(python3 scripts/verify_candidate.py)
+          tag="v$version-build-$SURFACE_BUILD_NUMBER"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          printf '%s\n\nBuild %s · %s\n%s/actions/runs/%s\n' "$NOTES" "$SURFACE_BUILD_NUMBER" "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > notes.md
+          gh release create "$tag" artifacts/release/* artifacts/.qa/v519/*.png artifacts/.qa/image-location/*.png artifacts/.qa/v519/frozen-smoke.json artifacts/.qa/image-location-smoke.json artifacts/.qa/installer/installer-qa.json --target "$GITHUB_SHA" --title "V$version (Build $SURFACE_BUILD_NUMBER)" --notes-file notes.md --latest

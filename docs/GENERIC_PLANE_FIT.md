@@ -49,3 +49,12 @@ V5.1.9 起随主程序内置，无需单独安装扩展。旧 generic-plane-fit 
 5. 3D 网格长边最多 50 格。单层写入点数超过 6 万时，投影以 4 万个顺序抽取点加 X、Y 各 512 段的高度及残差极值绘制。该预览不保证保留全部局部细节。已抽样导入的点集仍受原采样范围限制。多面形貌 PV 取写入点的竖直残差极差，和全量回读的法向特征 PV 可能不同。
 
 实现入口为 [multisurface.py](../surface_analyzer/generic_fit/multisurface.py)。修改后运行 `python -m pytest -q tests/test_multisurface.py tests/test_generic_feature_workspace.py`，另用三层不同倾角的合成点检查视图切换、坐标不变与图层删除。
+\n
+
+## CSV 灰度与投影试用
+
+光学图文件选择支持 CSV 纯灰度矩阵，允许前置文本表头。支持 UTF-8、GB18030 编码及逗号、制表符、分号分隔。矩阵内不允许索引列、坐标轴行或非数值混排，至少 2×2；列数不齐会报错。灰度矩阵保留原始像素范围，需核对同源、方向和像素间距，不作为高度值参与计算。
+
+多面形貌 XZ、YZ、XY 投影跟随三维图的着色模式和色标范围。去倾斜残差按测点自身残差着色，坐标高度按图层高度设置后的 Z 着色，起伏放大与展开不改变着色数值。点大小 0 为自动，也可指定点面积，保持实测点和缺测空白，不新增插值点。
+
+验证入口为 tests/test_display_csv_trial.py、tests/test_optical_overlay.py、tests/test_multisurface.py。
