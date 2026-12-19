@@ -293,7 +293,8 @@ def _run_gui(input_path: str | None) -> int:
     except Exception as exc:
         startup.close(error=exc)
         splash.close()
-        log_dir = Path.home() / "AppData" / "Local" / "SurfaceRxyZxyAnalyzer" / "logs"
+        from .startup_trace import default_log_dir
+        log_dir = default_log_dir()
         try:
             log_dir.mkdir(parents=True, exist_ok=True)
             (log_dir / "startup_error.log").write_text(

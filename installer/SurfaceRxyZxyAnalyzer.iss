@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "5.2.0"
+  #define AppVersion "5.2.0.1"
 #endif
 
 #define AppName "面型及Rxy分析工具"
@@ -45,6 +45,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\trial_modules"
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "..\dist\SurfaceRxyZxyAnalyzer\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

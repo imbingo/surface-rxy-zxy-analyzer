@@ -34,4 +34,11 @@
 回归入口 tests/test_startup_diagnostics.py，覆盖阶段与异常日志、模拟阻塞堆栈、真实窗口首帧响应及扩展与旧配置。源代码启动和打包后的启动分别验证，不能用干净环境通过替代用户环境的根因确认。
 
 
-主题回归还检查到全局 setStyleSheet 会同步触发大量 StyleChange，原过滤器可能在全局重设期间对子控件再次执行 setStyleSheet。现对全局调色板及样式应用加过滤器重入保护，内容相同的全局样式不再重新设置。该问题是已发现的主线程阻塞风险，是否解释用户环境里的全部停顿仍以阶段及堆栈日志为准。
+主题回归还检查到全局 setStyleSheet 会同步触发大量 StyleChange，原过滤器可能在全局重设期间对子控件再次执行 setStyleSheet。现对全局调色板及样式应用加过滤器重入保护，内容相同的全局样式不再重新设置。
+
+**已确认的 Windows 实机根因与 V5.2.0.1 修复**：
+1. 实机 `startup-*.log` 确认在 `构建分析界面` 阶段阻塞 84.875s，堆栈指向 `app.py` 的 `_refresh_recent_files_menu()` 对历史 `recent_files` 同步调用 `Path(p).is_file()`；当其中包含断连的 SMB 共享盘或离线映射盘时触发系统长时间超时。现已移除启动期同步 `is_file()` 探测，仅展示路径并在点击打开时按需校验。
+2. 审查发现 `faulthandler.dump_traceback_later(repeat=True)` 在活跃 Python 导入期间触发超时存在 CPython 3.12 无锁遍历帧栈导致的 `SIGSEGV` 风险；现改为持有 GIL 的后台守护线程通过 `sys._current_frames()` 安全抓栈，并保留 `faulthandler.enable()` 捕获致命信号，同时限制日志目录最多保留 20 份 `startup-*.log`。
+3. 优化启动耗时：将应用级 `app.setStyleSheet` 提前至构建子控件前、合并主窗口重复 `setStyleSheet`、移除 `GapMatchCanvas` / `ParallelismCanvas` 隐藏态同步 `draw()` 与 `get_renderer()`、安装脚本 `SurfaceRxyZxyAnalyzer.iss` 覆盖安装前清理 `{app}\_internal`、`main.py` 默认设置 `OPENBLAS_NUM_THREADS=1`。
+4. 版本号规范：正式版保留三位版本号（`Vx.y.z`），四位版本号（如 `V5.2.0.1`）用于测试试用构建。回归见 `tests/test_startup_diagnostics.py`。
+

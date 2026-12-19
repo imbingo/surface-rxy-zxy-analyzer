@@ -17,9 +17,11 @@ EXECUTABLE_NAME = "SurfaceRxyZxyAnalyzer.exe"
 
 def version_tuple(version: str) -> tuple[int, int, int, int]:
     parts = version.split(".")
-    if len(parts) != 3 or any(not part.isdigit() for part in parts):
-        raise ValueError(f"Expected semantic version x.y.z, got {version!r}")
-    return int(parts[0]), int(parts[1]), int(parts[2]), 0
+    if len(parts) not in (3, 4) or any(not part.isdigit() for part in parts):
+        raise ValueError(f"Expected version x.y.z or x.y.z.n, got {version!r}")
+    if len(parts) == 3:
+        return int(parts[0]), int(parts[1]), int(parts[2]), 0
+    return int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])
 
 
 def write_version_info(path: Path, version: str) -> None:

@@ -102,12 +102,13 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         app = QApplication.instance()
         if app is not None:
             family = "Microsoft YaHei UI"
-            font_path = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts' / 'msyh.ttc'
-            if font_path.exists():
-                font_id = QFontDatabase.addApplicationFont(str(font_path))
-                loaded = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
-                if loaded:
-                    family = loaded[0]
+            if family not in QFontDatabase.families():
+                font_path = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts' / 'msyh.ttc'
+                if font_path.exists():
+                    font_id = QFontDatabase.addApplicationFont(str(font_path))
+                    loaded = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
+                    if loaded:
+                        family = loaded[0]
             app.setFont(QFont(family, 9))
         self.setWindowTitle(f"面型及Rxy分析ZXY版 {DISPLAY_VERSION}")
         screen = app.primaryScreen().availableGeometry() if app and app.primaryScreen() else None
@@ -270,6 +271,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self._task_controls = []
         self.setAcceptDrops(True)
         self.background_status.connect(self._show_status)
+        if QApplication.instance() is not None:
+            ui_theme.manager().prepare_app_style(
+                self.settings.value(ui_theme.THEME_SETTINGS_KEY, "light"))
         self._startup_progress('构建分析界面')
         self.init_ui()
         self._startup_progress('应用界面主题')
@@ -277,9 +281,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self._startup_progress('安装快捷键')
         self._install_shortcuts()
 
-    def _apply_theme(self):
+    def _apply_theme(self, *, apply=True):
         """全局 QSS：只管视觉，不影响任何逻辑。objectName 驱动强调/危险/卡片样式。"""
-        self.setStyleSheet("""
+        base_qss = """
             QMainWindow { background: #eceff3; }
             #centralRoot { background: #eceff3; }
             #appBar { background: #ffffff; border-bottom: 1px solid #e7ebef; }
@@ -356,17 +360,20 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             #winClose { background: transparent; border: none; border-radius: 6px;
                         color: #5b6672; font-size: 13px; padding: 0; }
             #winClose:hover { background: #e15b4d; color: #ffffff; }
-        """)
+        """
         # 用自绘 chevron 图标替换 Windows 原生下拉/微调箭头，统一为细线 V 形
         down = self._make_arrow_png('down')
         up = self._make_arrow_png('up')
         if down and up:
-            self.setStyleSheet(self.styleSheet() + (
+            base_qss += (
                 "QComboBox::down-arrow { image: url(%s); width: 11px; height: 11px; margin-right: 5px; }"
                 "QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url(%s); width: 9px; height: 9px; }"
                 "QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url(%s); width: 9px; height: 9px; }"
                 "#topImport::menu-arrow { image: url(%s); width: 11px; height: 11px; }"
-            ) % (down, up, down, down))
+            ) % (down, up, down, down)
+        if apply:
+            self.setStyleSheet(base_qss)
+        return base_qss
 
     @staticmethod
     def _make_arrow_png(direction='down', color='#8a949e', size=22):
@@ -426,8 +433,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         return widget
 
     def init_ui(self):
-        self._apply_theme()
-        self.setStyleSheet(self.styleSheet() + """
+        self.setStyleSheet(self._apply_theme(apply=False) + """
             QMainWindow, #centralRoot { background: #f2f1f0; }
             #themeButton { border: none; border-radius: 10px; background: transparent; padding: 0; }
             #themeButton:hover { background: #e9e8e7; }
@@ -880,7 +886,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         # the complete widget tree is in place.
         self._task_controls.extend((self.btn_append_workspace, self._workspace_list, self._workspace_clear, self.btn_export_workspace))
         self._init_composite_actions()
-        self.setStyleSheet(self.styleSheet())
 
     def _toggle_max_restore(self):
         if self.isMaximized():
@@ -1208,13 +1213,15 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         import_group = self.recent_files_menu.addAction('导入工作组…')
         import_group.triggered.connect(self.import_file_workspace)
         self.recent_files_menu.addSeparator()
-        available = [p for p in self.recent_files if Path(p).is_file()]
+        # Do not call Path(p).is_file() synchronously here: an offline SMB/UNC
+        # share or disconnected mapped drive can block Windows startup for minutes.
+        available = [str(p).strip() for p in self.recent_files if str(p).strip()]
         if not available:
             action = self.recent_files_menu.addAction("暂无最近文件")
             action.setEnabled(False)
             return
         for path in available:
-            action = self.recent_files_menu.addAction(Path(path).name)
+            action = self.recent_files_menu.addAction(Path(path).name or path)
             action.setToolTip(path)
             action.triggered.connect(lambda checked=False, p=path: self.open_workspace_file(p))
 

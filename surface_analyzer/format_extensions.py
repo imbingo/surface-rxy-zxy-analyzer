@@ -27,9 +27,10 @@ def extension_root():
 
 def _version(value):
     parts = str(value).lstrip('Vv').split('.')
-    if len(parts) != 3 or not all(p.isdigit() for p in parts):
-        raise ValueError('扩展版本必须为 x.y.z')
-    return tuple(map(int, parts))
+    if len(parts) not in (3, 4) or not all(p.isdigit() for p in parts):
+        raise ValueError('版本号必须为 x.y.z 或 x.y.z.n')
+    nums = tuple(map(int, parts))
+    return nums if len(nums) == 4 else (*nums, 0)
 
 
 @dataclass

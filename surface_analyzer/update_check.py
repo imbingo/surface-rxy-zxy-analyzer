@@ -12,10 +12,11 @@ MAX_MANIFEST_BYTES = 64 * 1024
 
 
 def version_parts(version):
-    match = re.fullmatch(r'V?(\d+)\.(\d+)\.(\d+)', str(version), re.ASCII | re.IGNORECASE)
+    match = re.fullmatch(r'V?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?', str(version), re.ASCII | re.IGNORECASE)
     if not match:
         raise ValueError('版本号格式无效。')
-    return tuple(map(int, match.groups()))
+    major, minor, patch, trial = match.groups()
+    return (int(major), int(minor), int(patch), int(trial) if trial is not None else 0)
 
 
 def _manifest_version():
@@ -54,5 +55,6 @@ def check_stable_version(current):
     except OSError:
         latest = _release_page_version()
     installed = version_parts(current)
-    label = '.'.join(map(str, latest))
+    label_parts = latest[:3] if latest[3] == 0 else latest
+    label = '.'.join(map(str, label_parts))
     return latest > installed, f'V{label}', f'{RELEASES_URL}/tag/v{label}'
