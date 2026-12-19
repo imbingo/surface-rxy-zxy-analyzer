@@ -454,9 +454,17 @@ class ThemeManager(QObject):
             self.app.installEventFilter(self)
         else:
             self.app.removeEventFilter(self)
-        self.app.setPalette(dark_palette(self._light_palette) if mode == "dark" else self._light_palette)
-        self.app.setStyleSheet(self._light_app_qss + (DARK_APP_QSS if mode == "dark" else LIGHT_POPUP_QSS)
-                              + self._indicator_qss[mode])
+        # Global repolish emits StyleChange for each child. Do not rewrite
+        # child styles from the filter while Qt is still applying the parent.
+        target_qss = (self._light_app_qss + (DARK_APP_QSS if mode == "dark" else LIGHT_POPUP_QSS)
+                      + self._indicator_qss[mode])
+        self._busy = True
+        try:
+            self.app.setPalette(dark_palette(self._light_palette) if mode == "dark" else self._light_palette)
+            if self.app.styleSheet() != target_qss:
+                self.app.setStyleSheet(target_qss)
+        finally:
+            self._busy = False
         widgets = self.app.allWidgets()
         for widget in widgets:
             self._sync(widget)
