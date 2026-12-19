@@ -758,26 +758,32 @@ class ParallelismCanvas(FigureCanvas):
 
     def _fit_source_headers(self):
         if not getattr(self, '_source_headers', None):
-            return
+            return False
         if not self.isVisible():
             for label, original in self._source_headers:
                 label.set_text(original)
-            return
+            return False
         renderer=self.fig.canvas.get_renderer()
         width=self.fig.bbox.width*.42
+        changed = False
         for label, original in getattr(self,'_source_headers',[]):
             text=original
             while len(text)>1 and renderer.get_text_width_height_descent(text,label.get_fontproperties(),False)[0]>width:
                 text=text[:-2]+'…'
-            label.set_text(text)
+            if label.get_text() != text:
+                label.set_text(text)
+                changed = True
+        return changed
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._fit_source_headers()
+        if self._fit_source_headers():
+            self.draw_idle()
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        self._fit_source_headers()
+        if self._fit_source_headers():
+            self.draw_idle()
 
 
 class GapMatchCanvas(FigureCanvas):

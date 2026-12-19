@@ -428,6 +428,9 @@ class ThemeManager(QObject):
             hints.colorSchemeChanged.connect(self._on_system_scheme)
 
     def _get_indicator_qss(self, mode):
+        if self._indicator_dir is not None and not Path(self._indicator_dir.name).is_dir():
+            self._indicator_dir = None
+            self._indicator_qss.clear()
         if mode not in self._indicator_qss:
             try:
                 if self._indicator_dir is None:

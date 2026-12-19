@@ -37,8 +37,9 @@
 主题回归还检查到全局 setStyleSheet 会同步触发大量 StyleChange，原过滤器可能在全局重设期间对子控件再次执行 setStyleSheet。现对全局调色板及样式应用加过滤器重入保护，内容相同的全局样式不再重新设置。
 
 **已确认的 Windows 实机根因与 V5.2.0.1 修复**：
-1. 实机 `startup-*.log` 确认在 `构建分析界面` 阶段阻塞 84.875s，堆栈指向 `app.py` 的 `_refresh_recent_files_menu()` 对历史 `recent_files` 同步调用 `Path(p).is_file()`；当其中包含断连的 SMB 共享盘或离线映射盘时触发系统长时间超时。现已移除启动期同步 `is_file()` 探测，仅展示路径并在点击打开时按需校验。
-2. 审查发现 `faulthandler.dump_traceback_later(repeat=True)` 在活跃 Python 导入期间触发超时存在 CPython 3.12 无锁遍历帧栈导致的 `SIGSEGV` 风险；现改为持有 GIL 的后台守护线程通过 `sys._current_frames()` 安全抓栈，并保留 `faulthandler.enable()` 捕获致命信号，同时限制日志目录最多保留 20 份 `startup-*.log`。
-3. 优化启动耗时：将应用级 `app.setStyleSheet` 提前至构建子控件前、合并主窗口重复 `setStyleSheet`、移除 `GapMatchCanvas` / `ParallelismCanvas` 隐藏态同步 `draw()` 与 `get_renderer()`、安装脚本 `SurfaceRxyZxyAnalyzer.iss` 覆盖安装前清理 `{app}\_internal`、`main.py` 默认设置 `OPENBLAS_NUM_THREADS=1`。
-4. 版本号规范：正式版保留三位版本号（`Vx.y.z`），四位版本号（如 `V5.2.0.1`）用于测试试用构建。回归见 `tests/test_startup_diagnostics.py`。
+1. 实机 `startup-*.log` 确认在 `构建分析界面` 阶段阻塞 84.875s，堆栈指向 `app.py` 的 `_refresh_recent_files_menu()` 对历史 `recent_files` 同步调用 `Path(p).is_file()`；当其中包含断连的 SMB 共享盘或离线映射盘时触发系统长时间超时。现已移除启动期与菜单构建期的所有文件系统访问，并对异常历史记录做纯字符串过滤；点击最近文件改为在后台线程完成路径解析与可访问性探测（支持取消、超时、不污染工作区状态及一键移除失效记录）。
+2. 审查发现 `faulthandler.dump_traceback_later(repeat=True)` 在活跃 Python 导入期间触发超时存在 CPython 3.12 无锁遍历帧栈导致的 `SIGSEGV` 风险；现改为基于 `Condition` + `monotonic()` 阶段计时的后台守护线程在锁外通过 `sys._current_frames()` + `traceback.walk_stack()` 安全抓栈（不触发 `linecache` 磁盘读取、不阻塞 `mark()`/`close()`），仅在尚未启用时接管 `faulthandler.enable()`，并保护活跃进程日志不被轮转清理。技术限制：该 Python 监控线程需获取 GIL，无法捕获长期不释放 GIL 的原生 C/C++ 卡死。
+3. 优化启动与升级稳定性：将应用级 `app.setStyleSheet` 提前至构建子控件前、合并主窗口重复 `setStyleSheet`、移除 `GapMatchCanvas` / `ParallelismCanvas` 隐藏态同步 `draw()` 与 `get_renderer()`（首次显示时补算并重绘）、安装脚本 `SurfaceRxyZxyAnalyzer.iss` 改为事务式 `_internal` → `_internal.prev` 备份切换与失败回滚、`main.py` 按 `min(4, cpu_count)` 设置 `OPENBLAS_NUM_THREADS` 默认上限。
+4. 版本号规范：正式版保留三位版本号（`Vx.y.z`，`channel=stable`），四位版本号（如 `V5.2.0.1`，`channel=trial`）用于测试试用构建，正式更新渠道拒绝四位试用版本。回归见 `tests/test_startup_diagnostics.py` 与 `tests/test_update_check.py`。
+
 

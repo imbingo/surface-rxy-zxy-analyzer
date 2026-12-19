@@ -105,10 +105,12 @@ def git_commit() -> str:
 
 def write_manifest(path: Path, artifact: Path, version: str) -> None:
     checksum = sha256(artifact)
+    parts = version.split(".")
+    channel = "trial" if len(parts) == 4 else "stable"
     payload = {
         "schema_version": 1,
         "product": PRODUCT_ID,
-        "channel": "stable",
+        "channel": channel,
         "version": version,
         "artifact": artifact.name,
         "artifact_type": "full_installer",
@@ -122,6 +124,10 @@ def write_manifest(path: Path, artifact: Path, version: str) -> None:
         "python_implementation": platform.python_implementation(),
         "published_at_utc": datetime.now(timezone.utc).isoformat(),
     }
+    if channel == "stable":
+        payload["release_url"] = (
+            f"https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/tag/v{version}"
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
