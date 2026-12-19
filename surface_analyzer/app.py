@@ -95,17 +95,20 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
     MISSING_TEXT_TOKENS = MISSING_TEXT_TOKENS
     ACCENT = ACCENT
 
-    def __init__(self, *, settings=None):
+    def __init__(self, *, settings=None, startup_progress=None):
         super().__init__()
+        self._startup_progress = startup_progress or (lambda message: None)
+        self._startup_progress('初始化窗口与字体')
         app = QApplication.instance()
         if app is not None:
             family = "Microsoft YaHei UI"
-            font_path = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts' / 'msyh.ttc'
-            if font_path.exists():
-                font_id = QFontDatabase.addApplicationFont(str(font_path))
-                loaded = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
-                if loaded:
-                    family = loaded[0]
+            if family not in QFontDatabase.families():
+                font_path = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts' / 'msyh.ttc'
+                if font_path.exists():
+                    font_id = QFontDatabase.addApplicationFont(str(font_path))
+                    loaded = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
+                    if loaded:
+                        family = loaded[0]
             app.setFont(QFont(family, 9))
         self.setWindowTitle(f"面型及Rxy分析ZXY版 {DISPLAY_VERSION}")
         screen = app.primaryScreen().availableGeometry() if app and app.primaryScreen() else None
@@ -187,7 +190,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.pitch_source = str(self.settings.value(
             "pitch_source", "auto"))
         self.use_system_frame = False
-        self.recent_files = [str(x) for x in self.settings.value("recent_files", [], type=list)]
+        self.recent_files = self._load_recent_files_from_settings()
+        self._active_recent_probes = 0
+        self._recent_probe_lock = None
         self.roi_enabled = False           # 人工/Smart ROI 保留区域开关
         self.roi_shapes = []               # list[dict]，人工ROI记录XY/XZ/YZ二维几何
         self.roi_next_id = 1
@@ -268,13 +273,19 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self._task_controls = []
         self.setAcceptDrops(True)
         self.background_status.connect(self._show_status)
+        if QApplication.instance() is not None:
+            ui_theme.manager().prepare_app_style(
+                self.settings.value(ui_theme.THEME_SETTINGS_KEY, "light"))
+        self._startup_progress('构建分析界面')
         self.init_ui()
+        self._startup_progress('应用界面主题')
         self._init_theme()
+        self._startup_progress('安装快捷键')
         self._install_shortcuts()
 
-    def _apply_theme(self):
+    def _apply_theme(self, *, apply=True):
         """全局 QSS：只管视觉，不影响任何逻辑。objectName 驱动强调/危险/卡片样式。"""
-        self.setStyleSheet("""
+        base_qss = """
             QMainWindow { background: #eceff3; }
             #centralRoot { background: #eceff3; }
             #appBar { background: #ffffff; border-bottom: 1px solid #e7ebef; }
@@ -351,17 +362,20 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             #winClose { background: transparent; border: none; border-radius: 6px;
                         color: #5b6672; font-size: 13px; padding: 0; }
             #winClose:hover { background: #e15b4d; color: #ffffff; }
-        """)
+        """
         # 用自绘 chevron 图标替换 Windows 原生下拉/微调箭头，统一为细线 V 形
         down = self._make_arrow_png('down')
         up = self._make_arrow_png('up')
         if down and up:
-            self.setStyleSheet(self.styleSheet() + (
+            base_qss += (
                 "QComboBox::down-arrow { image: url(%s); width: 11px; height: 11px; margin-right: 5px; }"
                 "QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url(%s); width: 9px; height: 9px; }"
                 "QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url(%s); width: 9px; height: 9px; }"
                 "#topImport::menu-arrow { image: url(%s); width: 11px; height: 11px; }"
-            ) % (down, up, down, down))
+            ) % (down, up, down, down)
+        if apply:
+            self.setStyleSheet(base_qss)
+        return base_qss
 
     @staticmethod
     def _make_arrow_png(direction='down', color='#8a949e', size=22):
@@ -421,8 +435,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         return widget
 
     def init_ui(self):
-        self._apply_theme()
-        self.setStyleSheet(self.styleSheet() + """
+        self.setStyleSheet(self._apply_theme(apply=False) + """
             QMainWindow, #centralRoot { background: #f2f1f0; }
             #themeButton { border: none; border-radius: 10px; background: transparent; padding: 0; }
             #themeButton:hover { background: #e9e8e7; }
@@ -682,6 +695,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         right_layout.setSpacing(4)
         right_layout.addWidget(self._build_results_strip())
 
+        self._startup_progress('创建主控四视图')
         self.canvas = MultiViewCanvas(self)
         self.canvas.colorbarClicked.connect(lambda pos: self.cb_color_scale.open_popover(pos))
         self.xy_raster = XYRasterController(self)
@@ -729,7 +743,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         # Plot workspace fits the viewport; only the left editor scrolls.
         main_scroll = right_main_panel
         self.plot_workspace_panel = right_main_panel
+        self._startup_progress('创建膜厚分析画布')
         gap_panel = self._build_gap_right_panel()
+        self._startup_progress('创建平行度分析画布')
         parallel_panel = self._build_parallel_right_panel()
         self.right_stack.addWidget(main_scroll)
         self.right_stack.addWidget(parallel_panel)
@@ -864,6 +880,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                 getattr(self, 'gap_match_canvas', None)):
             if optional_control is not None:
                 self._task_controls.append(optional_control)
+        self._startup_progress('加载内置模块与外部扩展')
         self._load_module_extensions()
         self._on_tab_changed(self.tabs.currentIndex())
         # Size queries during toolbar construction can polish widgets before
@@ -871,7 +888,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         # the complete widget tree is in place.
         self._task_controls.extend((self.btn_append_workspace, self._workspace_list, self._workspace_clear, self.btn_export_workspace))
         self._init_composite_actions()
-        self.setStyleSheet(self.styleSheet())
 
     def _toggle_max_restore(self):
         if self.isMaximized():
@@ -1184,12 +1200,76 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         if view in (None, 'XY') and hasattr(self, 'xy_raster'):
             QTimer.singleShot(0, self.xy_raster.request)
 
+    _UNC_ROOT_RE = re.compile(r'^(?:\\\\|//)[^\\/]+(?:[\\/]+[^\\/]+)?[\\/]*$')
+    _DRIVE_ROOT_RE = re.compile(r'^(?:[A-Za-z]:[\\/]*|[\\/]+)$')
+
+    @classmethod
+    def _sanitize_recent_path(cls, value):
+        """Pure-string validation for recent_files; never touches the filesystem."""
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        if not text or '\x00' in text:
+            return None
+        if cls._UNC_ROOT_RE.match(text) or cls._DRIVE_ROOT_RE.match(text):
+            return None
+        return text
+
+    @staticmethod
+    def _recent_display_name(path_text):
+        parts = [seg for seg in re.split(r'[\\/]+', str(path_text)) if seg]
+        return parts[-1] if parts else str(path_text)
+
+    def _load_recent_files_from_settings(self):
+        try:
+            raw = self.settings.value("recent_files", [])
+        except Exception:
+            raw = []
+        if isinstance(raw, str):
+            items = [raw]
+        elif isinstance(raw, (list, tuple)):
+            items = list(raw)
+        else:
+            items = []
+        cleaned = []
+        seen = set()
+        for item in items:
+            text = self._sanitize_recent_path(item)
+            if text is None:
+                continue
+            key = text.casefold()
+            if key not in seen:
+                seen.add(key)
+                cleaned.append(text)
+            if len(cleaned) >= 10:
+                break
+        return cleaned
+
     def _remember_recent_file(self, path):
-        path = str(Path(path).resolve())
-        self.recent_files = [p for p in self.recent_files if p.casefold() != path.casefold()]
-        self.recent_files.insert(0, path)
+        if isinstance(path, os.PathLike):
+            path_str = os.fspath(path)
+        else:
+            path_str = path
+        text = self._sanitize_recent_path(path_str)
+        if text is None:
+            return
+        self.recent_files = [p for p in self.recent_files if p.casefold() != text.casefold()]
+        self.recent_files.insert(0, text)
         self.recent_files = self.recent_files[:10]
         self.settings.setValue("recent_files", self.recent_files)
+        self._refresh_recent_files_menu()
+
+    def _remove_recent_file(self, path):
+        target = str(path).casefold()
+        updated = [p for p in self.recent_files if str(p).casefold() != target]
+        if len(updated) != len(self.recent_files):
+            self.recent_files = updated
+            self.settings.setValue("recent_files", self.recent_files)
+            self._refresh_recent_files_menu()
+
+    def _clear_recent_files(self):
+        self.recent_files = []
+        self.settings.setValue("recent_files", [])
         self._refresh_recent_files_menu()
 
     def _refresh_recent_files_menu(self):
@@ -1199,15 +1279,133 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         import_group = self.recent_files_menu.addAction('导入工作组…')
         import_group.triggered.connect(self.import_file_workspace)
         self.recent_files_menu.addSeparator()
-        available = [p for p in self.recent_files if Path(p).is_file()]
+        # Do not touch the filesystem here (no is_file/exists/stat/resolve):
+        # an offline SMB/UNC share or disconnected mapped drive can block startup for minutes.
+        available = []
+        seen = set()
+        for raw in self.recent_files:
+            text = self._sanitize_recent_path(raw)
+            if text is None:
+                continue
+            key = text.casefold()
+            if key not in seen:
+                seen.add(key)
+                available.append(text)
         if not available:
             action = self.recent_files_menu.addAction("暂无最近文件")
             action.setEnabled(False)
             return
         for path in available:
-            action = self.recent_files_menu.addAction(Path(path).name)
+            action = self.recent_files_menu.addAction(self._recent_display_name(path))
             action.setToolTip(path)
-            action.triggered.connect(lambda checked=False, p=path: self.open_workspace_file(p))
+            action.triggered.connect(lambda checked=False, p=path: self._open_recent_file(p))
+        self.recent_files_menu.addSeparator()
+        clear_action = self.recent_files_menu.addAction("清除最近文件记录")
+        clear_action.triggered.connect(self._clear_recent_files)
+
+    def _open_recent_file(self, raw_path, *, timeout_s=12.0):
+        """Probe and open a recent file off the UI thread so offline shares never freeze the UI."""
+        if self._workspace_busy():
+            return False
+        text = self._sanitize_recent_path(raw_path)
+        if text is None:
+            self._remove_recent_file(raw_path)
+            self._workflow_notice('warning', '无法打开最近文件', '该最近文件路径格式无效，已自动忽略。')
+            return False
+
+        import stat as stat_mod
+        import threading
+        from .workers import TaskCancelled
+
+        if self._recent_probe_lock is None:
+            self._recent_probe_lock = threading.Lock()
+        with self._recent_probe_lock:
+            if self._active_recent_probes >= 4:
+                self._workflow_notice(
+                    'warning', '网络路径探测繁忙',
+                    '已有多个断连路径正在等待系统响应，请稍候再试或先检查网络连接。')
+                return False
+
+        display_name = self._recent_display_name(text)
+
+        def probe_task(progress, cancel_event):
+            progress(15, f'正在检查文件可访问性：{display_name}')
+            done = threading.Event()
+            box = {'result': None, 'error': None}
+
+            def _os_probe():
+                try:
+                    resolved = Path(text).expanduser().resolve(strict=False)
+                    st = resolved.stat()
+                    if not stat_mod.S_ISREG(st.st_mode):
+                        raise ValueError(f'所选路径不是有效文件：{text}')
+                    box['result'] = (resolved, (int(st.st_size), int(st.st_mtime_ns)))
+                except FileNotFoundError:
+                    box['error'] = ValueError(f'文件不存在或已被移动：{text}')
+                except PermissionError:
+                    box['error'] = ValueError(f'没有访问该文件的权限：{text}')
+                except RuntimeError as exc:
+                    box['error'] = ValueError(f'路径无效（无法解析用户目录）：{text}（{exc}）')
+                except OSError as exc:
+                    box['error'] = ValueError(f'无法访问文件（共享盘可能已断连或路径不可用）：{text}（{exc}）')
+                except Exception as exc:
+                    box['error'] = ValueError(f'无法访问文件：{text}（{exc}）')
+                finally:
+                    with self._recent_probe_lock:
+                        self._active_recent_probes = max(0, self._active_recent_probes - 1)
+                    done.set()
+
+            with self._recent_probe_lock:
+                self._active_recent_probes += 1
+            worker_thread = threading.Thread(target=_os_probe, name='recent-file-probe', daemon=True)
+            worker_thread.start()
+
+            deadline = time.monotonic() + float(timeout_s)
+            while not done.wait(0.05):
+                if cancel_event.is_set():
+                    raise TaskCancelled()
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f'访问文件超时（>{float(timeout_s):.0f}s，共享盘可能已断连或响应过慢）：{text}')
+            if cancel_event.is_set():
+                raise TaskCancelled()
+            if box['error'] is not None:
+                raise box['error']
+            progress(90, f'文件可访问，准备读取：{display_name}')
+            return box['result']
+
+        def on_probe_success(payload):
+            resolved, observed_fp = payload
+            QTimer.singleShot(
+                0,
+                lambda p=resolved, fp=observed_fp: self.open_workspace_file(p, _preverified_fingerprint=fp),
+            )
+
+        def on_probe_error(detail):
+            self._show_status(str(detail), 6000)
+            if self.isVisible():
+                dialog = QMessageBox(
+                    QMessageBox.Icon.Warning,
+                    '无法打开最近文件',
+                    str(detail),
+                    QMessageBox.StandardButton.Close,
+                    self,
+                )
+                remove_btn = dialog.addButton('从最近文件移除', QMessageBox.ButtonRole.DestructiveRole)
+                dialog.exec()
+                if dialog.clickedButton() is remove_btn:
+                    self._remove_recent_file(text)
+            else:
+                self._workflow_notice('warning', '无法打开最近文件', str(detail))
+
+        return self._run_background_task(
+            f'检查最近文件 · {display_name}',
+            probe_task,
+            on_probe_success,
+            on_error=on_probe_error,
+            timeout_s=float(timeout_s) + 2.0,
+            task_kind='recent_probe',
+        )
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
@@ -1236,7 +1434,15 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
     @staticmethod
     def _is_supported_drop_file(path):
         from .composite_recipe import supported_suffixes
-        return Path(path).is_file() and Path(path).suffix.casefold() in (supported_suffixes() | {'.zip'})
+        if not isinstance(path, (str, os.PathLike)) or not str(path).strip():
+            return False
+        try:
+            p = Path(path)
+            if p.suffix.casefold() not in (supported_suffixes() | {'.zip'}):
+                return False
+            return p.is_file()
+        except (OSError, RuntimeError, ValueError):
+            return False
 
 
     def _resize_edge_at(self, gpos):
@@ -2276,7 +2482,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def _init_theme(self):
         manager = ui_theme.manager()
-        manager.register(self)
+        manager.register(self, apply=False)
         manager.changed.connect(self._on_theme_changed)
         self.set_theme_preference(self.settings.value(ui_theme.THEME_SETTINGS_KEY, "light"), persist=False)
 
@@ -2340,6 +2546,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         for entry in entries:
             if entry.get('status') != 'ready':
                 continue
+            self._startup_progress(f"加载模块 {entry['id']}")
             host = ModuleHost(self, entry['id'])
             module = create_module(host) if entry.get('builtin') else self.module_extension_registry.load(entry, host)
             if module is None:
@@ -2351,7 +2558,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             rail_button = None
             try:
                 validate_module_object(module, entry)
+                self._startup_progress(f"构建模块侧栏 {entry['id']}")
                 sidebar = module.build_sidebar(sidebar_parent)
+                self._startup_progress(f"构建模块绘图区 {entry['id']}")
                 panel = module.build_panel()
                 if not isinstance(sidebar, QWidget) or not isinstance(panel, QWidget):
                     raise ValueError("build_sidebar/build_panel 必须返回 QWidget")

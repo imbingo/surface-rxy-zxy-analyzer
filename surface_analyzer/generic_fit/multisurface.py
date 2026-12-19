@@ -188,6 +188,8 @@ class MultiSurface(QWidget):
         self.gap = number(bar, '展开', 0, 1e5, ' mm', self.draw)
         self.alpha = number(bar, '不透明度', 0, 100, '%', self.draw)
         self.alpha.setValue(90)
+        self.point_size = number(bar, '点大小', 0, 100, '', self.draw)
+        self.point_size.setToolTip('0 为自动，大于 0 时指定点面积')
         bar.addStretch()
         bar = row()
         self.layer = choice(bar, '图层', [], self.select_layer)
@@ -404,7 +406,7 @@ class MultiSurface(QWidget):
                 ax.add_collection3d(Poly3DCollection(faces[valid], linewidths=0, alpha=alpha,
                     facecolors=color if mode == 1 else cmap(norm(values[valid]))))
             else:
-                ax.scatter(*points.T, s=5, color=color if mode == 1 else cmap(norm(data[ok])),
+                ax.scatter(*points.T, s=marker_area(len(points), self.point_size.value()), color=color if mode == 1 else cmap(norm(data[ok])),
                            alpha=alpha, depthshade=False)
             pv = (s['limits'][1]-s['limits'][0])*1000
             ax.plot([], [], [], color=color, lw=3, label=f"{name}   Z {s['mean']+dz:.5f} mm   PV {pv:.3f} µm")
@@ -412,10 +414,13 @@ class MultiSurface(QWidget):
                 pts = s['preview']
                 height = projection_height(s, dz, self.height_mode.currentIndex(),
                                            10**self.gain.currentIndex(), i*self.gap.value())
+                values = sample_colors(s, dz, mode)
+                colors = color if mode == 1 else cmap(norm(values))
+                area = marker_area(len(pts), self.point_size.value())
                 for dim, plot in projections.items():
-                    plot.scatter(pts[:, dim], height, s=2, linewidths=0, color=color, alpha=.7)
+                    plot.scatter(pts[:, dim], height, s=area, linewidths=0, color=colors, alpha=alpha)
                 if four:
-                    xy.scatter(pts[:, 0], pts[:, 1], s=1, linewidths=0, color=color, alpha=.35)
+                    xy.scatter(pts[:, 0], pts[:, 1], s=area, linewidths=0, color=colors, alpha=alpha)
             if line is not None:
                 axis = 2-section
                 j = round((self.coord.value()-s['origin'][axis])/s['pitch'][axis])
@@ -451,3 +456,15 @@ class MultiSurface(QWidget):
         if independent and mode != 1:
             self.info.setText(self.info.text() + ' 独立色标仅显示当前图层范围，跨层请比较数值。')
         self.canvas.draw_idle()
+
+
+def marker_area(count, manual=0):
+    return float(manual) if manual > 0 else float(np.clip(1200/np.sqrt(max(1, count)), 3, 36))
+
+
+def sample_colors(surface, dz, mode):
+    points = surface['preview']
+    if mode == 2:
+        return points[:, 2] + dz
+    return (points[:, 2] - surface['center'][2] -
+            (points[:, :2] - surface['center'][:2]) @ surface['slope']) * 1000

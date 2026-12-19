@@ -17,9 +17,11 @@ EXECUTABLE_NAME = "SurfaceRxyZxyAnalyzer.exe"
 
 def version_tuple(version: str) -> tuple[int, int, int, int]:
     parts = version.split(".")
-    if len(parts) != 3 or any(not part.isdigit() for part in parts):
-        raise ValueError(f"Expected semantic version x.y.z, got {version!r}")
-    return int(parts[0]), int(parts[1]), int(parts[2]), 0
+    if len(parts) not in (3, 4) or any(not part.isdigit() for part in parts):
+        raise ValueError(f"Expected version x.y.z or x.y.z.n, got {version!r}")
+    if len(parts) == 3:
+        return int(parts[0]), int(parts[1]), int(parts[2]), 0
+    return int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])
 
 
 def write_version_info(path: Path, version: str) -> None:
@@ -103,10 +105,12 @@ def git_commit() -> str:
 
 def write_manifest(path: Path, artifact: Path, version: str) -> None:
     checksum = sha256(artifact)
+    parts = version.split(".")
+    channel = "trial" if len(parts) == 4 else "stable"
     payload = {
         "schema_version": 1,
         "product": PRODUCT_ID,
-        "channel": "stable",
+        "channel": channel,
         "version": version,
         "artifact": artifact.name,
         "artifact_type": "full_installer",
@@ -120,6 +124,10 @@ def write_manifest(path: Path, artifact: Path, version: str) -> None:
         "python_implementation": platform.python_implementation(),
         "published_at_utc": datetime.now(timezone.utc).isoformat(),
     }
+    if channel == "stable":
+        payload["release_url"] = (
+            f"https://github.com/imbingo/surface-rxy-zxy-analyzer/releases/tag/v{version}"
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",

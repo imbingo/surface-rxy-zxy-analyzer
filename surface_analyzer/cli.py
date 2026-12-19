@@ -268,24 +268,33 @@ def _run_gui(input_path: str | None) -> int:
         splash.showMessage(
             message, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
             QColor("#526575"))
-        app.processEvents()
+        splash.repaint()
 
+    from .startup_trace import StartupTrace
+    startup = StartupTrace(stage)
     try:
-        stage("正在加载分析模块...")
+        startup.mark("正在加载分析模块...")
         from .app import SurfaceAnalyzerPro
 
-        stage("正在初始化绘图与分析工作区...")
-        window = SurfaceAnalyzerPro()
-        stage("正在恢复导入策略与界面设置...")
+        startup.mark("正在初始化绘图与分析工作区...")
+        window = SurfaceAnalyzerPro(startup_progress=startup.mark)
+        startup.mark("正在恢复导入策略与界面设置...")
+        startup.mark('显示主窗口与首帧绘图')
         window.show()
         if input_path:
             QTimer.singleShot(0, lambda: window.open_workspace_file(input_path))
         splash.finish(window)
         window.statusBar().showMessage(f"{APP_VERSION} 已就绪", 4000)
-        return app.exec()
+        QTimer.singleShot(500, startup.close)
+        try:
+            return app.exec()
+        finally:
+            startup.close()
     except Exception as exc:
+        startup.close(error=exc)
         splash.close()
-        log_dir = Path.home() / "AppData" / "Local" / "SurfaceRxyZxyAnalyzer" / "logs"
+        from .startup_trace import default_log_dir
+        log_dir = default_log_dir()
         try:
             log_dir.mkdir(parents=True, exist_ok=True)
             (log_dir / "startup_error.log").write_text(

@@ -2443,9 +2443,18 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         return self.open_workspace_file(path)
 
     @history_input_boundary
-    def load_path(self, path, _parsed_payload=None, *, _file_recipe=None, _file_reader=None, _file_result=None, _completion=None):
+    def load_path(self, path, _parsed_payload=None, *, _file_recipe=None, _file_reader=None, _file_result=None, _completion=None, _preverified_path=None):
         """Load a known path; used by both the file dialog and platform integration."""
-        path = str(Path(path).expanduser().resolve())
+        if _preverified_path is not None:
+            path = str(_preverified_path)
+        else:
+            try:
+                path = str(Path(path).expanduser().resolve())
+            except (RuntimeError, OSError, ValueError) as exc:
+                self._show_status(f"文件路径无效：{exc}", 6000)
+                if callable(_completion):
+                    _completion(False)
+                return False
         if (_parsed_payload is None
                 and (self.isVisible() or _completion is not None) and self._task_thread is None):
             previous_info = copy.deepcopy(getattr(self, 'import_info', {}))

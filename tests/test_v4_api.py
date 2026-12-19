@@ -106,7 +106,7 @@ class V4ApiTests(unittest.TestCase):
         window.import_search_start_row = 123
         window.input_layout_mode = "height_matrix"
         recipe = window._current_recipe_dict()
-        self.assertRegex(APP_VERSION, r"^V\d+\.\d+\.\d+$")
+        self.assertRegex(APP_VERSION, r"^V\d+\.\d+\.\d+(?:\.\d+)?$")
         self.assertEqual(recipe["schema_version"], 9)
         self.assertEqual(recipe["input"]["search_start_row"], 123)
         self.assertNotIn("data_start_row", recipe["input"])

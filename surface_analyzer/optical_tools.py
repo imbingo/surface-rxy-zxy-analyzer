@@ -125,7 +125,7 @@ class OpticalToolsMixin:
     def _choose_optical_image(self):
         if self.df_raw is None or self._roi_task_busy():
             self._show_status('请先载入高度数据并等待当前任务完成。',5000);return
-        path,_=QFileDialog.getOpenFileName(self,'关联当前高度文件的同源图片','','光学图片 (*.bmp *.png *.tif *.tiff *.jpg *.jpeg)')
+        path,_=QFileDialog.getOpenFileName(self,'关联当前高度文件的同源图片','','光学图片 (*.bmp *.png *.tif *.tiff *.jpg *.jpeg *.csv)')
         if not path:return
         revision=self._df_version
         source=str(self.import_info.get('source_path',''))

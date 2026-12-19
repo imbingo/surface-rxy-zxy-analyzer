@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 
-APP_VERSION = "V5.2.0"
+APP_VERSION = "V5.2.0.1"
 RELEASE_CHANNEL = "trial"
 DISPLAY_VERSION = APP_VERSION + (" 试用版" if RELEASE_CHANNEL == "trial" else "")
 SOURCE_BASE_VERSION = "V3.9.3"

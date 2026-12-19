@@ -3,6 +3,7 @@
 from copy import deepcopy
 from ..edit_history import history_input_boundary
 from dataclasses import replace
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -155,13 +156,20 @@ class FileWorkspaceMixin:
         self._refresh_file_workspace()
         return entry
 
+    @staticmethod
+    def _same_path_lexical(left, right):
+        try:
+            return os.path.normcase(os.path.abspath(str(left))) == os.path.normcase(os.path.abspath(str(right)))
+        except (OSError, TypeError, ValueError):
+            return str(left) == str(right)
+
     def _capture_workspace_file(self):
         active = self._workspace_active
         if active is None or self.df_raw is None or self.import_info.get('mapping_required'):
             return
         entry = self._workspace_files[active]
         source = self.import_info.get('source_path')
-        if source and Path(source).resolve() == entry.path.resolve():
+        if source and self._same_path_lexical(source, entry.path):
             recipe = self._workspace_file_recipe()
             if entry.result is not None:
                 for section in ('input', 'large_file'):
@@ -294,12 +302,12 @@ class FileWorkspaceMixin:
                 or bool(getattr(self, '_workspace_append_queue', None))
                 or getattr(self, '_workspace_append_inflight', None) is not None)
 
-    def _open_workspace_item(self, entries, index):
+    def _open_workspace_item(self, entries, index, *, _preverified_fingerprint=None):
         if self._task_thread is not None or self._pending_sigma_reanalysis:
             return False
         entry = entries[index]
         try:
-            observed = fingerprint(entry.path)
+            observed = _preverified_fingerprint if _preverified_fingerprint is not None else fingerprint(entry.path)
             if entry.fingerprint is not None and entry.fingerprint != observed:
                 raise ValueError(f'{entry.path.name} 已在磁盘上变化。可用「更换文件」重新打开。')
         except (OSError, ValueError) as exc:
@@ -360,8 +368,14 @@ class FileWorkspaceMixin:
 
         self._workspace_skip_recent = entry.storage is not None
         try:
-            started = self.load_path(entry.path, _file_recipe=entry.recipe, _file_reader=entry.reader,
-                                     _file_result=entry.result, _completion=done)
+            started = self.load_path(
+                entry.path,
+                _file_recipe=entry.recipe,
+                _file_reader=entry.reader,
+                _file_result=entry.result,
+                _completion=done,
+                _preverified_path=str(entry.path) if _preverified_fingerprint is not None else None,
+            )
         except (ValueError, OSError, TypeError) as exc:
             self._workspace_skip_recent = False
             self._workflow_notice('warning', '无法应用工作组设置', str(exc))
@@ -371,27 +385,41 @@ class FileWorkspaceMixin:
             self._workspace_skip_recent = False
         return started
 
-    def open_workspace_file(self, path):
+    def open_workspace_file(self, path, *, _preverified_fingerprint=None):
         """Open or replace the current entry, as for traditional single-file import."""
         if self._workspace_busy():
             return False
+        if not isinstance(path, (str, os.PathLike)) or not str(path).strip():
+            self._workflow_notice('warning', '无法打开文件', '文件路径无效。')
+            return False
         self._capture_workspace_file()
-        path = Path(path).expanduser().resolve()
+        if _preverified_fingerprint is not None:
+            resolved_path = Path(path)
+        else:
+            try:
+                resolved_path = Path(path).expanduser().resolve()
+            except (RuntimeError, OSError, ValueError) as exc:
+                self._workflow_notice('warning', '无法打开文件', f'文件路径无效或无法访问：{exc}')
+                return False
         entries = list(self._workspace_files)
-        existing = next((i for i, entry in enumerate(entries) if entry.path == path), None)
+        existing = next((i for i, entry in enumerate(entries) if entry.path == resolved_path), None)
         if existing is not None and existing != self._workspace_active:
             old_entry = entries[existing]
             if old_entry.fingerprint is not None:
-                try:
-                    current_fp = fingerprint(path)
-                except OSError:
-                    current_fp = None
+                if _preverified_fingerprint is not None:
+                    current_fp = _preverified_fingerprint
+                else:
+                    try:
+                        current_fp = fingerprint(resolved_path)
+                    except OSError:
+                        current_fp = None
                 if current_fp is None or current_fp != old_entry.fingerprint:
-                    entries[existing] = replace(WorkspaceFile(path), storage=old_entry.storage)
-                    self._workspace_cache.discard(path)
-            return self._open_workspace_item(entries, existing)
+                    entries[existing] = replace(WorkspaceFile(resolved_path), storage=old_entry.storage)
+                    self._workspace_cache.discard(resolved_path)
+            return self._open_workspace_item(
+                entries, existing, _preverified_fingerprint=_preverified_fingerprint)
         index = self._workspace_active
-        entry = WorkspaceFile(path)
+        entry = WorkspaceFile(resolved_path)
         if existing is not None:
             entry = replace(entry, storage=entries[existing].storage)
         if index is None:
@@ -399,7 +427,8 @@ class FileWorkspaceMixin:
             entries.append(entry)
         else:
             entries[index] = entry
-        return self._open_workspace_item(entries, index)
+        return self._open_workspace_item(
+            entries, index, _preverified_fingerprint=_preverified_fingerprint)
 
     def _switch_workspace_item(self, item):
         index = self._workspace_list.row(item)
@@ -419,8 +448,14 @@ class FileWorkspaceMixin:
         reader = {key: current[key] for key in ('input', 'large_file', 'units')}
         queue = []
         for value in paths:
-            path = Path(value).expanduser().resolve()
-            if path not in known and path.is_file() and path.suffix.casefold() in suffixes:
+            if not isinstance(value, (str, os.PathLike)) or not str(value).strip():
+                continue
+            try:
+                path = Path(value).expanduser().resolve()
+                is_valid = path not in known and path.suffix.casefold() in suffixes and path.is_file()
+            except (RuntimeError, OSError, ValueError):
+                continue
+            if is_valid:
                 queue.append(WorkspaceFile(path, reader=reader))
                 known.add(path)
         if not queue:
