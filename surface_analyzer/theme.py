@@ -438,9 +438,10 @@ class ThemeManager(QObject):
         scheme = hints.colorScheme() if hasattr(hints, "colorScheme") else None
         return "dark" if scheme == Qt.ColorScheme.Dark else "light"
 
-    def register(self, window):
+    def register(self, window, *, apply=True):
         self.windows.add(window)
-        self._sync(window)
+        if apply:
+            self._sync(window)
 
     def set_preference(self, preference):
         global _mode

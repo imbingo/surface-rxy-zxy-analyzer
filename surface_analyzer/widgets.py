@@ -754,7 +754,7 @@ class ParallelismCanvas(FigureCanvas):
                 self.fig.text(center,.79,f"Ry {m['ry']:.2f} µrad",ha='center',va='top',fontsize=8)
         self.setToolTip('基准面：'+names[0]+'\n测量面：'+names[1])
         self._fit_source_headers()
-        self.draw()
+        self.draw_idle()
 
     def _fit_source_headers(self):
         if not getattr(self, '_source_headers', None):

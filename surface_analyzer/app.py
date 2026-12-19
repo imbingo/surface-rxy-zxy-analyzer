@@ -95,8 +95,10 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
     MISSING_TEXT_TOKENS = MISSING_TEXT_TOKENS
     ACCENT = ACCENT
 
-    def __init__(self, *, settings=None):
+    def __init__(self, *, settings=None, startup_progress=None):
         super().__init__()
+        self._startup_progress = startup_progress or (lambda message: None)
+        self._startup_progress('初始化窗口与字体')
         app = QApplication.instance()
         if app is not None:
             family = "Microsoft YaHei UI"
@@ -268,8 +270,11 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self._task_controls = []
         self.setAcceptDrops(True)
         self.background_status.connect(self._show_status)
+        self._startup_progress('构建分析界面')
         self.init_ui()
+        self._startup_progress('应用界面主题')
         self._init_theme()
+        self._startup_progress('安装快捷键')
         self._install_shortcuts()
 
     def _apply_theme(self):
@@ -682,6 +687,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         right_layout.setSpacing(4)
         right_layout.addWidget(self._build_results_strip())
 
+        self._startup_progress('创建主控四视图')
         self.canvas = MultiViewCanvas(self)
         self.canvas.colorbarClicked.connect(lambda pos: self.cb_color_scale.open_popover(pos))
         self.xy_raster = XYRasterController(self)
@@ -729,7 +735,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         # Plot workspace fits the viewport; only the left editor scrolls.
         main_scroll = right_main_panel
         self.plot_workspace_panel = right_main_panel
+        self._startup_progress('创建膜厚分析画布')
         gap_panel = self._build_gap_right_panel()
+        self._startup_progress('创建平行度分析画布')
         parallel_panel = self._build_parallel_right_panel()
         self.right_stack.addWidget(main_scroll)
         self.right_stack.addWidget(parallel_panel)
@@ -864,6 +872,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                 getattr(self, 'gap_match_canvas', None)):
             if optional_control is not None:
                 self._task_controls.append(optional_control)
+        self._startup_progress('加载内置模块与外部扩展')
         self._load_module_extensions()
         self._on_tab_changed(self.tabs.currentIndex())
         # Size queries during toolbar construction can polish widgets before
@@ -2276,7 +2285,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def _init_theme(self):
         manager = ui_theme.manager()
-        manager.register(self)
+        manager.register(self, apply=False)
         manager.changed.connect(self._on_theme_changed)
         self.set_theme_preference(self.settings.value(ui_theme.THEME_SETTINGS_KEY, "light"), persist=False)
 
@@ -2340,6 +2349,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         for entry in entries:
             if entry.get('status') != 'ready':
                 continue
+            self._startup_progress(f"加载模块 {entry['id']}")
             host = ModuleHost(self, entry['id'])
             module = create_module(host) if entry.get('builtin') else self.module_extension_registry.load(entry, host)
             if module is None:
@@ -2351,7 +2361,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             rail_button = None
             try:
                 validate_module_object(module, entry)
+                self._startup_progress(f"构建模块侧栏 {entry['id']}")
                 sidebar = module.build_sidebar(sidebar_parent)
+                self._startup_progress(f"构建模块绘图区 {entry['id']}")
                 panel = module.build_panel()
                 if not isinstance(sidebar, QWidget) or not isinstance(panel, QWidget):
                     raise ValueError("build_sidebar/build_panel 必须返回 QWidget")
