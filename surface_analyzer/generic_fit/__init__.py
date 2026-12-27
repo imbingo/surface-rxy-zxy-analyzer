@@ -31,7 +31,7 @@ def self_check():
             'fit_quality_ok': quality_ok, 'coordinate_points_ok': points_ok}
 
 def _check_feature_removal():
-    """Exercise the real delete button in the installed host's Qt runtime."""
+    """Exercise the feature deletion shortcut in the installed host's Qt runtime."""
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
     from PyQt6.QtWidgets import QApplication, QWidget
     from .alignment import Feature
@@ -42,6 +42,9 @@ def _check_feature_removal():
         @staticmethod
         def make_canvas(figure):
             return FigureCanvasQTAgg(figure)
+
+        def fit_input_summary(self):
+            return "check", "check · 3 点"
 
         def register_task_controls(self, controls):
             pass
@@ -70,6 +73,9 @@ def _check_feature_removal():
         if len(module.layers.items) != 2 or len(module.layers.ax.collections) != 2:
             raise ValueError('多面形貌叠加异常。')
         layers = module.layers
+        if layers.color.currentText() != '坐标高度' or layers.height_mode.currentIndex() != 0:
+            raise ValueError('多面形貌默认高度口径异常。')
+        layers.color.setCurrentIndex(0)
         layers.scope.setCurrentIndex(1)
         layers.scale.set_config(dict(mode='custom', min=-2., max=2., cmap='viridis'), emit=True)
         layers.canvas.draw()
@@ -100,8 +106,7 @@ def _check_feature_removal():
         first_frame=module.frame['name']
         module.frame_name.setText('另一个坐标系')
         module.build_frame()
-        module.table.selectRow(len(module.records))
-        module.apply_saved.click()
+        module.frame_picker.activated.emit(module.frame_picker.findData(first_frame))
         if module.frame['name']!=first_frame or len(module.frames)!=2:
             raise ValueError('坐标系保存与切换失败。')
         module.table.selectRow(0)
@@ -112,15 +117,20 @@ def _check_feature_removal():
                 raise ValueError('着色切换后绘图区域数量异常。')
         if module.colorbar is None:
             raise ValueError('拟合残差色标未显示。')
-        module.remove.click()
+        module.delete_key.activated.emit()
         app.processEvents()
-        if set(module.records) != {'B'} or module.frame is not None:
+        if set(module.records) != {'B'} or not module.frame or module.frame['name'] != first_frame:
             raise ValueError('删除建系引用特征后状态未正确刷新。')
         module.table.selectRow(0)
-        module.remove.click()
+        module.delete_key.activated.emit()
         module.table.selectAll()
-        module.remove.click()
+        module.delete_key.activated.emit()
         app.processEvents()
+        if len(module.frames) != 2:
+            raise ValueError('删除测点不应清除坐标系快照。')
+        for name in list(module.frames):
+            module.frame_picker.activated.emit(module.frame_picker.findData(name))
+            module.delete_frame()
         return not module.records and not module.frames and module.table.rowCount() == 0 and module.colorbar is None
     finally:
         module.figure.clear()

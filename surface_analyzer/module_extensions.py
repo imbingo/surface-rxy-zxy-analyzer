@@ -185,6 +185,16 @@ class ModuleHost:
     def capabilities(self):
         return CAPABILITIES
 
+    def fit_input_summary(self):
+        w = self.__window
+        regions = [str(r.get('name') or f'ROI{i+1}') for i,r in enumerate(w.roi_shapes)
+                   if w.roi_enabled and r.get('enabled', True)]
+        source = Path(w.import_info.get('source_path') or w.current_source_name or '').stem
+        roi = '+'.join(regions)
+        count = len(w.active_idx) if w.active_idx is not None else 0
+        return ('_'.join(filter(None, (source, roi))),
+                f"{source or '暂无输入'} · {roi or '全部'} · {count:,} 点 · 滤波 {w.cb_filter.currentText()}")
+
     def current_xyz_selection_snapshot(self):
         """Detach the current XYZ selection in its mapped coordinate frame."""
         return self.__window._current_xyz_selection_record()

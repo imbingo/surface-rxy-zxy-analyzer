@@ -1847,6 +1847,13 @@ class ROIMixin(ManualRegions):
             action.setToolTip("清空全部 ROI，恢复全范围分析")
         if not selected and self.manual_delete_operations:
             menu.addAction("撤销删点", self.undo_manual_deletion)
+        if not selected and getattr(self, '_point_selection_ready', False):
+            for module in getattr(self, '_extension_modules', ()):
+                if module.key == 'generic-plane-fit' and hasattr(module, 'send_current'):
+                    send = menu.addMenu('发送当前有效点到通用三维拟合')
+                    for kind in ('平面', '直线', '圆', '球', '点（已有坐标）', '测点集'):
+                        send.addAction(kind, lambda checked=False, k=kind, m=module: m.send_current(k))
+                    break
         return menu
 
     def _show_selection_context_menu(self):

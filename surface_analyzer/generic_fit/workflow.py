@@ -8,9 +8,9 @@ TYPE = 'SurfaceAnalyzerFeatureWorkflowRecipe'
 def capture(module):
     if not module.frame:
         raise ValueError('请先建立并应用坐标系。')
-    targets = [n for n in module.selected() if module.records[n]['snapshot'] is not None] or list(module.converted)
+    targets = [n for n in module.selected() if module.records[n]['snapshot'] is not None]
     if not targets:
-        raise ValueError('请在左侧选择待转换的测量特征，或先完成一次转换。')
+        raise ValueError('请在左侧选择待转换的测量特征，隐藏项不会加入目标。')
     definitions, roles = [], {}
     for name, record in module.records.items():
         snapshot = record['snapshot']
@@ -58,6 +58,8 @@ def apply_frame(module, definition):
         combo.setCurrentIndex(combo.findData(value))
     for field, value in zip(module.origin_inputs, origin['custom_origin']):
         field.setValue(value)
+    if definition['name'] in module.frames:
+        raise ValueError('流程坐标系已存在，请在空工作区重放，避免覆盖。')
     module.frame_name.setText(definition['name'])
     module.build_frame()
     if module.frame is None:
@@ -65,9 +67,12 @@ def apply_frame(module, definition):
 
 
 def select(module, names):
-    module.table.clearSelection()
-    for row in range(module.table.rowCount()):
-        if module.table.item(row,0).text() in names:
-            module.table.selectRow(row) if len(names)==1 else None
-            for column in range(module.table.columnCount()):
-                module.table.item(row,column).setSelected(True)
+    from PyQt6.QtCore import QSignalBlocker
+    targets = set(names)
+    with QSignalBlocker(module.table):
+        module.table.clearSelection()
+        for row in range(module.table.rowCount()):
+            if module.table.item(row, 0).text() in targets:
+                for column in range(module.table.columnCount()):
+                    module.table.item(row, column).setSelected(True)
+    module.selection_changed()
