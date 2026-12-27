@@ -19,3 +19,13 @@ def test_known_fixed_axes_in_tilted_frame(order, mode, angles):
 def test_vertical_is_ambiguous(mode):
     for n in ([0,1,0],[1,0,0]):
         assert ordered_angles(n, mode) == (None,None)
+
+
+@pytest.mark.parametrize('mode', ANGLE_MODES[1:])
+def test_boundary_warning(mode):
+    from surface_analyzer.generic_fit.module import GenericPlaneFitModule
+    def solve(x, y, z):
+        return ordered_angles([x,y,z] if mode == ANGLE_MODES[1] else [-y,-x,z], mode)
+    assert solve(1e-11, -1, 2e-12) == (None, None)
+    for angles in (solve(.5,-.866024,.0009), solve(.01,-.999949,.001)):
+        assert GenericPlaneFitModule.rotation_warning(angles, mode)

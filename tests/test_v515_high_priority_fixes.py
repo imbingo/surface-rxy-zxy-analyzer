@@ -97,6 +97,7 @@ def test_read_group_resolves_temp_root_and_captures_edits(main_window, tmp_path,
     w._workspace_files = [WorkspaceFile(link_dir / rel_member, None, fingerprint(entries[0].path))]
     w._workspace_active = 0
     w.transform_pipeline = ['ROT180']
+    monkeypatch.setattr('tempfile.gettempdir', lambda: str(link_dir))
     w._capture_workspace_file()
     assert w._workspace_files[0].recipe is not None
     assert w._workspace_files[0].recipe['transform_pipeline'] == ['ROT180']
@@ -346,3 +347,27 @@ def test_generic_plane_fit_163_ux_and_isolation_fixes(tmp_path, monkeypatch):
         w.deleteLater()
         app.processEvents()
 
+
+
+def test_preverified_commit_no_ui_resolve(main_window, tmp_path, monkeypatch):
+    import threading
+    app, w = main_window
+    for invalid in ('~', '~/', '~' + chr(92), ' ~notarealaccount/test.csv'):
+        assert w._sanitize_recent_path(invalid) is None
+        assert not w.open_workspace_file(invalid)
+        assert not w.load_path(invalid)
+    path = (tmp_path / 'probe.csv').resolve()
+    path.write_text('X,Y,Z\n0,0,1\n0,1,2\n1,0,2\n1,1,3\n')
+    fp = fingerprint(path)
+    calls = []
+    for name in ('resolve', 'stat', 'is_file', 'exists'):
+        original = getattr(Path, name)
+        def guard(self, *args, _fn=original, **kwargs):
+            if self == path and threading.current_thread() is threading.main_thread():
+                calls.append(_fn.__name__)
+            return _fn(self, *args, **kwargs)
+        monkeypatch.setattr(Path, name, guard)
+    assert w.open_workspace_file(path, _preverified_fingerprint=fp)
+    _wait(app, w)
+    assert w.df_raw is not None
+    assert not calls

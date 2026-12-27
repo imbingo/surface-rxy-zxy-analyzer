@@ -871,8 +871,11 @@ class GenericPlaneFitModule:
         if mode == ANGLE_MODES[0]:
             return ''
         if None in angles:
-            return '竖直面方向不唯一，旋转角不可定义'
-        if max(map(abs, angles)) >= 89.9:
+            return '竖直面或接近旋转奇异位置，旋转角不可定义'
+        # For either order the unit normal has nz = cos(rx) * cos(ry).
+        # This also bounds the first-axis cosine (singularity denominator).
+        nz = abs(np.prod(np.cos(np.radians(angles))))
+        if nz <= np.sin(np.radians(1.0)):
             return '接近竖直边界，旋转角对噪声敏感'
         return ''
 

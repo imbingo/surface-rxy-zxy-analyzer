@@ -2443,8 +2443,13 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         return self.open_workspace_file(path)
 
     @history_input_boundary
-    def load_path(self, path, _parsed_payload=None, *, _file_recipe=None, _file_reader=None, _file_result=None, _completion=None, _preverified_path=None):
+    def load_path(self, path, _parsed_payload=None, *, _file_recipe=None, _file_reader=None, _file_result=None, _completion=None, _preverified_path=None, _history_stamp=None):
         """Load a known path; used by both the file dialog and platform integration."""
+        if self._sanitize_recent_path(str(path)) is None:
+            self._show_status('文件路径无效', 6000)
+            if callable(_completion):
+                _completion(False)
+            return False
         if _preverified_path is not None:
             path = str(_preverified_path)
         else:
@@ -2565,7 +2570,8 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             def success(payload):
                 dialog.begin_commit()
                 self._import_ui_stage(88, '正在应用列映射与单位')
-                ok = self.load_path(path, _parsed_payload=payload, _file_recipe=_file_recipe,
+                ok = self.load_path(path, _parsed_payload=payload, _preverified_path=path,
+                                    _history_stamp=_history_stamp, _file_recipe=_file_recipe,
                                     _file_reader=_file_reader, _file_result=_file_result)
                 completed = bool(ok and self._import_mapping_ready)
                 awaiting_mapping = bool(ok and self.import_info.get('mapping_required'))

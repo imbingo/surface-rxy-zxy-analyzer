@@ -214,15 +214,14 @@ def ordered_angles(normal, mode):
     if not np.isfinite(length) or length < 1e-12:
         raise ValueError('无效法向量')
     x, y, z = n / length
-    if abs(z) <= 1e-12:
+    d = np.hypot(x if mode == ANGLE_MODES[1] else y, z)
+    if d <= 1e-8 or abs(z) <= 1e-12:
         return (None, None)  # unoriented vertical plane has ambiguous sign
     if z < 0:
         x, y, z = -x, -y, -z
     if mode == ANGLE_MODES[1]:
-        d = np.hypot(x, z)
         rx, ry = np.arctan2(-y, d), np.arctan2(x, z)
     else:
-        d = np.hypot(y, z)
         rx, ry = np.arctan2(-y, z), np.arctan2(x, d)
     return tuple(float(v) for v in np.degrees([rx, ry]))
 

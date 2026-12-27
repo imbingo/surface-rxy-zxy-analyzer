@@ -1210,7 +1210,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             return None
         text = value.strip()
         if (not text or '\x00' in text
-                or (text.startswith('~') and text[1:2] not in ('', '/', chr(92)))):
+                or (text.startswith('~') and not re.match(r'^~[\\/]+[^\\/]', text))):
             return None
         if cls._UNC_ROOT_RE.match(text) or cls._DRIVE_ROOT_RE.match(text):
             return None
