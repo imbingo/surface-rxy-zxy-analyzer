@@ -17,3 +17,9 @@
 2. 改数据流先核对[架构](docs/ARCHITECTURE.md)，改计算先核对[公式与单位](docs/ALGORITHMS.md)，改交互先核对[设计原则](docs/DESIGN_RULES.md)。复发问题先查[故障记录](docs/KNOWN_ISSUES.md)。[路线图](docs/ROADMAP.md)中的候选需求不代表本次已授权实施。
 3. 改完在同一提交或 PR 同步受影响的功能说明、模块路径、计量口径、兼容性及验证方法。修复可复发的问题时记录触发步骤、根因和回归测试。需求状态变化时更新路线图。没有变化的文档无需改写。
 4. 交付说明写明实际修改的分支和提交、验证范围、未验证项及已知限制。区分源码、安装包、已合并和正式发布。使用合成数据复现，避免提交客户文件、设备序列号和内网路径。
+
+## 双 Agent 协作 · v1.0.0
+
+用户明确启动后，按[本地协议](docs/ai-dev-workflow/AI协作开发协议.md)执行。保留本项目的专业约束与验收标准。先发[评审方模板](docs/ai-dev-workflow/Antigravity启动提示词.md)，再发[开发方模板](docs/ai-dev-workflow/Codex启动提示词.md)。本仓库为 `imbingo/surface-rxy-zxy-analyzer`。
+
+[中心固定版本](https://github.com/imbingo/tool-software-design-skill/tree/d87bc8b3c7579c4d9bf27ad3493c627a6e929e83) · [离线目录](docs/ai-dev-workflow/README.md)。本地副本可独立使用，不依赖外部仓库。升级需单独提交 PR。默认不启动后台任务，不授权其他仓库，不自动合并或发布。
