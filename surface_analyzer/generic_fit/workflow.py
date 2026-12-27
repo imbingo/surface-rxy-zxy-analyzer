@@ -58,6 +58,8 @@ def apply_frame(module, definition):
         combo.setCurrentIndex(combo.findData(value))
     for field, value in zip(module.origin_inputs, origin['custom_origin']):
         field.setValue(value)
+    if definition['name'] in module.frames:
+        raise ValueError('流程坐标系已存在，请在空工作区重放，避免覆盖。')
     module.frame_name.setText(definition['name'])
     module.build_frame()
     if module.frame is None:

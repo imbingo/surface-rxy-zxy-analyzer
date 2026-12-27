@@ -764,3 +764,57 @@ def test_send_from_main_twice_keeps_host_and_generates_names(workspace, tmp_path
         assert module.frame is None
         assert 'RMS' in module.quick_quality.text()
     assert '样件01' in module.summary.text()
+
+
+def test_row_management_and_late_layer_draw(workspace):
+    from PyQt6.QtWidgets import QMenu, QInputDialog, QLabel, QMessageBox
+    from PyQt6.QtTest import QTest
+    from surface_analyzer.generic_fit.workflow import apply_frame
+    app, window, m = workspace
+    window.module_buttons[-1].click()
+    window.setMinimumSize(900, 480)
+    window.resize(960, 600)
+    for i in range(3):
+        m.add_coordinate_point(f'P{i}', [i, 0., 0.])
+    m.origin.setCurrentText('P1')
+    m.apply.click()
+    m.table.selectAll()
+    m.convert.click()
+    wait(app, window)
+    m.table.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
+    pos = m.table.visualItemRect(m.table.item(1, 0)).center()
+    QTest.mouseClick(m.table.viewport(), Qt.MouseButton.RightButton, pos=pos)
+    with patch.object(QMenu, 'exec', lambda menu, *_: menu.actions()[0]), \
+            patch.object(QInputDialog, 'getText', return_value=('参考点', True)):
+        m.feature_menu(pos)
+    assert m.hidden == {'参考点'}
+    assert m.frame['definition']['origin_key'] == '参考点'
+    assert set(m.selected()) == {'P0', 'P2'}
+    assert set(m.converted) == {'P0', '参考点', 'P2'}
+    assert set(m.workflow_recipe()['targets']) == {'P0', 'P2'}
+    with patch.object(QMenu, 'exec', lambda menu, *_: menu.actions()[1]):
+        m.feature_menu(pos)
+    assert not m.hidden and '参考点' not in m.records and '参考点' not in m.converted
+    assert set(m.selected()) == {'P0', 'P2'}
+    m.add_coordinate_point('参考点', [0, 0, 0])
+    assert m.selected() == ['参考点']
+    with patch.object(QMessageBox, 'exec'), patch.object(QMessageBox, 'clickedButton', lambda box: box.defaultButton()):
+        m.apply.click()
+        m.apply.click()
+    assert m.frame['name'] == '工件坐标系 2'
+    with patch.object(QMessageBox, 'exec', side_effect=AssertionError), pytest.raises(ValueError, match='已存在'):
+        apply_frame(m, m.frame)
+    m.view.setCurrentIndex(5)
+    assert m.layers.scale.isVisible()
+    for index in (0, 1):
+        m.view.setCurrentIndex(index)
+        m.layers.draw()
+        assert not m.layers.scale.isVisible()
+    m.view.setCurrentIndex(0)
+    m.workflow.setCurrentIndex(2)
+    app.processEvents()
+    title = window.findChild(QLabel, 'appTitle')
+    badge = window.findChild(QLabel, 'verPill')
+    assert title.width() >= title.fontMetrics().horizontalAdvance(title.text())
+    assert title.geometry().right() < badge.geometry().left()
+    assert all(axis.labelpad >= 0 for axis in (m.ax.xaxis, m.ax.yaxis, m.ax.zaxis))

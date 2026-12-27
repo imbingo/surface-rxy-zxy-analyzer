@@ -519,13 +519,12 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         ab = QHBoxLayout(appbar)
         self.appbar_layout = ab
         ab.setContentsMargins(16, 0, 14, 0)
-        ab.setSpacing(9)
+        ab.setSpacing(4)
         dot = QLabel()
         dot.setFixedSize(30, 30)
         icon_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
         dot.setPixmap(QIcon(str(icon_root / 'assets' / 'SurfaceRxyZxyAnalyzer.png')).pixmap(30, 30))
         app_title = QLabel("面型与 Rxy 分析"); app_title.setObjectName("appTitle")
-        app_title.setMinimumWidth(128)
         ver_pill = QLabel(DISPLAY_VERSION); ver_pill.setObjectName("verPill")
         if BUILD_NUMBER:
             ver_pill.setToolTip(f"Build {BUILD_NUMBER} · {SOURCE_COMMIT[:12]}")
@@ -544,8 +543,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.header_source.setMinimumWidth(0)
         self.header_source.setMaximumWidth(300)
         self.header_source.setStyleSheet("color:#4d5660;padding-left:16px;")
-        ab.addWidget(self.header_source)
-        ab.addStretch()
+        self.header_source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        ab.addWidget(self.header_source, 1)
+        ab.addStretch(0)
 
         self.btn_import_recipe = QPushButton('Recipe')
         self.btn_import_recipe.setToolTip('选择一个单层 Recipe 直接应用。')
@@ -612,6 +612,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self._appbar = appbar
         appbar.installEventFilter(self)
         root.addWidget(appbar)
+        # The title inherits its bold font only after joining the window tree.
+        app_title.ensurePolished()
+        app_title.setMinimumWidth(app_title.sizeHint().width() + 10)
 
         # Keep import provenance in the bottom bar, without a second top strip.
         self.lbl_import_status = ImportStatusLabel("导入状态: --")

@@ -2,6 +2,7 @@
 from pathlib import Path
 from copy import deepcopy
 from collections import OrderedDict
+import re
 import csv
 import json
 import shutil
@@ -15,7 +16,7 @@ from matplotlib.colors import Normalize
 from PyQt6.QtCore import QItemSelectionModel, QPointF, QSignalBlocker, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
-    QMenu, QMessageBox, QScrollArea, QAbstractItemView, QCheckBox, QComboBox, QHeaderView, QPlainTextEdit, QDoubleSpinBox, QFormLayout,
+    QInputDialog, QMenu, QMessageBox, QScrollArea, QAbstractItemView, QCheckBox, QComboBox, QHeaderView, QPlainTextEdit, QDoubleSpinBox, QFormLayout,
     QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QTabBar,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -98,6 +99,15 @@ def direction_tilt(normal):
     return plane_angle_deg(normal, np.array([0., 0., 1.]))
 
 
+class FeatureTable(QTableWidget):
+    def mousePressEvent(self, event):
+        # Row actions must not replace the user's batch selection.
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
 class StepPages(QStackedWidget):
     """Keep hidden coordinate controls out of the active page's geometry."""
     def minimumSizeHint(self):
@@ -176,7 +186,7 @@ class GenericPlaneFitModule:
         self.add.setObjectName('accentBtn')
         self.add.clicked.connect(self.add_current)
         layout.addWidget(self.add)
-        self.table = QTableWidget(0, 4)
+        self.table = FeatureTable(0, 4)
         self.table.setHorizontalHeaderLabels(('特征', '类型', '测点数', '状态'))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -446,9 +456,70 @@ class GenericPlaneFitModule:
         self.selection_changed()
 
     def feature_menu(self, pos):
+        item = self.table.itemAt(pos)
+        if item is None:
+            return
+        target = self.table.item(item.row(), 0).text()
         menu = QMenu(self.table)
-        menu.addAction('移除选中特征  Delete', self.remove_selected).setEnabled(bool(self.selected()))
-        menu.exec(self.table.viewport().mapToGlobal(pos))
+        rename = menu.addAction('重命名…')
+        remove = menu.addAction(f'移除「{target}」')
+        action = menu.exec(self.table.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+        if action is remove:
+            self.remove_features([target])
+        elif action is rename:
+            name, ok = QInputDialog.getText(self.table, '重命名特征', '新名称', text=target)
+            if ok:
+                self.rename_feature(target, name.strip())
+
+    def rename_feature(self, old, new):
+        if old == new or old not in self.records:
+            return
+        if not new or new in self.records or new in self.frames or new in ('machine', 'custom', 'per_axis'):
+            self.message('名称为空、重复或为系统保留名称。')
+            return
+
+        def renamed(value):
+            return new if value == old else value
+
+        selection = [renamed(n) for n in self.selected()]
+        self.records = {renamed(n): r for n, r in self.records.items()}
+        if old in self.hidden:
+            self.hidden.remove(old)
+            self.hidden.add(new)
+        for record in self.records.values():
+            if record.get('operands'):
+                record['operands'] = list(map(renamed, record['operands']))
+        for results in self.frame_results.values():
+            if old in results:
+                results[new] = results.pop(old)
+        frames = [*self.frames.values(), self.frame]
+        frames.extend(r['frame'] for group in self.frame_results.values() for r in group.values())
+        for frame in frames:
+            if not frame or not frame.get('definition'):
+                continue
+            definition = frame['definition']
+            for key in ('source_keys', 'axis_origins'):
+                if key in definition:
+                    definition[key] = list(map(renamed, definition[key]))
+            definition['origin_key'] = renamed(definition['origin_key'])
+            frame['sources'] = list(map(renamed, frame.get('sources', [])))
+            if definition['origin_key'] == 'per_axis':
+                axes = definition['axis_origins']
+                frame['origin_source'] = '按 X′ / Y′ / Z′ 分别约束：' + '，'.join(
+                    axis+'′='+('机器原点' if key == 'machine' else str(key))
+                    for axis, key in zip('XYZ', axes))
+            else:
+                frame['origin_source'] = renamed(frame.get('origin_source'))
+        for combo in (*self.sources, self.origin, *self.axis_origins):
+            if combo.currentData() == old:
+                with QSignalBlocker(combo):
+                    combo.setItemData(combo.currentIndex(), new)
+        if old in self.layers.settings:
+            self.layers.settings[new] = self.layers.settings.pop(old)
+        self.layers.configs = {(mode, renamed(name)): cfg
+                               for (mode, name), cfg in self.layers.configs.items()}
+        self.refresh(selection=selection)
 
     def frame_menu(self, pos):
         if self.frame:
@@ -760,24 +831,33 @@ class GenericPlaneFitModule:
             combo.setVisible(i < 2 or kind in ('三点平面', '三中心拟合线'))
 
     def remove_selected(self):
-        names = self.selected()
+        self.remove_features(self.selected())
+
+    def remove_features(self, names):
         if not names:
             return
+        selection = [n for n in self.selected() if n not in names]
         blockers = [QSignalBlocker(self.table), QSignalBlocker(self.table.selectionModel())]
         try:
             self.table.clearSelection()
             for name in names:
                 self.records.pop(name)
+                self.hidden.discard(name)
+                self.layers.settings.pop(name, None)
+                for key in list(self.layers.configs):
+                    if key[1] == name:
+                        del self.layers.configs[key]
             for results in self.frame_results.values():
                 for name in names: results.pop(name,None)
             self.draft_frame = None
-            self.refresh()
+            self.refresh(selection=selection)
         finally:
             del blockers
-        self.message('已移除选中条目。其余构造特征和坐标系保留建立时的几何快照。')
+        self.message('已移除指定条目。其余构造特征和坐标系保留建立时的几何快照。')
 
-    def refresh(self, select=None):
-        selection = (self.selected()) if self.table.rowCount() else []
+    def refresh(self, select=None, *, selection=None):
+        if selection is None:
+            selection = self.selected()
         if select:
             selection = [select]
         table_was_blocked = self.table.blockSignals(True)
@@ -898,7 +978,7 @@ class GenericPlaneFitModule:
                 box.setDefaultButton(save)
                 box.exec()
                 if box.clickedButton() is save:
-                    name = self.unique_name(name, '')
+                    name = self.unique_name(re.sub(r' +[0-9]+$', '', name), '')
                     self.frame_name.setText(name)
                 elif box.clickedButton() is not overwrite:
                     return
@@ -1175,10 +1255,11 @@ class GenericPlaneFitModule:
         payloads = [self.display_payload(name, converted_view) for name in visible]
         self._display_payloads = payloads
         compact = self.view.window().height() < 750
-        self.figure.subplots_adjust(left=.08, right=.97, bottom=.26 if compact else .12, top=.97)
+        self.figure.subplots_adjust(left=.08, right=.97, bottom=.37 if compact else .12, top=.97)
         multi = self.view.currentIndex() == 5
         for widget in (self.canvas, self.detail, self.color_title, self.color_mode):
             widget.setVisible(not multi)
+        self.detail.setVisible(not multi and not (compact and self.pages.currentIndex() == 1))
         if multi and not self._multi:
             self.layers.reset_measurement(False)
         self._multi = multi
@@ -1315,7 +1396,9 @@ class GenericPlaneFitModule:
         # Keep labels legible even when the coordinate form leaves a short canvas.
         self.ax.tick_params(labelsize=7 if compact else 9, pad=0 if compact else 3)
         for axis in (self.ax.xaxis, self.ax.yaxis, self.ax.zaxis):
-            axis.labelpad = -9 if compact else 4
+            axis.labelpad = 0 if compact else 4
+            if compact:
+                axis.set_ticks([])
             axis.label.set_fontsize(8 if compact else 10)
         self.ax.view_init(elev=camera[0],azim=camera[1])
         self.ax.set_visible(self.view.currentIndex() == 0)
@@ -1326,6 +1409,7 @@ class GenericPlaneFitModule:
         colored_residuals = [p for p in payloads if p.get('values') is not None]
         if self.color_mode.currentIndex() == 2 and len(colored_residuals) > 1:
             details.append('多选共用统一色标，每个特征按自己的拟合几何计算残差。直线为非负正交距离。')
+        self.detail.setMaximumHeight(42 if compact else 68)
         self.detail.setPlainText('\n'.join(details) or
             ('已选 '+ '、'.join(shown)+'，测点与拟合方向见三维视图。' if shown else '尚无特征。请从主控添加当前点集。'))
 

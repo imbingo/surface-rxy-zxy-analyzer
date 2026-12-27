@@ -404,7 +404,7 @@ class MultiSurface(QWidget):
         ax.view_init(*camera)
         mode = self.color.currentIndex()
         for control in (self.scope, self.scale):
-            control.setVisible(mode != 1)
+            control.setVisible(mode != 1 and (control is not self.scale or not self.isHidden()))
             control.setEnabled(bool(self.items))
         if not self.items:
             ax.set_axis_off()
