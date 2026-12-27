@@ -29,7 +29,8 @@ def test_constructions_and_independent_origin(workspace):
     np.testing.assert_allclose(line.direction,[2**-.5,2**-.5,0])
 
 
-def test_saved_flow_replays_fresh_files_and_displays_results(workspace,tmp_path):
+@pytest.mark.parametrize('mode', ['投影倾角', '固定轴 X→Y', '固定轴 Y→X'])
+def test_saved_flow_replays_fresh_files_and_displays_results(workspace,tmp_path,mode):
     app,w,m=workspace
     x,y=np.meshgrid(np.linspace(-4,4,11),np.linspace(-3,3,9));x,y=x.ravel(),y.ravel()
     add_points(app,w,m,tmp_path,'基准面',np.c_[x,y,.01*x+.02*y+3])
@@ -46,7 +47,12 @@ def test_saved_flow_replays_fresh_files_and_displays_results(workspace,tmp_path)
     np.testing.assert_allclose((initial_origin-np.array([2,3,0]))@initial_basis[:2].T,0,atol=1e-10)
     assert initial_origin[2]==pytest.approx(.01*initial_origin[0]+.02*initial_origin[1]+3)
     select(m,['待测面'])
-    recipe=m.workflow_recipe();validate(recipe)
+    m.angle_mode.setCurrentText(mode)
+    recipe=m.workflow_recipe()
+    assert recipe['angle_mode'] == mode
+    if mode == '投影倾角':
+        recipe.pop('angle_mode')
+    validate(recipe)
     assert 'basis' not in recipe['frame']
     library=RecipeLibrary(tmp_path/'recipes')
     path=library.save(recipe,'工件三维流程')
@@ -94,7 +100,13 @@ def test_saved_flow_replays_fresh_files_and_displays_results(workspace,tmp_path)
     assert (output/'report.html').is_file() and (output/'points.csv').is_file()
     text=(output/'report.html').read_text(encoding='utf-8')
     assert '残差 PV' in text and 'µrad' in text and 'next_' in text
+    assert mode in text
+    m.angle_mode.setCurrentText('投影倾角')
     m.apply_workflow_result(payload)
+    assert m.angle_mode.currentText() == mode
+    if mode != '投影倾角':
+        np.testing.assert_allclose(m.displayed_angles('待测面', converted),
+                                   engine.ordered_angles(m.frame['basis'] @ normal, mode), atol=1e-9)
     assert m.frame['origin'][2]>5
     assert m.sources[0].currentText()=='基准面'
     assert m.origin.currentData()=='per_axis'

@@ -58,6 +58,8 @@ def validate(data):
     targets=data.get('targets')
     measured={f['name'] for f in features if f['mode']!='construct'}
     if not isinstance(targets,list) or not targets or any(n not in measured for n in targets): raise ValueError('待转换特征无效。')
+    from .generic_fit.engine import ANGLE_MODES
+    if data.get('angle_mode', ANGLE_MODES[0]) not in ANGLE_MODES: raise ValueError('角度定义无效。')
     if data.get('angle_unit') not in ('°','mrad','µrad'): raise ValueError('角度单位无效。')
     return data
 
@@ -121,6 +123,7 @@ def execute(recipe, files, output, report):
             if name not in module.records: raise ValueError(name+'：'+module.note.text())
         stage=70;report(stage,'重新建立工件坐标系')
         helpers.apply_frame(module,recipe['frame'])
+        module.angle_mode.setCurrentText(recipe.get('angle_mode', '投影倾角'))
         module.unit.setCurrentText(recipe['angle_unit'])
         helpers.select(module,recipe['targets'])
         stage=75;module.convert_selected()
@@ -140,7 +143,7 @@ def execute(recipe, files, output, report):
                 destination=output/f'full_{i:03d}';destination.mkdir()
                 shutil.copy2(Path(r['files'].name)/'转换测点.csv',destination/'转换测点.csv')
                 converted[name]['full_csv_folder']=str(destination)
-        save_snapshot(output,dict(records=records,frame=module.frame,converted=converted))
+        save_snapshot(output,dict(angle_mode=module.angle_mode.currentText(), records=records,frame=module.frame,converted=converted))
         for role,entry in hashes.items():
             if sha256_file(entry['path'])!=entry['sha256']: raise ValueError(role+'：运行期间源文件已变化，结果无效。')
         atomic_json(output/'recipe.json',recipe)

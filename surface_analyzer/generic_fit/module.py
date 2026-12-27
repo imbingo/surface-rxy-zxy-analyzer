@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 )
 from .quality import evaluate as evaluate_quality, residuals as geometric_residuals
 from .alignment import Feature, alignment, constructed, measured, resolve_origin
-from .engine import fit_center, fit_plane, fit_plane_with_outlier_rejection, normal_angles_in_frame, plane_angle_deg
+from .engine import ANGLE_MODES, ordered_angles, fit_center, fit_plane, fit_plane_with_outlier_rejection, normal_angles_in_frame, plane_angle_deg
 from .matrix_leveling import run_leveling
 from surface_analyzer.workers import TaskCancelled
 
@@ -184,6 +184,10 @@ class GenericPlaneFitModule:
         self.unit = NoWheelComboBox()
         self.unit.addItems(UNITS)
         self.unit.setCurrentText('µrad')
+        self.angle_mode = NoWheelComboBox()
+        self.angle_mode.addItems(ANGLE_MODES)
+        self.angle_mode.setToolTip('相对当前坐标系的固定轴主动旋转，取正 Z 半球主值。竖直面方向不唯一。')
+        top.addWidget(self.angle_mode)
         top.addWidget(self.unit)
         layout.addLayout(top)
         self.pages = QStackedWidget()
@@ -343,6 +347,7 @@ class GenericPlaneFitModule:
         self.layers.hide()
         self.workflow.currentChanged.connect(self.change_step)
         self.unit.currentIndexChanged.connect(self.render)
+        self.angle_mode.currentIndexChanged.connect(self.render)
         for combo in (*self.sources, *self.axes, self.origin, *self.axis_origins):
             combo.currentIndexChanged.connect(self.invalidate_frame)
         for spin in self.origin_inputs:
@@ -853,11 +858,33 @@ class GenericPlaneFitModule:
                            on_error=lambda e: self.message('转换失败：'+str(e)))
 
     @staticmethod
-    def record_angles(record, frame):
+    def record_angles(record, frame, mode=ANGLE_MODES[0]):
         feature = record['geometry']
         if feature.kind not in ('平面', '圆', '三点平面', '两面中面（和）', '两面中面（差）'):
             return (None, None)
+        if mode != ANGLE_MODES[0]:
+            return ordered_angles(frame['basis'] @ feature.direction if frame else feature.direction, mode)
         return normal_angles_in_frame(feature.direction, frame['basis'] if frame else np.eye(3))['measure_rx_ry_deg']
+
+    @staticmethod
+    def rotation_warning(angles, mode):
+        if mode == ANGLE_MODES[0]:
+            return ''
+        if None in angles:
+            return '竖直面方向不唯一，旋转角不可定义'
+        if max(map(abs, angles)) >= 89.9:
+            return '接近竖直边界，旋转角对噪声敏感'
+        return ''
+
+    def displayed_angles(self, name, result):
+        mode = self.angle_mode.currentText()
+        if result and mode == ANGLE_MODES[0]:
+            return result['angles']
+        if result:
+            normal = result['provenance'].get('frame', {}).get('B_normal_in_frame')
+            if normal is not None:
+                return ordered_angles(normal, mode)
+        return self.record_angles(self.records[name], result['frame'] if result else self.frame, mode)
 
     def display_payload(self, name, converted_view):
         record = self.records[name]
@@ -1024,16 +1051,20 @@ class GenericPlaneFitModule:
         for row, payload in enumerate(payloads):
             name, record, result = payload['name'], payload['record'], payload['result']
             feature = record['geometry']
-            angles = result['angles'] if result else self.record_angles(record, self.frame)
+            angles = self.displayed_angles(name, result)
             quality = record.get('quality')
             has_angles = feature.kind in ('平面', '圆', '三点平面', '两面中面（和）', '两面中面（差）')
             angle_texts = tuple(self.angle(a) if has_angles else '—' for a in angles)
+            warnings = list(quality['warnings']) if quality else []
+            warning = self.rotation_warning(angles, self.angle_mode.currentText()) if has_angles else ''
+            if warning:
+                warnings.append(warning)
             values = (name, *angle_texts,
                       f"{quality['rms_mm']*1000:.6g}" if quality else '—',
                       f"{quality['pv_mm']*1000:.6g}" if quality else '—',
                       f"{quality['input_count']:,}" if quality else '—',
                       f"{quality['retained_count']:,}" if quality else '—',
-                      ' · '.join(quality['warnings']) or '无' if quality else '—',
+                      ' · '.join(warnings) or ('无' if quality else '—'),
                       result['scope'] if result else record['scope'])
             for column, text in enumerate(values):
                 item = QTableWidgetItem(text)
@@ -1254,13 +1285,17 @@ class GenericPlaneFitModule:
         if not results or not path:
             return
         unit = self.unit.currentText()
+        mode = self.angle_mode.currentText()
+        results = {n:dict(r, angles=self.displayed_angles(n, r)) for n,r in results.items()}
+        angular_names = {n for n in results if self.records[n]['geometry'].kind in
+                         ('平面', '圆', '三点平面', '两面中面（和）', '两面中面（差）')}
         def work(progress,cancelled):
             sections=[]
             for name,result in results.items():
                 if cancelled.is_set():
                     raise TaskCancelled()
                 frame=result['frame']
-                text=(f"{name}\n统计范围：{result['scope']}\n坐标系：{frame['name']}\n"+
+                text=(f"{name}\n角度定义：{mode}（相对所列坐标系）\n统计范围：{result['scope']}\n坐标系：{frame['name']}\n"+
                     f"主轴与定向：{dict(zip(frame['axes'],frame['sources']))}\n原点：{frame['origin_source']} {frame['origin']} mm\n"+
                     f"坐标轴（原坐标中）：{frame['basis']}\n"+
                     f"最高 XYZ′：{result['maximum']} mm\n最低 XYZ′：{result['minimum']} mm\n"+
@@ -1282,6 +1317,10 @@ class GenericPlaneFitModule:
                              "质量警告："+(' · '.join(quality['warnings']) or '无'))
                 text += '\n输入和处理记录：\n'+json.dumps(result['provenance'],ensure_ascii=False,indent=2,
                     default=lambda v: v.tolist() if isinstance(v,(np.ndarray,np.generic)) else str(v))
+                if name in angular_names:
+                    warning = self.rotation_warning(result['angles'], mode)
+                    if warning:
+                        text += '\n角度警告：' + warning
                 sections.append('<pre>'+escape(text)+'</pre>')
             html = ('<!doctype html><meta charset="utf-8"><title>坐标转换报告</title>'
                     '<style>body{font:16px/1.6 sans-serif;margin:32px}pre{white-space:pre-wrap}</style>'
@@ -1306,9 +1345,10 @@ class GenericPlaneFitModule:
         if not path or not (self.records or self.frames):
             return
         frames=deepcopy(self.frames)
+        mode = self.angle_mode.currentText()
         records, frame, unit = dict(self.records), self.frame, self.unit.currentText()
         def work(progress, cancelled):
-            payload = dict(schema_version=2, angle_display_unit=unit, frame=frame, saved_frames=frames, features={})
+            payload = dict(schema_version=2, angle_mode=mode, angle_display_unit=unit, frame=frame, saved_frames=frames, features={})
             for i, (name, record) in enumerate(records.items()):
                 if cancelled.is_set():
                     raise TaskCancelled()
@@ -1316,7 +1356,7 @@ class GenericPlaneFitModule:
                 feature, fit = record['geometry'], record['fit']
                 payload['features'][name] = dict(kind=feature.kind, point_mm=feature.point,
                     direction=feature.direction, scope=record['scope'], snapshot=record['snapshot'],
-                    operands=record.get('operands'), angles_deg=self.record_angles(record, frame),
+                    operands=record.get('operands'), angles_deg=self.record_angles(record, frame, mode),
                     rms_mm=record['quality']['rms_mm'] if record.get('quality') else None,
                     center_fit=record.get('center_fit'), quality=record.get('quality'),
                     full_quality=record.get('full_quality'))
@@ -1355,6 +1395,7 @@ class GenericPlaneFitModule:
         self.apply_selected_frame()
         from .workflow import select
         select(self, list(self.converted))
+        self.angle_mode.setCurrentText(payload.get('angle_mode', ANGLE_MODES[0]))
         self.unit.setCurrentText(payload.get('angle_unit', self.unit.currentText()))
         self.workflow.setCurrentIndex(3)
         self.render()

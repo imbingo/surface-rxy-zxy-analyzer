@@ -142,6 +142,7 @@ class RecipeMixin:
                                    worker='feature_workflow', idle_timeout=120)
             progress(98, '加载本次拟合结果')
             payload = load_snapshot(output)
+            payload['angle_mode'] = data.get('angle_mode', '投影倾角')
             payload['angle_unit'] = data['angle_unit']
             return result, payload
         def accept(value):

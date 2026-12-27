@@ -169,7 +169,18 @@ class FileWorkspaceMixin:
             return
         entry = self._workspace_files[active]
         source = self.import_info.get('source_path')
-        if source and self._same_path_lexical(source, entry.path):
+        matches = source and self._same_path_lexical(source, entry.path)
+        # Only check aliases for local temporary workspace members. Never
+        # resolve arbitrary historical paths when capturing the current item.
+        if source and not matches and entry.fingerprint and Path(source).name == entry.path.name:
+            import tempfile
+            root = Path(tempfile.gettempdir())
+            if not str(root).startswith('\\') and all(Path(p).is_relative_to(root) for p in (source, entry.path)):
+                try:
+                    matches = entry.path.samefile(source)
+                except (OSError, ValueError):
+                    pass
+        if matches:
             recipe = self._workspace_file_recipe()
             if entry.result is not None:
                 for section in ('input', 'large_file'):
@@ -389,7 +400,8 @@ class FileWorkspaceMixin:
         """Open or replace the current entry, as for traditional single-file import."""
         if self._workspace_busy():
             return False
-        if not isinstance(path, (str, os.PathLike)) or not str(path).strip():
+        if (not isinstance(path, (str, os.PathLike)) or not str(path).strip()
+                or (str(path).startswith('~') and str(path)[1:2] not in ('', '/', chr(92)))):
             self._workflow_notice('warning', '无法打开文件', '文件路径无效。')
             return False
         self._capture_workspace_file()

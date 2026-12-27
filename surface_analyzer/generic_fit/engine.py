@@ -202,6 +202,31 @@ def two_plane_frame(first, second, policy, *, flip_first=False, flip_second=Fals
                 warnings=warnings)
 
 
+ANGLE_MODES = ('投影倾角', '固定轴 X→Y', '固定轴 Y→X')
+
+
+def ordered_angles(normal, mode):
+    """Active right-handed fixed axes, principal solution on the +Z hemisphere."""
+    if mode not in ANGLE_MODES[1:]:
+        raise ValueError('未知旋转顺序')
+    n = np.asarray(normal, dtype=float)
+    length = np.linalg.norm(n)
+    if not np.isfinite(length) or length < 1e-12:
+        raise ValueError('无效法向量')
+    x, y, z = n / length
+    if abs(z) <= 1e-12:
+        return (None, None)  # unoriented vertical plane has ambiguous sign
+    if z < 0:
+        x, y, z = -x, -y, -z
+    if mode == ANGLE_MODES[1]:
+        d = np.hypot(x, z)
+        rx, ry = np.arctan2(-y, d), np.arctan2(x, z)
+    else:
+        d = np.hypot(y, z)
+        rx, ry = np.arctan2(-y, z), np.arctan2(x, d)
+    return tuple(float(v) for v in np.degrees([rx, ry]))
+
+
 def normal_angles_in_frame(normal, basis):
     nx, ny, nz = basis @ normal
     warnings = []

@@ -38,7 +38,7 @@ def capture(module):
     return dict(recipe_type=TYPE, schema_version=1, app_version=module.host.app_version,
                 roles=roles, features=definitions,
                 frame=dict(name=frame['name'], axes=list(frame['axes']), definition=deepcopy(frame['definition'])),
-                targets=targets, angle_unit=module.unit.currentText(),
+                targets=targets, angle_unit=module.unit.currentText(), angle_mode=module.angle_mode.currentText(),
                 coordinate_policy='machine_inputs',
                 note='ROI 与姿态操作按保存的单层参数重放；新数据须满足相同坐标约定，未自动补偿上料旋转。')
 
