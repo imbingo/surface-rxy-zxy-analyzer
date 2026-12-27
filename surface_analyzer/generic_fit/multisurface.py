@@ -1,9 +1,10 @@
 """Bounded previews of measured surfaces in the active measurement frame."""
 from concurrent.futures import ThreadPoolExecutor, CancelledError
 from threading import Event
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QTimer, Qt, QSignalBlocker
+from PyQt6.QtWidgets import QDialog, QPushButton, QComboBox
 import numpy as np
-from matplotlib import colormaps
+from matplotlib import colormaps, ticker
 from surface_analyzer.color_scale_widget import ColorScaleButton
 from surface_analyzer.plotting import resolve_color_limits
 from matplotlib.colors import Normalize
@@ -159,6 +160,8 @@ class MultiSurface(QWidget):
         def choice(bar, title, options, slot):
             field = combo()
             field.addItems(options)
+            field.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            field.setMinimumContentsLength(4)
             field.currentIndexChanged.connect(slot)
             if title:
                 bar.addWidget(QLabel(title))
@@ -183,33 +186,80 @@ class MultiSurface(QWidget):
         self.scale = ColorScaleButton(allow_global=False, default_cmap='turbo')
         self.configs = {}
         self.scale.configChanged.connect(self.change_scale)
-        bar.addWidget(self.scale)
+
         self.gain = choice(bar, '起伏', ['1×', '10×', '100×', '1000×'], self.draw)
+        core = bar
+        core.setSpacing(3)
+        self.popup = QDialog(self, Qt.WindowType.Popup)
+        popup = QVBoxLayout(self.popup)
+        bar = QHBoxLayout()
+        popup.addLayout(bar)
+        bar.addWidget(self.scope)
+        bar.addStretch()
+        bar = QHBoxLayout()
+        popup.addLayout(bar)
         self.gap = number(bar, '展开', 0, 1e5, ' mm', self.draw)
         self.alpha = number(bar, '不透明度', 0, 100, '%', self.draw)
         self.alpha.setValue(90)
         self.point_size = number(bar, '点大小', 0, 100, '', self.draw)
         self.point_size.setToolTip('0 为自动，大于 0 时指定点面积')
         bar.addStretch()
-        bar = row()
+        bar = QHBoxLayout()
+        popup.addLayout(bar)
         self.layer = choice(bar, '图层', [], self.select_layer)
         self.layer.setMaximumWidth(165)
         self.position = choice(bar, '', ['原始 Z', '偏移 Z', '指定均值 Z'], self.change_mode)
         self.value = number(bar, '', -1e6, 1e6, ' mm', self.save)
-        self.section = choice(bar, '辅助视图', ['关闭', 'XZ 剖面 · Y', 'YZ 剖面 · X',
+        more = QPushButton('设置 ▾')
+        more.clicked.connect(lambda: self.show_settings(more))
+        for title, slot in [('共面查看（临时均值归零）', self.coplanar), ('恢复测量坐标', lambda: self.reset_measurement())]:
+            button = QPushButton(title)
+            button.clicked.connect(slot)
+            popup.addWidget(button)
+        bar = core
+        self.section = choice(bar, '', ['关闭', 'XZ 剖面 · Y', 'YZ 剖面 · X',
                                             'XZ 投影', 'YZ 投影', 'XZ + YZ 投影', '四视图'], self.draw)
         self.height_mode = choice(bar, '', ['实际高度', '去倾斜残差', '跟随 3D'], self.draw)
         self.height_mode.setToolTip('实际高度含图层 Z 设置。跟随 3D 额外应用起伏放大和展开。')
         self.coord = number(bar, '', -1e6, 1e6, ' mm', self.draw)
-        bar.addStretch()
+        bar.addWidget(more)
+        for control in (self.color, self.section, self.gain, self.height_mode):
+            control.setMinimumContentsLength(6 if control is not self.gain else 4)
+            control.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+            control.currentTextChanged.connect(control.setToolTip)
+        self.coordinate_label.setWordWrap(True)
+        self.reset_measurement(False)
         layout.addWidget(self.coordinate_label)
         self.fig = Figure(figsize=(7, 5))
         self.canvas = host.make_canvas(self.fig)
+        self.canvas.setMinimumSize(1, 1)
         layout.addWidget(self.canvas, 1)
         self.info = QLabel()
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
         self.ax = None
+
+    def show_settings(self, anchor):
+        self.popup.adjustSize()
+        self.popup.move(anchor.mapToGlobal(anchor.rect().bottomRight()) - self.popup.rect().topRight())
+        self.popup.show()
+
+    def coplanar(self):
+        self.settings = {n:(s, 2, 0.) for n,s in self.items.items()}
+        self.restore()
+        self.draw()
+        self.popup.hide()
+
+    def reset_measurement(self, redraw=True):
+        self.settings.clear()
+        for combo, idx in ((self.color, 2), (self.gain, 0), (self.height_mode, 0)):
+            with QSignalBlocker(combo):
+                combo.setCurrentIndex(idx)
+        self.gap.setValue(0)
+        self.restore()
+        if redraw:
+            self.draw()
+            self.popup.hide()
 
     def select_layer(self):
         self.restore()
@@ -337,7 +387,18 @@ class MultiSurface(QWidget):
         profile = section in (1, 2)
         self.coord.setVisible(profile)
         self.height_mode.setVisible(section >= 3)
-        area = [.01, .43, .46, .54] if four else [.01, .32 if section else .06, .79,
+        effects = []
+        if self.gain.currentIndex(): effects.append('起伏 '+self.gain.currentText())
+        if self.gap.value(): effects.append(f'展开 {self.gap.value():g} mm')
+        if any(v[1] for v in self.settings.values()): effects.append('图层 Z 已调整')
+        if section >= 3: effects.append('投影 '+self.height_mode.currentText()+' · 跟随着色')
+        if profile: effects.append('剖面为去倾斜残差')
+        altered = (self.gain.currentIndex() or self.gap.value() or any(v[1] for v in self.settings.values())
+                   or self.color.currentIndex()==0 or profile or (section>=3 and self.height_mode.currentIndex()==1))
+        self.coordinate_label.setText(' · '.join([self.frame_label,
+            ('示意/残差观察' if altered else '原始 Z')+' · '+self.color.currentText(), *effects]))
+        self.coordinate_label.setStyleSheet('font-weight:bold;color:#c67415' if altered else '')
+        area = [.005, .49, .38, .42] if four else [.01, .32 if section else .06, .79,
                                                    .65 if section else .91]
         self.ax = ax = self.fig.add_axes(area, projection='3d', proj_type='ortho')
         ax.view_init(*camera)
@@ -351,11 +412,11 @@ class MultiSurface(QWidget):
                 self.info.setText('正在按当前工件坐标系重算各层形貌…')
                 self.canvas.draw_idle()
                 return
-            self.info.setText('请在左侧选择有二维 XY 分布的测点集或平面，Ctrl 可多选。')
+            self.info.setText('请在左侧显示具有二维 XY 分布的测点集或平面。')
             self.canvas.draw_idle()
             return
         line = self.fig.add_axes([.12, .11, .72, .15]) if profile else None
-        xy = self.fig.add_axes([.51,.51,.29,.38]) if four else None
+        xy = self.fig.add_axes([.55,.52,.245,.36]) if four else None
         projections = {}
         if section >= 3:
             dimensions = [section-3] if section < 5 else [0, 1]
@@ -409,7 +470,7 @@ class MultiSurface(QWidget):
                 ax.scatter(*points.T, s=marker_area(len(points), self.point_size.value()), color=color if mode == 1 else cmap(norm(data[ok])),
                            alpha=alpha, depthshade=False)
             pv = (s['limits'][1]-s['limits'][0])*1000
-            ax.plot([], [], [], color=color, lw=3, label=f"{name}   Z {s['mean']+dz:.5f} mm   PV {pv:.3f} µm")
+            ax.plot([], [], [], color=color, lw=3, label=name[:14] if four else f"{name}   Z {s['mean']+dz:.5f} mm   PV {pv:.3f} µm")
             if projections:
                 pts = s['preview']
                 height = projection_height(s, dz, self.height_mode.currentIndex(),
@@ -432,6 +493,10 @@ class MultiSurface(QWidget):
         ax.set_box_aspect((1.6, 1, .75))
         if four:
             self.fig.legend(*ax.get_legend_handles_labels(), loc='upper center', fontsize=8, frameon=False, ncol=3)
+            ax.tick_params(labelsize=7, pad=0)
+            for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+                axis.labelpad = -4
+                axis.set_major_locator(ticker.MaxNLocator(3))
         else:
             ax.legend(loc='upper center', fontsize=8, frameon=False, ncol=2)
         if mode != 1:
@@ -446,13 +511,19 @@ class MultiSurface(QWidget):
             line.grid(alpha=.2)
             if not line.has_data():
                 line.text(.5, .5, '截面超出范围', transform=line.transAxes, ha='center')
-        self.info.setText(f'共 {len(layers)} 层 · 独立一阶去倾斜 · 网格预览，截面取邻近格点。'
+        self.info.setText(f'共 {len(layers)} 层 · 网格预览。' 
                           'Z 设置仅在此视图生效，展开和放大不参与统计。')
         if projections:
             sampled = any(s['count'] > len(s['preview']) for _, s, _ in layers)
             scope = '投影显示抽样，保留分段极值' if sampled else '投影覆盖全部写入点'
             detail = ['含图层 Z 设置，不含展开和放大', '各层独立去倾斜', '含起伏放大与展开，仅供显示'][self.height_mode.currentIndex()]
-            self.info.setText(f'共 {len(layers)} 层 · {scope} · {detail}。投影按图层颜色区分。')
+            self.info.setText(f'共 {len(layers)} 层 · {scope} · {detail}。投影跟随 3D 着色。')
+        if self.frame_key:
+            for plot in self.fig.axes:
+                for axis in 'xyz':
+                    getter = getattr(plot, 'get_'+axis+'label', None)
+                    if getter and '(mm)' in getter():
+                        getattr(plot, 'set_'+axis+'label')(getter().replace(' (mm)', '′ (mm)'))
         if independent and mode != 1:
             self.info.setText(self.info.text() + ' 独立色标仅显示当前图层范围，跨层请比较数值。')
         self.canvas.draw_idle()

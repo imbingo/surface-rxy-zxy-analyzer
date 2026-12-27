@@ -503,7 +503,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, not self.use_system_frame)
         screen = QApplication.primaryScreen().availableGeometry() if QApplication.primaryScreen() else None
         min_w = min(1180, max(900, int(screen.width() * 0.78))) if screen else 1080
-        min_h = min(700, max(620, int(screen.height() * 0.80))) if screen else 680
+        min_h = min(700, max(480, int(screen.height() * 0.80))) if screen else 680
         self.setMinimumSize(min_w, min_h)
         central = QWidget()
         central.setObjectName("centralRoot")
@@ -525,6 +525,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         icon_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
         dot.setPixmap(QIcon(str(icon_root / 'assets' / 'SurfaceRxyZxyAnalyzer.png')).pixmap(30, 30))
         app_title = QLabel("面型与 Rxy 分析"); app_title.setObjectName("appTitle")
+        app_title.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
         ver_pill = QLabel(DISPLAY_VERSION); ver_pill.setObjectName("verPill")
         if BUILD_NUMBER:
             ver_pill.setToolTip(f"Build {BUILD_NUMBER} · {SOURCE_COMMIT[:12]}")
@@ -2794,7 +2795,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def _build_parallel_right_panel(self):
         panel = QWidget()
-        panel.setMinimumHeight(620)
+        panel.setMinimumHeight(360)
         outer = QVBoxLayout(panel)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(10)

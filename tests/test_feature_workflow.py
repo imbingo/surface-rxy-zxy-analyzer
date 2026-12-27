@@ -39,7 +39,7 @@ def test_saved_flow_replays_fresh_files_and_displays_results(workspace,tmp_path,
     m.workflow.setCurrentIndex(1)
     m.sources[0].setCurrentText('基准面')
     m.origin.setCurrentIndex(m.origin.findData('per_axis'))
-    assert m.pages.height()>=m.pages.currentWidget().sizeHint().height()+8
+    assert m.step_area.widget() is m.pages and m.axis_origin_row.isVisible()
     for c,key in zip(m.axis_origins,['定位中心','定位中心','基准面']):c.setCurrentIndex(c.findData(key))
     m.build_frame();assert m.frame is not None
     initial_origin=m.frame['origin'].copy()
