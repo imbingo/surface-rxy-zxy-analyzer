@@ -77,7 +77,9 @@ class ContextMenuTests(unittest.TestCase):
             actions['撤销删点'].trigger()
             self.assertEqual(len(w.active_idx), 100)
             self.assertTrue(w.manual_mask.all())
-            self.assertFalse(w._build_selection_context_menu().actions())
+            menu = w._build_selection_context_menu()
+            self.assertEqual([a.text() for a in menu.actions()], ['发送当前有效点到通用三维拟合'])
+            self.assertIn('平面', [a.text() for a in menu.actions()[0].menu().actions()])
             w._task_thread = object()
             with patch.object(w, '_show_selection_context_menu') as popup:
                 w.on_canvas_click(SimpleNamespace(button=3))
