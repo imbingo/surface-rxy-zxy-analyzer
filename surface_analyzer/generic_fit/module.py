@@ -1174,7 +1174,8 @@ class GenericPlaneFitModule:
         converted_view = self.frame is not None
         payloads = [self.display_payload(name, converted_view) for name in visible]
         self._display_payloads = payloads
-        self.figure.subplots_adjust(left=.08, right=.97, bottom=.12, top=.97)
+        compact = self.view.window().height() < 750
+        self.figure.subplots_adjust(left=.08, right=.97, bottom=.26 if compact else .12, top=.97)
         multi = self.view.currentIndex() == 5
         for widget in (self.canvas, self.detail, self.color_title, self.color_mode):
             widget.setVisible(not multi)
@@ -1312,10 +1313,10 @@ class GenericPlaneFitModule:
         suffix = '′' if converted_view and self.frame else ''
         self.ax.set(xlabel='X'+suffix+' (mm)',ylabel='Y'+suffix+' (mm)',zlabel='Z'+suffix+' (mm)')
         # Keep labels legible even when the coordinate form leaves a short canvas.
-        compact = self.canvas.height() < 250
         self.ax.tick_params(labelsize=7 if compact else 9, pad=0 if compact else 3)
         for axis in (self.ax.xaxis, self.ax.yaxis, self.ax.zaxis):
-            axis.labelpad = -5 if compact else 4
+            axis.labelpad = -9 if compact else 4
+            axis.label.set_fontsize(8 if compact else 10)
         self.ax.view_init(elev=camera[0],azim=camera[1])
         self.ax.set_visible(self.view.currentIndex() == 0)
         self.projection.set_visible(self.view.currentIndex() != 0)

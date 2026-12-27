@@ -525,7 +525,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         icon_root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
         dot.setPixmap(QIcon(str(icon_root / 'assets' / 'SurfaceRxyZxyAnalyzer.png')).pixmap(30, 30))
         app_title = QLabel("面型与 Rxy 分析"); app_title.setObjectName("appTitle")
-        app_title.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+        app_title.setMinimumWidth(128)
         ver_pill = QLabel(DISPLAY_VERSION); ver_pill.setObjectName("verPill")
         if BUILD_NUMBER:
             ver_pill.setToolTip(f"Build {BUILD_NUMBER} · {SOURCE_COMMIT[:12]}")

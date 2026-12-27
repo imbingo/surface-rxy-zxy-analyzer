@@ -492,7 +492,9 @@ class MultiSurface(QWidget):
         ax.set(xlabel='X (mm)', ylabel='Y (mm)', zlabel='显示 Z (mm)')
         ax.set_box_aspect((1.6, 1, .75))
         if four:
-            self.fig.legend(*ax.get_legend_handles_labels(), loc='upper center', fontsize=8, frameon=False, ncol=3)
+            # Host theme handling follows axes legends, including on theme changes.
+            ax.legend(loc='upper center', bbox_to_anchor=(.5, 1), bbox_transform=self.fig.transFigure,
+                      fontsize=8, frameon=False, ncol=3)
             ax.tick_params(labelsize=7, pad=0)
             for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
                 axis.labelpad = -4
