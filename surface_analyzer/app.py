@@ -933,6 +933,8 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self._task_stage = '准备中'
         pair = (thread, worker)
         self._retaining_threads.add(pair)
+        deferred = []
+        cancellation, timed_out = worker.cancel_event, worker.timeout_event
         cleaned = [False]
         self._sync_history_actions()
         self.task_progress.setValue(0)
@@ -958,7 +960,10 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             if not _is_live() or self._closing_after_task:
                 return
             if on_success is not None:
-                on_success(result)
+                if task_kind == "recent_probe":
+                    deferred.append((on_success, result))
+                else:
+                    on_success(result)
 
         def _handle_error(message):
             if not _is_live() or self._closing_after_task:
@@ -966,7 +971,10 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             elapsed = time.monotonic() - started_at
             detail = f"{message}" if '耗时' in str(message) else f"{message}（耗时 {elapsed:.1f}s）"
             if on_error is not None:
-                on_error(detail)
+                if task_kind == "recent_probe":
+                    deferred.append((on_error, detail))
+                else:
+                    on_error(detail)
             else:
                 QMessageBox.critical(self, f"{name}失败", detail)
 
@@ -983,16 +991,24 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             if cleaned[0]:
                 return
             cleaned[0] = True
+            cancelled = cancellation.is_set() and not timed_out.is_set()
             self._retaining_threads.discard(pair)
-            worker.deleteLater()
             thread.deleteLater()
             if not self._window_destroyed:
                 self._finish_background_task(token)
+                # Only hand off once the probe has released the workspace slot.
+                if deferred and not cancelled and _is_live() and not self._closing_after_task:
+                    callback, payload = deferred.pop()
+                    try:
+                        callback(payload)
+                    except Exception as exc:
+                        self._show_status(f'打开最近文件失败：{exc}', 6000)
 
         worker.progress.connect(_handle_progress)
         worker.succeeded.connect(_handle_success)
         worker.failed.connect(_handle_error)
         worker.cancelled.connect(_handle_cancel)
+        worker.finished.connect(worker.deleteLater)
         worker.finished.connect(thread.quit)
         thread.finished.connect(_cleanup_once)
         thread.started.connect(worker.run)
@@ -1381,10 +1397,11 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
         def on_probe_success(payload):
             resolved, observed_fp = payload
-            QTimer.singleShot(
-                0,
-                lambda p=resolved, fp=observed_fp: self.open_workspace_file(p, _preverified_fingerprint=fp),
-            )
+            if self._workspace_busy():
+                self._show_status('工作组忙，请稍后重新打开最近文件。', 6000)
+                return
+            if not self.open_workspace_file(resolved, _preverified_fingerprint=observed_fp):
+                self._show_status(f'未打开最近文件：{display_name}', 6000)
 
         def on_probe_error(detail):
             self._show_status(str(detail), 6000)
@@ -1397,9 +1414,10 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                     self,
                 )
                 remove_btn = dialog.addButton('从最近文件移除', QMessageBox.ButtonRole.DestructiveRole)
-                dialog.exec()
-                if dialog.clickedButton() is remove_btn:
-                    self._remove_recent_file(text)
+                dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+                dialog.buttonClicked.connect(
+                    lambda button: self._remove_recent_file(text) if button is remove_btn else None)
+                dialog.open()
             else:
                 self._workflow_notice('warning', '无法打开最近文件', str(detail))
 

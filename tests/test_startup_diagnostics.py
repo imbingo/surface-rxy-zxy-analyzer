@@ -320,3 +320,45 @@ def test_four_part_trial_version_and_installer_rollback_rules(tmp_path):
     assert 'PrepareToInstall' in iss_text and 'RestoreInternalBackup' in iss_text
 
 
+
+
+def test_recent_menu_success_and_clean_exit(tmp_path):
+    script = r"""
+import sys
+import time,tempfile
+from pathlib import Path
+from PyQt6.QtCore import QSettings
+from PyQt6.QtWidgets import QApplication
+from surface_analyzer.app import SurfaceAnalyzerPro
+a=QApplication([]);root=Path(sys.argv[1])
+w=SurfaceAnalyzerPro(settings=QSettings(str(root/'s.ini'),QSettings.Format.IniFormat))
+w._workflow_notice=lambda *args:print(args)
+p=root/'最近文件.csv'
+p.write_text('X,Y,Z\n0,0,0\n1,0,0.01\n0,1,0.02\n1,1,0.03\n')
+
+calls=[]
+original=w.open_workspace_file
+def track(*args, **kwargs):
+    calls.append(w._workspace_busy())
+    return original(*args, **kwargs)
+w.open_workspace_file=track
+for i in range(3):
+    w.recent_files=[str(p)]
+    w._refresh_recent_files_menu()
+    next(t for t in w.recent_files_menu.actions() if p.name in t.text()).trigger()
+    end=time.monotonic()+10
+    while time.monotonic()<end and w._task_thread is not None:
+        a.processEvents()
+        time.sleep(.01)
+    assert calls == [False]*(i+1)
+    assert len(w._workspace_files)==1 and len(w.df_raw)==4
+    assert w._task_thread is None
+w.close()
+w.deleteLater()
+from PyQt6.QtCore import QEvent
+a.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+a.processEvents()
+"""
+    env = dict(os.environ, PYTHONPATH=str(ROOT), QT_QPA_PLATFORM="offscreen",
+               SURFACE_ANALYZER_PROFILE_ROOT=str(tmp_path / "profile"))
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env, check=True, timeout=45)
