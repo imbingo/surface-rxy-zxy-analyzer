@@ -346,6 +346,9 @@ class GenericPlaneFitModule:
         self.preview = QPushButton('送回主控查看')
         self.preview.clicked.connect(self.preview_current)
         row.addWidget(self.preview)
+        self.grid_button = QPushButton('网格插值…')
+        self.grid_button.clicked.connect(self.open_grid)
+        row.addWidget(self.grid_button)
         form.addLayout(row)
         self.conversion_note = label('先建立坐标系，再选择待转换特征。')
         row.addWidget(self.conversion_note, 1)
@@ -409,7 +412,7 @@ class GenericPlaneFitModule:
             spin.valueChanged.connect(self.invalidate_frame)
         self.host.register_task_controls((self.construct_button, self.construct_name, self.construct_kind,
             *self.operands, *self.sources, *self.axes, self.origin, *self.axis_origins, *self.origin_inputs,
-            self.frame_name, self.apply, self.convert, self.discard, self.preview))
+            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.grid_button))
         for combo in (*self.operands, *self.sources, *self.axis_origins, self.origin, self.frame_picker):
             combo.setMinimumContentsLength(4)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -1234,7 +1237,10 @@ class GenericPlaneFitModule:
         self.summary.setToolTip(summary)
         self.quick_quality.setText('选择特征查看质量，勾选控制显示。隐藏后自动退选。')
         self.convert.setEnabled(bool(self.frame and any(self.records[n]['snapshot'] is not None for n in selected)))
-        self.preview.setEnabled(len(selected)==1 and selected[0] in self.converted)
+        single = self.records[selected[0]] if len(selected)==1 else {}
+        self.grid_button.setEnabled(bool(single.get('snapshot') and 'grid' not in single
+                                         and single['geometry'].kind in ('平面', '测点集')))
+        self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or 'grid' in single))
         self.conversion_note.setText(f'已选 {len(selected)} · 已转换 {sum(n in self.converted for n in selected)}'
                                     if self.frame else '转换前请先建系')
         unit = self.unit.currentText()
@@ -1477,7 +1483,31 @@ class GenericPlaneFitModule:
             getattr(ax,'set_'+dimension+'lim')(center-radius,center+radius)
         self.canvas.draw_idle()
 
+    def open_grid(self):
+        from .grid_ui import open_grid
+        open_grid(self)
+
+    def export_grid(self):
+        from .grid_ui import export_grid
+        export_grid(self)
+
     def preview_current(self):
+        selected = self.selected()
+        if len(selected)==1 and 'grid' in self.records[selected[0]]:
+            record = self.records[selected[0]]
+            meta, z, status = record['grid']
+            xyz = record['snapshot']['xyz']
+            if self.frame:
+                xyz = (xyz-self.frame['origin']) @ self.frame['basis'].T
+            self.host.load_result_copy(*xyz.T, name=selected[0],
+                quality={'estimated':True, 'sampled':False, 'label':'网格插值估算'},
+                metadata={'result_type':'网格插值估算', 'grid':meta,
+                          'current_frame':self.frame['name'] if self.frame else '机器坐标系',
+                          'grid_counts':dict(valid=int(np.count_nonzero(status)),
+                              measured=int(np.count_nonzero(status==1)),
+                              estimated=int(np.count_nonzero(status==2)),
+                              nodata=int(np.count_nonzero(status==0)))})
+            return
         names = [n for n in self.selected() if n in self.converted]
         if len(names) != 1:
             self.message('请选择一个转换结果送回主控查看。')
@@ -1583,7 +1613,10 @@ class GenericPlaneFitModule:
 
     def export_actions(self):
         enabled = any(n in self.converted for n in self.selected())
-        return [('导出特征与建系 JSON', self.export_result, bool(self.selected())),
+        selected = self.selected()
+        extra = [('导出插值矩阵 CSV（生成系）', self.export_grid, True)] if (
+            len(selected)==1 and 'grid' in self.records[selected[0]]) else []
+        return extra + [('导出特征与建系 JSON', self.export_result, bool(self.selected())),
                 ('导出转换测点 CSV',self.export_csv,enabled),
                 ('导出坐标转换报告',self.export_report,enabled)]
 

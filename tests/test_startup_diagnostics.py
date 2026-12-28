@@ -320,3 +320,80 @@ def test_four_part_trial_version_and_installer_rollback_rules(tmp_path):
     assert 'PrepareToInstall' in iss_text and 'RestoreInternalBackup' in iss_text
 
 
+
+
+def test_recent_menu_success_and_clean_exit(tmp_path):
+    script = r"""
+import sys
+import time,tempfile
+from pathlib import Path
+from PyQt6.QtCore import QSettings
+from PyQt6.QtWidgets import QApplication
+from surface_analyzer.app import SurfaceAnalyzerPro
+a=QApplication([]);root=Path(sys.argv[1])
+w=SurfaceAnalyzerPro(settings=QSettings(str(root/'s.ini'),QSettings.Format.IniFormat))
+w._workflow_notice=lambda *args:print(args)
+p=root/'最近文件.csv'
+p.write_text('X,Y,Z\n0,0,0\n1,0,0.01\n0,1,0.02\n1,1,0.03\n')
+
+calls=[]
+original=w.open_workspace_file
+def track(*args, **kwargs):
+    calls.append(w._workspace_busy())
+    return original(*args, **kwargs)
+w.open_workspace_file=track
+for i in range(3):
+    w.recent_files=[str(p)]
+    w._refresh_recent_files_menu()
+    next(t for t in w.recent_files_menu.actions() if p.name in t.text()).trigger()
+    end=time.monotonic()+10
+    while time.monotonic()<end and w._task_thread is not None:
+        a.processEvents()
+        time.sleep(.01)
+    assert calls == [False]*(i+1)
+    assert len(w._workspace_files)==1 and len(w.df_raw)==4
+    assert w._task_thread is None
+w.close()
+w.deleteLater()
+from PyQt6.QtCore import QEvent
+a.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+a.processEvents()
+"""
+    env = dict(os.environ, PYTHONPATH=str(ROOT), QT_QPA_PLATFORM="offscreen",
+               SURFACE_ANALYZER_PROFILE_ROOT=str(tmp_path / "profile"))
+    subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env, check=True, timeout=45)
+
+
+def test_recent_success_cancelled_before_cleanup(tmp_path):
+    script = r"""
+import sys, time
+from PyQt6.QtCore import QSettings, QEvent
+from PyQt6.QtWidgets import QApplication
+from surface_analyzer.app import SurfaceAnalyzerPro
+app=QApplication([])
+w=SurfaceAnalyzerPro(settings=QSettings(sys.argv[1], QSettings.Format.IniFormat))
+messages=[]
+w._show_status=lambda text,*args: messages.append(text)
+delivered=[]
+def work(progress,cancel):
+    progress(90,'文件可访问，准备读取')
+    return 'ready'
+assert w._run_background_task('检查最近文件',work,delivered.append,task_kind='recent_probe')
+# Signal order ensures success is queued before cancellation is observed at cleanup.
+w._task_worker.succeeded.connect(lambda _: w._task_worker.cancel_event.set())
+deadline=time.monotonic()+10
+while w._task_thread is not None:
+    assert time.monotonic()<deadline
+    app.processEvents()
+    time.sleep(.005)
+assert not delivered
+assert any('已取消' in msg for msg in messages), messages
+w.close()
+w.deleteLater()
+app.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+app.processEvents()
+"""
+    env=dict(os.environ, PYTHONPATH=str(ROOT), QT_QPA_PLATFORM='offscreen',
+             SURFACE_ANALYZER_PROFILE_ROOT=str(tmp_path/'profile'))
+    subprocess.run([sys.executable,'-c',script,str(tmp_path/'settings.ini')],
+                   env=env,check=True,timeout=30)
