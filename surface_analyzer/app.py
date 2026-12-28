@@ -996,6 +996,8 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             thread.deleteLater()
             if not self._window_destroyed:
                 self._finish_background_task(token)
+                if deferred and cancelled and _is_live() and not self._closing_after_task:
+                    self._show_status(f'{name}已取消', 5000)
                 # Only hand off once the probe has released the workspace slot.
                 if deferred and not cancelled and _is_live() and not self._closing_after_task:
                     callback, payload = deferred.pop()

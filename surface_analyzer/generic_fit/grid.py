@@ -15,7 +15,7 @@ def layout(xy, spacing, bounds=None):
             q = np.array([xy.min(axis=0), xy.max(axis=0)]) / step
         if not np.isfinite(q).all() or abs(q).max() > 1e12:
             raise ValueError('坐标相对间距过大，请更换原点或增大间距。')
-        eps = 8 * np.spacing(np.maximum(1., abs(q)))
+        eps = np.maximum(1e-9, 64 * np.spacing(np.maximum(1., abs(q))))
         bounds = tuple(map(int, np.r_[np.ceil(q[0]-eps[0]), np.floor(q[1]+eps[1])]))
     x0, y0, x1, y1 = bounds
     w, h = x1-x0+1, y1-y0+1

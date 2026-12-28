@@ -42,6 +42,8 @@ def open_grid(module):
     form.addRow(QLabel(f'{name} · {len(points):,} 个保留点{sample}'))
     reuse = QCheckBox('复用上次网格范围及间距')
     reuse.setEnabled(bool(template and template['frame'] == frame))
+    if template and template['frame'] != frame:
+        reuse.setToolTip('上次模板属于「'+template['frame']['name']+'」坐标系，切换后不可复用。')
     if template:
         form.addRow(reuse)
     steps = [QLineEdit('1') for _ in range(2)]
@@ -138,7 +140,7 @@ def export_grid(module):
     target = Path(path)
     side = target.with_suffix('.grid.json')
     if side.exists():
-        return module.message('同名网格元数据已存在，请另选文件名。')
+        return module.message('同名 .grid.json 已存在，为保留原坐标标定请另选文件名。')
 
     def work(progress, cancelled):
         with tempfile.TemporaryDirectory(dir=target.parent) as folder:

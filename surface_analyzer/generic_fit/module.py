@@ -1503,7 +1503,10 @@ class GenericPlaneFitModule:
                 quality={'estimated':True, 'sampled':False, 'label':'网格插值估算'},
                 metadata={'result_type':'网格插值估算', 'grid':meta,
                           'current_frame':self.frame['name'] if self.frame else '机器坐标系',
-                          'grid_status':status[status>0].tolist()})
+                          'grid_counts':dict(valid=int(np.count_nonzero(status)),
+                              measured=int(np.count_nonzero(status==1)),
+                              estimated=int(np.count_nonzero(status==2)),
+                              nodata=int(np.count_nonzero(status==0)))})
             return
         names = [n for n in self.selected() if n in self.converted]
         if len(names) != 1:

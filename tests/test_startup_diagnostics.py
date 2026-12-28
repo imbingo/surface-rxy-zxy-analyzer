@@ -362,3 +362,38 @@ a.processEvents()
     env = dict(os.environ, PYTHONPATH=str(ROOT), QT_QPA_PLATFORM="offscreen",
                SURFACE_ANALYZER_PROFILE_ROOT=str(tmp_path / "profile"))
     subprocess.run([sys.executable, "-c", script, str(tmp_path)], env=env, check=True, timeout=45)
+
+
+def test_recent_success_cancelled_before_cleanup(tmp_path):
+    script = r"""
+import sys, time
+from PyQt6.QtCore import QSettings, QEvent
+from PyQt6.QtWidgets import QApplication
+from surface_analyzer.app import SurfaceAnalyzerPro
+app=QApplication([])
+w=SurfaceAnalyzerPro(settings=QSettings(sys.argv[1], QSettings.Format.IniFormat))
+messages=[]
+w._show_status=lambda text,*args: messages.append(text)
+delivered=[]
+def work(progress,cancel):
+    progress(90,'文件可访问，准备读取')
+    return 'ready'
+assert w._run_background_task('检查最近文件',work,delivered.append,task_kind='recent_probe')
+# Signal order ensures success is queued before cancellation is observed at cleanup.
+w._task_worker.succeeded.connect(lambda _: w._task_worker.cancel_event.set())
+deadline=time.monotonic()+10
+while w._task_thread is not None:
+    assert time.monotonic()<deadline
+    app.processEvents()
+    time.sleep(.005)
+assert not delivered
+assert any('已取消' in msg for msg in messages), messages
+w.close()
+w.deleteLater()
+app.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+app.processEvents()
+"""
+    env=dict(os.environ, PYTHONPATH=str(ROOT), QT_QPA_PLATFORM='offscreen',
+             SURFACE_ANALYZER_PROFILE_ROOT=str(tmp_path/'profile'))
+    subprocess.run([sys.executable,'-c',script,str(tmp_path/'settings.ini')],
+                   env=env,check=True,timeout=30)

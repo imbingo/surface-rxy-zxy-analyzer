@@ -55,3 +55,14 @@ def test_template_clip_and_cancel():
         raise InterruptedError()
     with pytest.raises(InterruptedError):
         interpolate(p,(.5,1.),check=stop)
+
+def test_rotated_large_origin_bounds():
+    angle = np.deg2rad(30)
+    basis = np.array([[np.cos(angle), np.sin(angle),0],
+                      [-np.sin(angle), np.cos(angle),0],[0,0,1]])
+    origin = np.array([123.456,-789.012,5.])
+    points = np.array([[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[1.,1.,0.]])
+    restored = ((points @ basis + origin)-origin) @ basis.T
+    assert layout(restored[:,:2],(.5,.5)) == ((0,0,2,2),3,3)
+    # A genuinely interior endpoint must still exclude the next grid line.
+    assert layout(np.array([[0.,0.],[1.-1e-6,1.]]),(.5,.5))[0] == (0,0,1,2)
