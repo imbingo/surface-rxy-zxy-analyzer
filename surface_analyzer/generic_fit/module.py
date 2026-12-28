@@ -349,6 +349,12 @@ class GenericPlaneFitModule:
         self.grid_button = QPushButton('网格插值…')
         self.grid_button.clicked.connect(self.open_grid)
         row.addWidget(self.grid_button)
+        from .grid_ui import open_math
+        self.math_button = QPushButton('多面运算…')
+        self.transfer_button = QPushButton('基准传递…')
+        for button, golden in ((self.math_button, False), (self.transfer_button, True)):
+            button.clicked.connect(lambda _, mode=golden: open_math(self, mode))
+            row.addWidget(button)
         form.addLayout(row)
         self.conversion_note = label('先建立坐标系，再选择待转换特征。')
         row.addWidget(self.conversion_note, 1)
@@ -412,7 +418,7 @@ class GenericPlaneFitModule:
             spin.valueChanged.connect(self.invalidate_frame)
         self.host.register_task_controls((self.construct_button, self.construct_name, self.construct_kind,
             *self.operands, *self.sources, *self.axes, self.origin, *self.axis_origins, *self.origin_inputs,
-            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.grid_button))
+            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.grid_button, self.math_button, self.transfer_button))
         for combo in (*self.operands, *self.sources, *self.axis_origins, self.origin, self.frame_picker):
             combo.setMinimumContentsLength(4)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -1238,11 +1244,16 @@ class GenericPlaneFitModule:
         self.quick_quality.setText('选择特征查看质量，勾选控制显示。隐藏后自动退选。')
         self.convert.setEnabled(bool(self.frame and any(self.records[n]['snapshot'] is not None for n in selected)))
         single = self.records[selected[0]] if len(selected)==1 else {}
-        self.grid_button.setEnabled(bool(single.get('snapshot') and 'grid' not in single
+        eligible = all(self.records[n].get('snapshot') and
+                       self.records[n]['geometry'].kind in ('平面','测点集') and
+                       not {'operation','grid'}.intersection(self.records[n]) for n in selected)
+        self.math_button.setEnabled(eligible and len(selected) in (2,3))
+        self.transfer_button.setEnabled(eligible and len(selected)==3)
+        self.grid_button.setEnabled(bool(eligible and single.get('snapshot') and 'grid' not in single
                                          and single['geometry'].kind in ('平面', '测点集')))
-        self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or 'grid' in single))
+        self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or 'grid' in single or 'operation' in single))
         self.conversion_note.setText(f'已选 {len(selected)} · 已转换 {sum(n in self.converted for n in selected)}'
-                                    if self.frame else '转换前请先建系')
+                                    if self.frame else '选 1 / 2 / 3 个面')
         unit = self.unit.currentText()
         self.results.setHorizontalHeaderLabels(('特征', 'Rx '+self.angle_mode.currentText()+' ('+unit+')', 'Ry '+self.angle_mode.currentText()+' ('+unit+')',
             'RMS (µm)', '残差 PV (µm)', '拟合前点数', '拟合后点数', '质量警告', '统计范围','状态','最高 Z′ (mm)','最低 Z′ (mm)'))
@@ -1493,6 +1504,16 @@ class GenericPlaneFitModule:
 
     def preview_current(self):
         selected = self.selected()
+        if len(selected)==1 and 'operation' in self.records[selected[0]]:
+            record = self.records[selected[0]]
+            xyz = record['snapshot']['xyz']
+            if self.frame:
+                xyz = (xyz-self.frame['origin']) @ self.frame['basis'].T
+            self.host.load_result_copy(*xyz.T, name=selected[0],
+                quality=dict(estimated=True, label='多面计算估算'),
+                metadata=dict(result_type=record['scope'], operation=record['operation'],
+                              current_frame=self.frame['name'] if self.frame else '机器坐标系'))
+            return
         if len(selected)==1 and 'grid' in self.records[selected[0]]:
             record = self.records[selected[0]]
             meta, z, status = record['grid']
