@@ -30,6 +30,9 @@ Source: "..\surface_analyzer\generic_fit\matrix_leveling.py"; DestDir: "{app}"; 
 
 Source: "..\surface_analyzer\generic_fit\workflow.py"; DestDir: "{app}"; Flags: ignoreversion
 
+Source: "..\surface_analyzer\generic_fit\grid.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\surface_analyzer\generic_fit\grid_ui.py"; DestDir: "{app}"; Flags: ignoreversion
+
 [Messages]
 WelcomeLabel2=Installs the optional generic 3D plane fitting module. Install Surface Analyzer V5.1.3 or later and restart it after installation.
 

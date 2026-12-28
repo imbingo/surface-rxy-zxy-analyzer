@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from unittest.mock import patch
+from PyQt6.QtCore import Qt
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -162,8 +164,11 @@ class V475RegressionTests(unittest.TestCase):
         axis.figure.canvas.draw()
         pixel = axis.transData.transform((0.0, 0.0))
         window._projection_hover_last_motion = 0.0
-        window.on_projection_hover(SimpleNamespace(
-            inaxes=axis, x=float(pixel[0]), y=float(pixel[1]), key=None))
+        window.btn_point_query.setChecked(False)
+        with patch.object(QApplication, 'keyboardModifiers',
+                          return_value=Qt.KeyboardModifier.NoModifier):
+            window.on_projection_hover(SimpleNamespace(
+                inaxes=axis, x=float(pixel[0]), y=float(pixel[1]), key=None))
         self.assertFalse(window._projection_hover['XY']['annotation'].get_visible())
         self.assertNotIn('XY', window._projection_hover_trees)
 
