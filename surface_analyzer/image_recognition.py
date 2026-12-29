@@ -50,7 +50,7 @@ def native_image(overlay,cancel=None,deadline=None):
         import zipfile
         with zipfile.ZipFile(path) as archive:
             member=archive.getinfo(overlay.notes)
-            if member.file_size>MAX_PIXELS*3:raise ValueError('PLUX 光学层超过像素上限')
+            from .readers.plux import validate_shape, blocks
             import xml.etree.ElementTree as ET
             index=next((e for e in archive.infolist() if e.filename.replace('\\','/').removeprefix('./').casefold()=='index.xml'),None)
             if index is None or index.file_size>8*1024*1024:raise ValueError('PLUX 光学标头无效')
@@ -59,7 +59,30 @@ def native_image(overlay,cancel=None,deadline=None):
             root=ET.fromstring(xml)
             for e in root.iter():e.tag=e.tag.split('}')[-1]
             g=root.find('GENERAL');w=int(g.findtext('IMAGE_SIZE_X'));h=int(g.findtext('IMAGE_SIZE_Y'))
-            if not 0<h*w<=MAX_PIXELS or member.file_size!=h*w*3:raise ValueError('PLUX 原始光学层尺寸不符')
+            validate_shape(w,h)
+            if member.file_size!=h*w*3:raise ValueError('PLUX 原始光学层尺寸不符')
+            if h*w > MAX_PIXELS:
+                class NativeRGB:
+                    shape = (h,w,3)
+
+                    def __getitem__(self, key):
+                        row, col = key
+                        first, last, _ = row.indices(h)
+                        left, right, _ = col.indices(w)
+                        if (last-first)*(right-left)>MAX_PATCH:
+                            raise ValueError('请缩小 PLUX 搜索框')
+                        patch = np.empty((last-first,right-left,3), np.uint8)
+                        def check():
+                            _check(cancel,deadline,'分块读取 PLUX 原图搜索框')
+                        for start, block in blocks(archive,member,w,h,3,check):
+                            lo,hi = max(start,first),min(start+len(block),last)
+                            if hi>lo:
+                                patch[lo-first:hi-first] = block[lo-start:hi-start,left:right]
+                            if hi>=last:
+                                break
+                        return patch
+                yield NativeRGB()
+                return
             raw=bytearray(member.file_size);offset=0
             with archive.open(member) as f:
                 while offset<len(raw):

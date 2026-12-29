@@ -1994,7 +1994,12 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
     def _read_builtin_instrument(self, path, kind, progress=None, cancel_event=None):
         from ..readers import plux, fizeau_asc, datx
         reader = {'sensofar_plux': plux, 'fizeau_asc': fizeau_asc, 'fizeau_datx': datx}[kind]
-        result = reader.read(path, ReadContext(progress, cancel_event))
+        context = ReadContext(progress, cancel_event)
+        if reader is plux:
+            limit = max(3, self._large_text_import_limit()) if getattr(self, 'auto_sample_large_text', True) else 0
+            result = reader.read(path, context, point_limit=limit)
+        else:
+            result = reader.read(path, context)
         entry = dict(name={'sensofar_plux':'Sensofar PLUX', 'fizeau_asc':'菲索 ASC', 'fizeau_datx':'菲索 DATX'}[kind], id=kind, version='builtin')
         return self._instrument_result_table(result, entry, path, progress, cancel_event)
 
@@ -2014,20 +2019,26 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         })
         if result['kind'] == 'height_matrix':
             z = np.asarray(result['z'], dtype=float)
-            rows, cols = z.shape
-            valid = int(np.isfinite(z).sum())
-            stride = 1
-            limit = max(3, self._large_text_import_limit())
-            if getattr(self, 'auto_sample_large_text', True) and valid > limit:
-                stride = max(1, int(np.ceil(np.sqrt(z.size / limit))))
-                while ((rows + stride - 1) // stride) * ((cols + stride - 1) // stride) > limit:
-                    stride += 1
-            r, c = np.meshgrid(np.arange(0, rows, stride), np.arange(0, cols, stride), indexing='ij')
-            heights = z[r, c]
-            keep = np.isfinite(heights)
-            if not np.any(keep):
-                raise ValueError('规则采样未命中有效高度，请关闭自动抽样或提高上限后重试')
-            r, c, heights = r[keep], c[keep], heights[keep]
+            retained = result.get('_plux_points') if entry['id']=='sensofar_plux' and entry['version']=='builtin' else None
+            if retained is not None:
+                rows, cols, valid, stride, indices = retained
+                r,c = np.divmod(indices, cols)
+                heights = z
+            else:
+                rows, cols = z.shape
+                valid = int(np.isfinite(z).sum())
+                stride = 1
+                limit = max(3, self._large_text_import_limit())
+                if getattr(self, 'auto_sample_large_text', True) and valid > limit:
+                    stride = max(1, int(np.ceil(np.sqrt(z.size / limit))))
+                    while ((rows + stride - 1) // stride) * ((cols + stride - 1) // stride) > limit:
+                        stride += 1
+                r, c = np.meshgrid(np.arange(0, rows, stride), np.arange(0, cols, stride), indexing='ij')
+                heights = z[r, c]
+                keep = np.isfinite(heights)
+                if not np.any(keep):
+                    raise ValueError('规则采样未命中有效高度，请关闭自动抽样或提高上限后重试')
+                r, c, heights = r[keep], c[keep], heights[keep]
             origin = result.get('origin_xy_mm', [0., 0.])
             frame = pd.DataFrame({
                 'X': origin[0] + c * result['pitch_x_mm'],
@@ -2038,9 +2049,9 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             info.update({
                 'height_matrix': True, 'input_layout_mode': 'height_matrix',
                 'matrix_z_unit': 'mm', 'matrix_rows': rows, 'matrix_cols': cols,
-                'source_matrix_positions': int(z.size), 'source_record_rows': rows,
+                'source_matrix_positions': int(rows*cols), 'source_record_rows': rows,
                 'source_valid_rows': valid, 'original_valid_points': valid,
-                'missing_points': int(z.size - valid),
+                'missing_points': int(rows*cols - valid),
                 'sampled': stride > 1, 'extrema_preserved': stride == 1,
                 'sample_method_key': 'stride' if stride > 1 else 'full',
                 'analysis_stride_n': stride,
