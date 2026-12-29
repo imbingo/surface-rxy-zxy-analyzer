@@ -1,0 +1,88 @@
+name: PR27 quick trial
+on:
+  push:
+    branches: [codex/quick-83ae580]
+permissions:
+  contents: read
+env:
+  SURFACE_BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_id }}
+jobs:
+  checks:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 83ae580b783cb279bf01e5c40245c983cfc3e91d
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m compileall -q surface_analyzer
+      - run: python -m pytest -q tests/test_grid_interpolation.py tests/test_surface_math.py tests/test_headless_core.py
+  build:
+    name: Windows installer and frozen acceptance
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      QT_QPA_PLATFORM: offscreen
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONIOENCODING: utf-8
+      OPTICAL_SCREENSHOTS: .qa/v519
+      IMAGE_LOCATION_SCREENSHOTS: .qa/image-location
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: 83ae580b783cb279bf01e5c40245c983cfc3e91d
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Read product version
+        run: |
+          $version = python -c "from surface_analyzer import APP_VERSION; print(APP_VERSION)"
+          $pattern = if ('${{ inputs.publish }}' -eq 'true') { '^V\d+\.\d+\.\d+$' } else { '^V\d+\.\d+\.\d+(?:\.\d+)?$' }
+          if ($LASTEXITCODE -or $version -notmatch $pattern) { throw "Invalid version: $version" }
+          "PRODUCT_VERSION=$version" >> $env:GITHUB_ENV
+      - run: New-Item -ItemType Directory -Force .qa/v519
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) { choco install innosetup --yes --no-progress }
+      - name: Build trial Setup
+        shell: pwsh
+        run: |
+          ./scripts/build_release.ps1 -Python python -SkipTests
+
+      - name: Frozen DATX, TIFF, builtin module and dock acceptance
+        shell: pwsh
+        run: |
+          $exe = "$PWD/dist/SurfaceRxyZxyAnalyzer/SurfaceRxyZxyAnalyzer.exe"
+          $process = Start-Process $exe -ArgumentList '--check-v519', '--output-json', '".qa/v519/frozen-smoke.json"' -PassThru
+          if (!$process.WaitForExit(240000)) { & taskkill /PID $process.Id /T /F; throw 'Frozen check timed out' }
+          $process.Refresh()
+          if ($process.ExitCode -ne 0) { throw 'Frozen V5.1.9 check failed' }
+          $report = Get-Content .qa/v519/frozen-smoke.json -Raw | ConvertFrom-Json
+          if (!$report.ok -or $report.version -ne $env:PRODUCT_VERSION -or $report.source_commit -ne '83ae580b783cb279bf01e5c40245c983cfc3e91d') { throw 'Frozen provenance or checks failed' }
+      - name: Frozen isolated region, dual Mark and Recipe acceptance
+        shell: pwsh
+        run: |
+          $exe = "$PWD/dist/SurfaceRxyZxyAnalyzer/SurfaceRxyZxyAnalyzer.exe"
+          $process = Start-Process $exe -ArgumentList '--check-image-location', '--output-json', '".qa/image-location-smoke.json"' -PassThru
+          if (!$process.WaitForExit(240000)) { & taskkill /PID $process.Id /T /F; throw 'Frozen optical recognition timed out' }
+          $process.Refresh()
+          if ($process.ExitCode -ne 0) { throw 'Frozen optical recognition failed' }
+          $report = Get-Content .qa/image-location-smoke.json -Raw | ConvertFrom-Json
+          if (!$report.ok -or $report.source_commit -ne '83ae580b783cb279bf01e5c40245c983cfc3e91d' -or $report.version -ne $env:PRODUCT_VERSION) { throw 'Recognition frozen provenance or checks failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Surface-V5.2.0.1-trial-${{ github.run_id }}
+          path: release/SurfaceRxyZxyAnalyzer_Setup_*.exe
+          if-no-files-found: error
+
