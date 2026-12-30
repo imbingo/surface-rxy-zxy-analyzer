@@ -43,3 +43,8 @@
 4. 版本号规范：正式版保留三位版本号（`Vx.y.z`，`channel=stable`），四位版本号（如 `V5.2.0.1`，`channel=trial`）用于测试试用构建，正式更新渠道拒绝四位试用版本。回归见 `tests/test_startup_diagnostics.py` 与 `tests/test_update_check.py`。
 
 
+
+## PR #28 矩阵导入回归（源码）
+
+- 导入带前置说明和坐标标签的基恩士高度矩阵时，全量读取路径漏传候选布局数，行数一致时也缺少跳行提示。由 text_grid 传入候选数，在 ordinary 保留跳行提示，行数不符时优先显示偏差。回归见 tests/test_v4_api.py 的 test_keyence_style_height_matrix_skips_metadata_and_coordinate_labels。
+- 带引号 CSV 的流式抽样测试曾依赖旧默认模式。tests/test_v460.py 的 test_quoted_matrix_keeps_streaming_stride_sampling 现显式选择 sample，默认仍全量导入。

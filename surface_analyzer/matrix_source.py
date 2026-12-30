@@ -102,7 +102,7 @@ def axis_header(reader, row, manual):
     return xs,units
 
 
-def ordinary(reader,path,values,meta,ctx,axes=None,*,start=0,coordinate_header=False):
+def ordinary(reader,path,values,meta,ctx,axes=None,*,start=0,coordinate_header=False,candidate_count=1):
     override = getattr(reader,'import_z_unit','auto')
     unit = meta['z_unit'] if override=='auto' else override
     count = len(values)
@@ -125,12 +125,13 @@ def ordinary(reader,path,values,meta,ctx,axes=None,*,start=0,coordinate_header=F
     data = route(reader,path,source,ctx,'高度矩阵')
     mismatch = declared is not None and int(declared)!=count
     note = (f'表头声明 {int(declared):,} 行，实际正文 {count:,} 行，已按实际矩阵正文导入。'
-            if mismatch else '')
+            if mismatch else (f'跳过前置说明: {start} 行' if start else ''))
     reader.import_info.update(
         source_format=meta.get('source_format') or '通用Z矩阵',matrix_metadata=meta,
         declared_rows=declared,actual_rows=count,manual_expected_rows=manual or None,
         row_count_mismatch=mismatch,notes=note,matrix_z_unit=unit,z_source_unit=unit,
         sampling_pitch_source=pitch_source,matrix_data_start_row=start+1,
+        layout_candidate_count=int(candidate_count),
         matrix_header_rows_skipped=start,matrix_coordinate_header=bool(axes or coordinate_header),
         matrix_invalid_values=list(meta.get('invalid_values') or ()),
         header_unit_hints=dict(x='mm',y='mm',z=unit))
@@ -212,4 +213,5 @@ def text_grid(reader,path,enc,layout,meta,ctx):
     if count!=height:
         raise ValueError('读取期间高度矩阵行数发生变化')
     return ordinary(reader,path,values,meta,ctx,axes,start=start,
-                    coordinate_header=layout.get('matrix_coordinate_header'))
+                    coordinate_header=layout.get('matrix_coordinate_header'),
+                    candidate_count=layout.get('candidate_count', 1))

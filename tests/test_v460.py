@@ -236,6 +236,7 @@ class V460QuotedCsvAndSearchStartTests(unittest.TestCase):
             self.window._read_table(bad)
 
     def test_quoted_matrix_keeps_streaming_stride_sampling(self):
+        self.window.matrix_mode = "sample"
         self.window.input_layout_mode = "height_matrix"
         self.window.auto_sample_large_text = True
         self.window.matrix_analysis_threshold = 20
