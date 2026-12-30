@@ -1301,6 +1301,11 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.recent_files_menu.clear()
         import_group = self.recent_files_menu.addAction('导入工作组…')
         import_group.triggered.connect(self.import_file_workspace)
+        full = self.recent_files_menu.addAction("全量面型分析…（PLUX，只读）")
+        def analyze_full():
+            from .native_view import open_native
+            open_native(self)
+        full.triggered.connect(analyze_full)
         self.recent_files_menu.addSeparator()
         # Do not touch the filesystem here (no is_file/exists/stat/resolve):
         # an offline SMB/UNC share or disconnected mapped drive can block startup for minutes.

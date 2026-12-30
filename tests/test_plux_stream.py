@@ -86,3 +86,49 @@ def test_real_dimensions(tmp_path):
     with native_image(overlay) as image:
         np.testing.assert_array_equal(image[h-5:h,w-5:w][-1,-1],[(w-1)%256,(h-1)%256,0])
     print('Retained',len(frame),'stride',stride,'preview',overlay.image.shape)
+
+def test_optical_only_failure(tmp_path,monkeypatch):
+    path=tmp_path/'opt.plux'
+    make(path,50,50)
+    def broken(*args):
+        raise plux.zlib.error('bad stream')
+    monkeypatch.setattr(plux,'preview',broken)
+    data=plux.read(path,ReadContext())
+    assert '光学层未载入' in data['notes'] and np.isfinite(data['z'][1,1])
+
+def test_slice_guard(tmp_path,monkeypatch):
+    from surface_analyzer import image_recognition as ir
+    path=tmp_path/'test.plux'
+    make(path,50,50)
+    frame,_=load(path,1000)
+    monkeypatch.setattr(ir,'MAX_PIXELS',2000)
+    with native_image(frame.attrs['optical_overlay']) as image:
+        assert image[40:20,:].shape==(0,50,3)
+        assert image[40:20,40:20].shape==(0,0,3)
+        with pytest.raises(IndexError):
+            image[::2,:]
+        with pytest.raises(IndexError):
+            image[:,:,0]
+
+def test_full_session(tmp_path):
+    from surface_analyzer.native_view import NativeView,W
+    from PyQt6.QtTest import QTest
+    import time
+    app=W.QApplication.instance() or W.QApplication([])
+    path=tmp_path/'full.plux'
+    make(path,100,100)
+    view=NativeView(None,path)
+    view.show()
+    def wait():
+        end=time.monotonic()+10
+        while view.timer.isActive() and time.monotonic()<end:
+            QTest.qWait(30)
+        assert not view.timer.isActive()
+    wait()
+    assert view.result['n']==9999 and view.overlay.isEnabled()
+    view.overlay.setChecked(True)
+    view.angle.setValue(37)
+    view.reset()
+    wait()
+    assert view.result['n']==9999
+    view.close()

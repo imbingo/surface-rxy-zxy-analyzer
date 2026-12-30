@@ -4,6 +4,7 @@ No third-party reader code is embedded. API v1 returns physical millimetres.
 """
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +37,12 @@ def available_memory():
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state)):
                 return state.free
         else:
-            free = os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+            try:
+                line = next(s for s in Path('/proc/meminfo').read_text().splitlines()
+                            if s.startswith('MemAvailable:'))
+                free = int(line.split()[1]) * 1024
+            except (OSError, StopIteration, ValueError, IndexError):
+                free = os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
             cg = Path('/sys/fs/cgroup')
             if (cg/'memory.max').exists():
                 limit = (cg/'memory.max').read_text().strip()
@@ -134,7 +140,7 @@ def preview(archive, member, w, h, context):
     return texture_image(image)
 
 
-def read(path, context, *, point_limit=None):
+def read(path, context, *, point_limit=None, native=False, optical_only=False):
     context.report(10, '正在检查 PLUX 容器')
     with zipfile.ZipFile(path) as archive:
         members = {}
@@ -178,7 +184,19 @@ def read(path, context, *, point_limit=None):
             raise ValueError('PLUX 高度层字节数与矩阵尺寸不一致')
         context.report(25, '正在读取 PLUX 高度矩阵')
         retained = None
-        if point_limit is not None:
+        if optical_only:
+            z = None
+        elif native:
+            check_budget(width, height, width*height, 4)
+            z = np.empty((height, width), dtype=np.float32)
+            for start, block in blocks(archive, member, width, height, 1, context.check_cancel):
+                part = z[start:start+len(block)]
+                part[:] = block
+                part[~np.isfinite(part)] = np.nan
+                context.report(25+int(75*(start+len(block))/height), '全量读取高度')
+            z.flags.writeable = False
+            return z, pitch_x, pitch_y
+        elif point_limit is not None:
             z, retained = read_points(archive, member, width, height, point_limit, context)
         else:
             check_budget(width,height,width*height,8)
@@ -207,8 +225,10 @@ def read(path, context, *, point_limit=None):
                 context.report(75, '正在读取 PLUX 同源光学层')
                 optical_image = preview(archive, candidate, width, height, context)
                 optical_source = candidate.filename
-            except (ValueError, OSError, zipfile.BadZipFile) as exc:
+            except (ValueError, OSError, zlib.error, zipfile.BadZipFile) as exc:
                 notes.append('光学层未载入：' + str(exc))
+        if optical_only:
+            return optical_image, '；'.join(notes)
         return {
             'kind': 'height_matrix', 'units': 'mm', 'z': z, '_plux_points': retained,
             'optical_image': optical_image, 'optical_image_source': optical_source,
