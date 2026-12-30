@@ -4,11 +4,26 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 import numpy as np
 from PyQt6 import QtCore as Q, QtWidgets as W
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
+from matplotlib import colormaps
+from .theme import ThemedFigureCanvas as FigureCanvasQTAgg, is_dark
+from .widgets import NoWheelComboBox, NoWheelDoubleSpinBox
 from matplotlib.figure import Figure
 from matplotlib import font_manager
 from .spatial_evaluation import FACTOR, PRESETS, cutoff, span, prepare
 from .format_extensions import ReadContext
+
+
+class PlotTools(NavigationToolbar2QT):
+    toolitems = (('复位','复位视图','home','home'),
+                 ('平移','拖动平移','move','pan'),
+                 ('缩放','框选缩放','zoom_to_rect','zoom'))
+
+
+def cell(value):
+    item = W.QTableWidgetItem(value)
+    item.setTextAlignment(Q.Qt.AlignmentFlag.AlignRight | Q.Qt.AlignmentFlag.AlignVCenter)
+    return item
 
 
 def finite_peak(data):
@@ -17,15 +32,16 @@ def finite_peak(data):
 
 
 def combo(items):
-    box = W.QComboBox()
+    box = NoWheelComboBox()
     box.addItems(items)
     return box
 
 
 def number(value, upper=5000):
-    box = W.QDoubleSpinBox()
-    box.setDecimals(6)
-    box.setRange(.000001,upper)
+    box = NoWheelDoubleSpinBox()
+    box.setDecimals(4)
+    box.setSingleStep(.05)
+    box.setRange(.0001,upper)
     box.setValue(value)
     return box
 
@@ -36,8 +52,9 @@ class Evaluation(W.QDialog):
         self.surface = surface
         self.results = {}
         self.setWindowTitle('空间滤波评估 · 原始矩阵 · 仅预览')
-        screen = (host or self).screen().availableGeometry()
-        self.resize(min(1260,screen.width()-32),min(790,screen.height()-56))
+        screen = (host or self).screen() or W.QApplication.primaryScreen()
+        area = screen.availableGeometry() if screen else Q.QRect(0,0,1300,850)
+        self.resize(max(760,min(1260,area.width()-32)),max(520,min(790,area.height()-56)))
         fonts = {f.name for f in font_manager.fontManager.ttflist}
         self.title_font = next((f for f in ('Microsoft YaHei UI','Microsoft YaHei',
             'Noto Sans CJK SC','Noto Sans CJK JP','SimHei') if f in fonts),None)
@@ -48,17 +65,26 @@ class Evaluation(W.QDialog):
         self.axis = combo(['X','Y','长边','短边'])
         self.divisor = combo(['L/8','L/10','L/20'])
         self.feature = number(1)
-        self.percent = number(95,99.999)
+        self.percent = number(95,99.99)
+        self.percent.setDecimals(2)
+        self.percent.setRange(.01,99.99)
+        self.percent.setSingleStep(1)
+        self.percent.setSuffix(' %')
         self.add = W.QPushButton('添加对比')
         self.add.clicked.connect(self.add_row)
         self.hint = W.QLabel()
-        controls = W.QHBoxLayout()
-        layout.addLayout(controls)
+        panel = W.QFrame()
+        panel.setObjectName('cutoffPanel')
+        panel.setStyleSheet('QFrame#cutoffPanel {border: 1px solid rgba(128,128,128,75); border-radius: 7px;}')
+        layout.addWidget(panel)
+        controls = W.QHBoxLayout(panel)
+        controls.setContentsMargins(8,4,8,4)
+        controls.setSpacing(8)
         controls.addWidget(self.mode)
         self.parameters = W.QStackedWidget()
         controls.addWidget(self.parameters)
         for items in [('截止波长 (mm)', self.fixed), (self.area,self.axis,self.divisor),
-                      ('最小波长 (mm)',self.feature,'保留 %',self.percent)]:
+                      ('最小波长 (mm)',self.feature,'目标保留',self.percent)]:
             page = W.QWidget()
             line = W.QHBoxLayout(page)
             line.setContentsMargins(0,0,0,0)
@@ -72,24 +98,31 @@ class Evaluation(W.QDialog):
             self.parameters.addWidget(page)
         self.mode.currentIndexChanged.connect(self.parameters.setCurrentIndex)
         self.mode.currentIndexChanged.connect(self.refresh)
-        controls.addStretch()
         controls.addWidget(self.add)
+        controls.addStretch()
+        self.pending = W.QLabel()
+        self.pending.setObjectName('mutedNote')
+        controls.addWidget(self.pending)
+        self.hint.setObjectName('mutedNote')
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
         self.canvas = FigureCanvasQTAgg(Figure(layout='constrained'))
         self.canvas.setMinimumSize(400,180)
-        self.toolbar = NavigationToolbar2QT(self.canvas,self,coordinates=False)
+        self.toolbar = PlotTools(self.canvas,self,coordinates=False)
         layout.addWidget(self.toolbar)
         layout.addWidget(self.canvas,3)
-        self.canvas.mpl_connect('motion_notify_event',self.query)
+        self.motion_id = self.canvas.mpl_connect('motion_notify_event',self.query)
         self.info = W.QLabel('前两图共用色阶 · 差值以零为中心 · 坐标为原始网格局部距离')
-        self.toolbar.addSeparator()
+        self.info.setObjectName('mutedNote')
+        self.info.setAlignment(Q.Qt.AlignmentFlag.AlignRight | Q.Qt.AlignmentFlag.AlignVCenter)
+        self.info.setSizePolicy(W.QSizePolicy.Policy.Expanding,W.QSizePolicy.Policy.Fixed)
         self.toolbar.addWidget(self.info)
         lower = W.QHBoxLayout()
         layout.addLayout(lower,2)
         self.table = W.QTableWidget(0,8)
         self.table.setHorizontalHeaderLabels(['截止 mm','PV µm','RMS µm','Sp µm','Sv µm','ΔPV','ΔRMS','理论保留'])
         self.table.horizontalHeader().setSectionResizeMode(W.QHeaderView.ResizeMode.Stretch)
+        self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(W.QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(W.QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -103,6 +136,7 @@ class Evaluation(W.QDialog):
         self.toggle.toggled.connect(self.adapt)
         self.table.verticalHeader().setDefaultSectionSize(25)
         note = W.QLabel('L/8 仅供参考 · 空孔不补点，孔两侧可能互相影响 · 各档指标独立拟合平面')
+        note.setObjectName('mutedNote')
         note.setWordWrap(True)
         layout.addWidget(note)
         line = W.QHBoxLayout()
@@ -147,7 +181,14 @@ class Evaluation(W.QDialog):
         self.table.setVisible(not chart_only)
         self.chart.setVisible(not compact or chart_only)
 
+    def closeEvent(self,event):
+        self.stop()
+        super().closeEvent(event)
+
     def stop(self):
+        if self.cancel.is_set():
+            return
+        self.canvas.mpl_disconnect(self.motion_id)
         self.timer.stop()
         self.cancel.set()
         self.pool.shutdown(wait=False,cancel_futures=True)
@@ -159,13 +200,15 @@ class Evaluation(W.QDialog):
         size = span(*(s.size if self.area.currentIndex() else s.field),axis)
         self.choice = round(cutoff(self.mode.currentIndex(), self.fixed.value(), size,
             (8,10,20)[self.divisor.currentIndex()],self.feature.value(),self.percent.value()),6)
-        self.hint.setText(f'原始间距 {s.pitch[0]*1000:g} × {s.pitch[1]*1000:g} µm   ·   {len(s.z):,} 点   ·   L = {size:.6g} mm   ·   全幅长边 L/8 = {self.reference:g} mm   ·   待添加 {self.choice:g} mm')
+        length = f'  ·  L = {size:.6g} mm' if self.mode.currentIndex()==1 else ''
+        self.pending.setText(f'待添加 λc {self.choice:g} mm')
+        self.hint.setText(f'间距 {s.pitch[0]*1000:.2f} × {s.pitch[1]*1000:.2f} µm  ·  {len(s.z):,} 点  ·  全幅长边 L/8 = {self.reference:g} mm{length}')
         for i,w in enumerate(getattr(self,'keys',[])):
             self.retention(i,w)
 
     def retention(self,i,w):
         value = 100*2**(-(w/self.feature.value())**2)
-        item = W.QTableWidgetItem(f'{value:.2f}%'+(' ↓' if value<self.percent.value() else ''))
+        item = cell(f'{value:.2f}%'+(' ↓' if value<self.percent.value() else ''))
         item.setToolTip(f'最小波长 {self.feature.value():g} mm · 目标 {self.percent.value():g}%')
         self.table.setItem(i,7,item)
 
@@ -223,7 +266,7 @@ class Evaluation(W.QDialog):
             fields = [f'{w:g}' if w else '原始',*(f'{v:.5g}' for v in metrics),
                       *(f'{v:+.2f}%' if np.isfinite(v) else '—' for v in change)]
             for j,value in enumerate(fields):
-                self.table.setItem(i,j,W.QTableWidgetItem(value))
+                self.table.setItem(i,j,cell(value))
             self.table.setVerticalHeaderItem(i,W.QTableWidgetItem('L/8' if w==self.reference else str(i+1)))
             self.retention(i,w)
         self.table.blockSignals(False)
@@ -248,7 +291,7 @@ class Evaluation(W.QDialog):
         self.chart.draw_idle()
         if not self.timer.isActive():
             pv,rms,*_ = self.results[self.selected][0]
-            self.status.setText(f'仅预览  ·  λc {self.selected:g} mm  ·  PV {pv:.5g} µm  ·  RMS {rms:.5g} µm')
+            self.status.setText(f'λc {self.selected:g} mm · PV {pv:.4g} µm · RMS {rms:.4g} µm')
         self.apply.setEnabled(not self.timer.isActive() and not (self.surface.copy_only and not self.selected))
         self.apply.setText(('应用到主控副本' if self.surface.copy_only else '应用到主控') if self.selected else '关闭主控滤波')
         a = self.results[0][1]
@@ -262,8 +305,15 @@ class Evaluation(W.QDialog):
         for ax,data,title in zip(self.axes,self.images,['原始面型 (µm)',f'低通 {self.selected:g} mm (µm)','被滤除分量 (nm)']):
             diff = ax is self.axes[2]
             cap = max(finite_peak(data),1e-9) if diff else limit
-            ax.set_facecolor('#bbbbbb')
-            im = ax.imshow(data,origin='lower',extent=(0,x,0,y),cmap='RdBu_r' if diff else 'turbo',
+            if diff and not self.selected:
+                ax.set_axis_off()
+                ax.text(.5,.5,'未滤波，差值为零' if self.title_font else 'No filter applied',
+                        transform=ax.transAxes,ha='center',va='center',
+                        fontfamily=self.title_font, color='#909098')
+                continue
+            cmap = colormaps['RdBu_r' if diff else 'turbo'].copy()
+            cmap.set_bad('#34343a' if is_dark() else '#dde3ea')
+            im = ax.imshow(data,origin='lower',extent=(0,x,0,y),cmap=cmap,
                            vmin=-cap,vmax=cap,interpolation='nearest')
             if self.title_font:
                 ax.set_title(title,fontfamily=self.title_font,fontsize=10)

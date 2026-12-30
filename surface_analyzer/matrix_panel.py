@@ -2,7 +2,8 @@
 from pathlib import Path
 import numpy as np
 from PyQt6 import QtCore, QtWidgets as W
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from .theme import ThemedFigureCanvas as FigureCanvasQTAgg
+from .widgets import NoWheelDoubleSpinBox
 from matplotlib.figure import Figure
 from matplotlib.transforms import Affine2D
 from matplotlib.widgets import RectangleSelector
@@ -80,7 +81,7 @@ class MatrixPanel(W.QWidget):
         layout.setContentsMargins(0,0,0,0)
         bar = W.QHBoxLayout()
         layout.addLayout(bar)
-        self.angle = W.QDoubleSpinBox()
+        self.angle = NoWheelDoubleSpinBox()
         self.angle.setRange(-360,360)
         self.angle.setDecimals(5)
         self.angle.setPrefix('Rz ')
@@ -260,7 +261,7 @@ class MatrixPanel(W.QWidget):
             z[(x<l)|(x>r)|(y<b)|(y>t)] = np.nan
         valid = np.isfinite(z)
         ax.scatter(x[valid],y[valid],z[valid],c=z[valid],cmap='turbo',s=2)
-        ax.set(xlabel='X',ylabel='Y',zlabel='Z (mm)')
+        ax.set(xlabel='X',ylabel='Y',title='Z (mm)')
         for i,view in enumerate((self.xz,self.yz)):
             view.clear()
             view.set(xlabel='XY'[i]+' (mm)',ylabel='Z (mm)')

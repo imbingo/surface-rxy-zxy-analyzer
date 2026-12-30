@@ -44,6 +44,11 @@ def test_dialog():
             QTest.qWait(20)
             if not d.timer.isActive():
                 break
+        from surface_analyzer.theme import ThemedFigureCanvas
+        from surface_analyzer.widgets import NoWheelComboBox, NoWheelDoubleSpinBox
+        assert isinstance(d.canvas,ThemedFigureCanvas) and isinstance(d.chart,ThemedFigureCanvas)
+        assert isinstance(d.fixed,NoWheelDoubleSpinBox) and isinstance(d.mode,NoWheelComboBox)
+        assert d.fixed.singleStep()==.05 and d.percent.singleStep()==1
         assert d.selected==.25 and not d.errors
         assert len(d.keys)==8
         from types import SimpleNamespace
@@ -61,7 +66,7 @@ def test_dialog():
         d.table.selectRow(d.keys.index(.5))
         assert '0.5 mm' in d.status.text() and 'RMS' in d.status.text()
         d.table.selectRow(0)
-        assert d.selected==0
+        assert d.selected==0 and not d.axes[2].images
         d.mode.setCurrentIndex(1)
         assert d.choice==.625
         d.resize(960,560)
