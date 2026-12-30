@@ -216,6 +216,11 @@ class ProcessingKeys(QObject):
         QApplication.instance().installEventFilter(self)
 
     def eventFilter(self,obj,event):
+        if ((event.type() == QEvent.Type.KeyRelease and event.key() == Qt.Key.Key_Control)
+                or (event.type() == QEvent.Type.WindowDeactivate and obj is self.window)):
+            if not self.window.btn_point_query.isChecked():
+                self.window._clear_projection_hover(draw=True)
+            return False
         if event.type() not in (QEvent.Type.KeyPress,QEvent.Type.ShortcutOverride):return False
         w=self.window;app=QApplication.instance()
         if app.activeWindow() is not w:return False

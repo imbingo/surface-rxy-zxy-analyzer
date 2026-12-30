@@ -700,7 +700,8 @@ class FileWorkspaceMixin:
         workspace = ReportWorkspace(settings=settings)
         workspace._automation_mode = True
         default_recipe = workspace._current_recipe_dict()
-        default_single_metrics = deepcopy(workspace._single_metric_config())
+        default_single_metrics = deepcopy(self._single_metric_config())
+        workspace.set_judgment_spec(self._judgment_spec(), persist=False, update_single=False)
         attachments, rows = [], []
         updated_entries = []
         try:

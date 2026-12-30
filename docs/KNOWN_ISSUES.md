@@ -48,3 +48,8 @@
 
 - 导入带前置说明和坐标标签的基恩士高度矩阵时，全量读取路径漏传候选布局数，行数一致时也缺少跳行提示。由 text_grid 传入候选数，在 ordinary 保留跳行提示，行数不符时优先显示偏差。回归见 tests/test_v4_api.py 的 test_keyence_style_height_matrix_skips_metadata_and_coordinate_labels。
 - 带引号 CSV 的流式抽样测试曾依赖旧默认模式。tests/test_v460.py 的 test_quoted_matrix_keeps_streaming_stride_sampling 现显式选择 sample，默认仍全量导入。
+
+## 判定规格记忆与投影查点（源码）
+
+- 在文件 A 修改单层规格再切到已查看的 B，旧文件配方曾覆盖当前上限。现在工作区切换、缓存恢复和工作区报告均使用当前规格。确认判定对话框后，单层显示选择和各模块上限一起保存在当前用户配置中，留空和零分别保存。主动加载含规格的单层 Recipe 会更新记忆。旧版 judgment/spec 缺少独立单层设置，首次升级需重新确认。回归见 test_file_workspace.py 和 test_v507.py。
+- 快捷键后切换焦点，绘图库可能仍记录 Ctrl。临时查点改为按 Qt 鼠标事件判断，仅单独按住 Ctrl 且没有按下鼠标键时触发。松开 Ctrl 或窗口失焦清除临时提示。手动开启的点查询仍可按 Esc 关闭。回归见 test_point_query_layout.py。

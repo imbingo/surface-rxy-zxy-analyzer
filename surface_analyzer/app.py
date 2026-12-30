@@ -3442,25 +3442,29 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def on_projection_hover(self, event):
         """Show source XYZ for the nearest actually rendered projection point."""
-        now = time.perf_counter()
-        if now - getattr(self, '_projection_hover_last_motion', 0.0) < 0.03:
-            return
-        self._projection_hover_last_motion = now
         axis_to_view = {
             self.canvas.ax_xy: 'XY', self.canvas.ax_xz: 'XZ',
             self.canvas.ax_yz: 'YZ',
         }
         view = axis_to_view.get(getattr(event, 'inaxes', None))
-        event_key = str(getattr(event, 'key', '') or '').casefold()
-        ctrl_pressed = (self.btn_point_query.isChecked() or 'control' in event_key or 'ctrl' in event_key or
-                        bool(QApplication.keyboardModifiers() &
-                             Qt.KeyboardModifier.ControlModifier))
+        # Matplotlib can retain a shortcut key after focus changes.
+        mouse = getattr(event, 'guiEvent', None)
+        if hasattr(mouse, 'modifiers'):
+            temporary = (mouse.modifiers() == Qt.KeyboardModifier.ControlModifier
+                         and mouse.buttons() == Qt.MouseButton.NoButton)
+        else:
+            temporary = str(getattr(event, 'key', '')).casefold() in ('control', 'ctrl')
+        ctrl_pressed = self.btn_point_query.isChecked() or temporary
         if (not ctrl_pressed or view is None
                 or str(getattr(self, 'selection_mode', 'delete')).startswith('roi_')
                 or getattr(self, '_task_thread', None) is not None
                 or event.x is None or event.y is None):
             self._clear_projection_hover(draw=True)
             return
+        now = time.perf_counter()
+        if now - getattr(self, '_projection_hover_last_motion', 0.0) < 0.03:
+            return
+        self._projection_hover_last_motion = now
         entry = getattr(self, '_projection_hover', {}).get(view)
         if entry is None or len(entry['indices']) == 0:
             self._clear_projection_hover(draw=True)

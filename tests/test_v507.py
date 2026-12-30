@@ -94,6 +94,22 @@ class MainAcceptance(Base):
         with self.assertRaisesRegex(ValueError, 'zip file'):w.load_path(bad)
         self.assertNotIn(str(bad),w.recent_files)
 
+    def test_saved_judgment_profile(self):
+        from surface_analyzer.judgment import JudgmentSpecDialog
+        def confirm(dialog):
+            dialog._single_rows['rms'][1].setText('0')
+            dialog._rows['parallel'][0].setChecked(True)
+            dialog._rows['parallel'][1].setValue(42)
+            return 1
+        with patch.object(JudgmentSpecDialog, 'exec', confirm):
+            self.w.open_judgment_spec_dialog()
+        other = SurfaceAnalyzerPro(settings=QSettings(self.settings.fileName(), QSettings.Format.IniFormat))
+        try:
+            self.assertEqual(other._single_metric_config()['limits']['rms'], 0)
+            self.assertEqual(other._judgment_spec()['parallel'], 42)
+        finally:
+            other.close()
+
     def test_startup_defaults_override_saved_frame_and_specs(self):
         self.settings.setValue('use_system_frame',True)
         self.settings.setValue('judgment/spec',json.dumps({'rx':1.}))
@@ -101,7 +117,7 @@ class MainAcceptance(Base):
         try:
             self.assertFalse(other.use_system_frame)
             self.assertTrue(other.windowFlags() & Qt.WindowType.FramelessWindowHint)
-            config=other._single_metric_config();self.assertEqual(len(config['visible']),5);self.assertNotIn('std3',config['visible'])
+            config=other._single_metric_config();self.assertEqual(len(config['visible']),6);self.assertNotIn('std3',config['visible'])
             self.assertTrue(all(v is None for v in config['limits'].values()))
             self.assertEqual(other.current_judgment('single')['verdict'],'unset')
             self.assertEqual(other._judgment_widgets['single'][1].text(),'未设规格')

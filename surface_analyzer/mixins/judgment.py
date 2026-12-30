@@ -10,34 +10,46 @@ from ..judgment import (
     normalize_judgment_spec,
 )
 
-JUDGMENT_SETTINGS_KEY = "judgment/spec"
+JUDGMENT_SETTINGS_KEY = "judgment/profile_v1"
 
 
 class JudgmentMixin:
+    def _saved_limits(self):
+        try:
+            profile = json.loads(self.settings.value(JUDGMENT_SETTINGS_KEY, '{}'))
+            return profile if isinstance(profile, dict) else {}
+        except (TypeError, ValueError, AttributeError):
+            return {}
+
+    def _save_limits(self):
+        profile = dict(judgment=self._judgment_spec(), single=self._single_metric_config())
+        self.settings.setValue(JUDGMENT_SETTINGS_KEY, json.dumps(profile))
+        self.settings.sync()
+
     def _judgment_spec(self):
         spec = getattr(self, 'judgment_spec', None)
         if spec is None:
-            # Startup is deliberately blank, regardless of the previous session.
-            spec = normalize_judgment_spec({})
+            spec = normalize_judgment_spec(self._saved_limits().get('judgment'))
             self.judgment_spec = spec
         return spec
 
     def set_judgment_spec(self, spec, persist=True, update_single=True):
         self.judgment_spec = normalize_judgment_spec(spec)
-        if persist and getattr(self, 'settings', None) is not None:
-            self.settings.setValue(JUDGMENT_SETTINGS_KEY, json.dumps(self.judgment_spec))
         if update_single:
             from ..display_metrics import normalize_single_config
             self.single_metric_config = normalize_single_config({'limits': self.judgment_spec})
             self._layout_single_metric_cards()
+        if persist and getattr(self, 'settings', None) is not None:
+            self._save_limits()
         self._refresh_all_judgments()
 
     def open_judgment_spec_dialog(self):
         scope = 'single' if self.tabs.currentIndex() == 0 else 'other'
         dialog = JudgmentSpecDialog(self, self._judgment_spec(), self._single_metric_config(), initial_scope=scope)
         if dialog.exec():
-            self.set_judgment_spec(dialog.spec(), update_single=False)
+            self.set_judgment_spec(dialog.spec(), persist=False, update_single=False)
             self.set_single_metric_config(dialog.single_config())
+            self._save_limits()
             if hasattr(self, '_show_status'):
                 self._show_status("判定规格已更新。", 4000)
 
@@ -147,7 +159,12 @@ class JudgmentMixin:
     def _single_metric_config(self):
         from ..display_metrics import normalize_single_config
         if not hasattr(self, 'single_metric_config'):
-            self.single_metric_config = normalize_single_config({'visible':['mean_z','pv','rms','ttv','rx','ry']})
+            default = {'visible':['mean_z','pv','rms','ttv','rx','ry']}
+            saved = self._saved_limits().get('single')
+            try:
+                self.single_metric_config = normalize_single_config(saved if isinstance(saved, dict) else default)
+            except ValueError:
+                self.single_metric_config = normalize_single_config(default)
         return self.single_metric_config
 
     def set_single_metric_config(self, config):

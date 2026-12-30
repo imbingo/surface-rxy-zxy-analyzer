@@ -459,8 +459,8 @@ class RecipeMixin:
         if not file_workspace and hasattr(self, 'spin_tol'):
             self.spin_tol.setValue(float(gap.get('tolerance_mm', self.spin_tol.value())))
         if not file_workspace and isinstance(recipe.get('judgment'), dict) and hasattr(self, 'set_judgment_spec'):
-            self.set_judgment_spec(recipe['judgment'])
-        if 'single_metrics' in recipe:
+            self.set_judgment_spec(recipe['judgment'], persist=False)
+        if not file_workspace and 'single_metrics' in recipe:
             self.set_single_metric_config(recipe['single_metrics'])
         if remap_current_data and self.absolute_raw_df is not None:
             self.apply_mapping(preserve_analysis_settings=True)
@@ -545,6 +545,9 @@ class RecipeMixin:
         if legacy_smart_count:
             msg += (f" 含 {legacy_smart_count} 个旧版智能ROI，已按 legacy 算法重放以保持历史点数；"
                     "删除后重新抓面才会使用V3粗到细连续曲面算法。")
+        if not file_workspace and not getattr(self, '_automation_mode', False) and (
+                'single_metrics' in recipe or 'judgment' in recipe):
+            self._save_limits()
         self.statusBar().showMessage(msg, 8000)
         if show_message:
             QMessageBox.information(self, "Recipe导入完成", msg)
