@@ -46,6 +46,20 @@ def test_dialog():
                 break
         assert d.selected==.25 and not d.errors
         assert len(d.keys)==8
+        from types import SimpleNamespace
+        for u,v in [(-.01,0),(-5.,0),(None,.1),(0,None),(d.surface.size[0],0),(0,d.surface.size[1]),(np.nan,0)]:
+            d.query(SimpleNamespace(inaxes=d.axes[0],xdata=u,ydata=v))
+            assert d.info.text()=='网格范围外'
+        d.surface.copy_only=True
+        d.fixed.setValue(.001)
+        d.add_row()
+        for _ in range(100):
+            QTest.qWait(30)
+            if not d.timer.isActive():
+                break
+        assert d.selected==.25 and d.apply.isEnabled() and d.skipped.text()
+        d.table.selectRow(d.keys.index(.5))
+        assert '0.5 mm' in d.status.text() and 'RMS' in d.status.text()
         d.table.selectRow(0)
         assert d.selected==0
         d.mode.setCurrentIndex(1)
@@ -88,18 +102,55 @@ def test_plux_preview_and_apply(tmp_path,monkeypatch):
         wait(lambda:host.cb_filter.currentIndex()==4 and host._task_thread is None)
         assert host.last_metrics['pv']==pytest.approx(metrics[0])
         assert host._current_recipe_dict()['filter']['gaussian_sigma_mm']==round(.25*FACTOR,6)
+        host.undo_processing()
+        assert host.cb_filter.currentIndex()==0
+        host.redo_processing()
+        assert host.cb_filter.currentIndex()==4
         monkeypatch.setattr(plux,'AUTO_SAMPLE_CELLS',1)
         host.large_text_import_limit=500
         other=tmp_path/'second.plux'
         make(other,100,100)
         assert host.open_workspace_file(other)
         wait(lambda:host.import_info.get('sampled') and host._task_thread is None)
-        full=prepare(host)(ReadContext())
+        from surface_analyzer import spatial_evaluation as module
+        from unittest.mock import patch
+        with patch.object(module,'fingerprint',side_effect=AssertionError('GUI disk access')):
+            read = prepare(host)
+        with patch.object(plux,'read',wraps=plux.read) as reader:
+            full=read(ReadContext())
+            assert reader.call_args.args[1].layer_id == 'LAYER_0'
         assert full.copy_only and len(full.z)==9999
         host.btn_evaluate_filter.click()
         wait(lambda:host.findChildren(SurfaceAnalyzerPro))
         target=host.findChildren(SurfaceAnalyzerPro)[0]
         assert target.last_metrics['pv']==pytest.approx(metrics[0])
-        target.close()
+        assert target.settings is host.settings
+        def work(progress,cancel):
+            return cancel.wait(5)
+        assert target._run_background_task('close test',work,lambda _:None)
+        assert not host.close()
+        assert not host._window_destroyed
+        wait(lambda:host._window_destroyed)
+        with pytest.raises(ValueError,match='源文件已改变'):
+            os.utime(other, (1000000000,1000000000))
+            read(ReadContext())
     finally:
         host.close()
+
+
+def test_legacy_field_and_finite_peak():
+    from types import SimpleNamespace
+    from surface_analyzer.spatial_evaluation import prepare
+    from surface_analyzer.spatial_dialog import finite_peak
+    assert finite_peak(np.array([np.nan,np.inf]))==0
+    assert finite_peak(np.array([-4.,np.nan,3.]))==4
+    r,c=np.indices((100,100)).reshape(2,-1)
+    host=SimpleNamespace(import_info=dict(matrix_cols=100,matrix_rows=100,
+        matrix_pitch_x_um=100,matrix_pitch_y_um=100),df_raw=r,
+        active_idx=np.flatnonzero((r<21)&(c<21)),last_metrics={},
+        cb_filter=SimpleNamespace(currentIndex=lambda:0),
+        get_final_transformed_data=lambda frame:(c*.1,r*.1,r*0.),
+        _matrix_rc_for_current_data=lambda:(r,c))
+    s=prepare(host)(ReadContext())
+    assert s.size==pytest.approx((2.1,2.1))
+    assert max(s.field)/8==pytest.approx(1.25)

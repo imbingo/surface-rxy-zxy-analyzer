@@ -10,6 +10,11 @@ from .spatial_evaluation import FACTOR, PRESETS, cutoff, span, prepare
 from .format_extensions import ReadContext
 
 
+def finite_peak(data):
+    valid = data[np.isfinite(data)]
+    return float(np.max(np.abs(valid))) if valid.size else 0.
+
+
 def combo(items):
     box = W.QComboBox()
     box.addItems(items)
@@ -77,6 +82,9 @@ class Evaluation(W.QDialog):
         layout.addWidget(W.QLabel('按原始网格轴计算尺寸 · L/8 仅供参考 · 掩膜归一化保留空孔，但孔两侧可能互相影响。指标按各自最佳拟合平面计算。'))
         line = W.QHBoxLayout()
         layout.addLayout(line)
+        self.skipped = W.QLabel()
+        self.skipped.setWordWrap(True)
+        layout.addWidget(self.skipped)
         self.status = W.QLabel()
         line.addWidget(self.status,1)
         self.export = W.QPushButton('导出 CSV')
@@ -121,7 +129,7 @@ class Evaluation(W.QDialog):
 
     def add_row(self):
         if self.choice <= 0:
-            self.status.setText('截止波长过小，请调整输入。')
+            self.skipped.setText('截止波长过小，请调整输入。')
             return
         self.start([self.choice],self.choice)
 
@@ -152,7 +160,9 @@ class Evaluation(W.QDialog):
             return
         self.timer.stop()
         self.add.setEnabled(True)
-        self.status.setText('；'.join(self.errors[:1]) or '仅预览 · 选择表格行切换档位')
+        self.skipped.setText(f'跳过 {len(self.errors)} 档 · {self.errors[0]}' if self.errors else '')
+        self.skipped.setToolTip('\n'.join(self.errors))
+        self.status.clear()
         self.status.setToolTip('\n'.join(self.errors))
         if not self.results:
             return
@@ -181,7 +191,8 @@ class Evaluation(W.QDialog):
         ax.grid(alpha=.25)
         self.marker = ax.axvline(0,color='#808080',ls='--')
         self.chart.draw_idle()
-        self.table.selectRow(self.keys.index(self.target) if self.target in self.keys else 0)
+        choice = self.target if self.target in self.results else getattr(self, 'selected', 0)
+        self.table.selectRow(self.keys.index(choice))
         self.plot()
 
     def plot(self,*args):
@@ -191,7 +202,7 @@ class Evaluation(W.QDialog):
         self.selected = self.keys[i]
         self.marker.set_xdata([self.selected]*2)
         self.chart.draw_idle()
-        if not self.errors:
+        if not self.timer.isActive():
             pv,rms,*_ = self.results[self.selected][0]
             self.status.setText(f'仅预览  ·  λc {self.selected:g} mm  ·  PV {pv:.5g} µm  ·  RMS {rms:.5g} µm')
         self.apply.setEnabled(not self.timer.isActive() and not (self.surface.copy_only and not self.selected))
@@ -202,11 +213,11 @@ class Evaluation(W.QDialog):
         fig = self.canvas.figure
         fig.clear()
         self.axes = fig.subplots(1,3,sharex=True,sharey=True)
-        limit = max(np.nanmax(np.abs(a),initial=0),np.nanmax(np.abs(b),initial=0),1e-9)
+        limit = max(finite_peak(a),finite_peak(b),1e-9)
         x,y = self.surface.size
         for ax,data,title in zip(self.axes,self.images,['原始面型 (µm)',f'低通 {self.selected:g} mm (µm)','被滤除分量 (nm)']):
             diff = ax is self.axes[2]
-            cap = max(np.nanmax(np.abs(data),initial=0),1e-9) if diff else limit
+            cap = max(finite_peak(data),1e-9) if diff else limit
             ax.set_facecolor('#bbbbbb')
             im = ax.imshow(data,origin='lower',extent=(0,x,0,y),cmap='RdBu_r' if diff else 'turbo',
                            vmin=-cap,vmax=cap,interpolation='nearest')
@@ -221,7 +232,14 @@ class Evaluation(W.QDialog):
             return
         x,y = self.surface.size
         h,w = self.images[0].shape
-        i,j = min(h-1,int(event.ydata/y*h)),min(w-1,int(event.xdata/x*w))
+        u,v = event.xdata,event.ydata
+        if u is None or v is None or not (0 <= u < x and 0 <= v < y):
+            self.info.setText('网格范围外')
+            return
+        i,j = int(v/y*h),int(u/x*w)
+        if not (0 <= i < h and 0 <= j < w):
+            self.info.setText('网格范围外')
+            return
         a,b,d = (m[i,j] for m in self.images)
         self.info.setText(f'网格预览 · 原始 {a:.5g} µm   低通 {b:.5g} µm   差值 {d:.5g} nm' if np.isfinite(a) else '无效区域')
 
@@ -263,7 +281,7 @@ def open_evaluation(host):
             return
         target = host
         if surface.copy_only:
-            target = type(host)()
+            target = type(host)(settings=host.settings)
             target.setAttribute(Q.Qt.WidgetAttribute.WA_DeleteOnClose)
             target.setParent(host,Q.Qt.WindowType.Window)
             target.load_memory_result(surface.x,surface.y,surface.z,name='全分辨率 ROI · '+host.current_source_name,

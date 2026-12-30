@@ -120,7 +120,7 @@ def read(path,context):
                 source=d.name
             except (KeyError,ValueError,OSError) as exc:notes.append('强度图未载入：'+str(exc))
         elif candidates:notes.append('存在多张同组强度图，未自动猜选')
-        return dict(kind='height_matrix',units='mm',z=z,pitch_x_mm=pitch,pitch_y_mm=pitch,
+        return dict(kind='height_matrix',layer_id=surface.name.rsplit('/',1)[-1],units='mm',z=z,pitch_x_mm=pitch,pitch_y_mm=pitch,
             origin_xy_mm=[col*pitch,row*pitch],optical_image=image,optical_extent=extent,
             optical_image_source=source,metadata=metadata,
             notes='DATX 原始像素坐标；Fringes 不再除 ASC 相位编码分辨率。'+'；'.join(notes))

@@ -3800,7 +3800,22 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         else:
             self._sync_xy_filtered_toggle_button()
 
+    def _retry_copy_close(self):
+        if self._closing_after_task and not self._window_destroyed:
+            QTimer.singleShot(0, self.close)
+
     def closeEvent(self, event):
+        # Let each ROI copy cancel and drain its own workers before Qt tears
+        # down the parent. Its normal close path retries after task cleanup.
+        for child in self.findChildren(SurfaceAnalyzerPro, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if not child._window_destroyed and not child.close():
+                if not getattr(child, '_retry_parent_close', False):
+                    child._retry_parent_close = True
+                    child.destroyed.connect(self._retry_copy_close)
+                self._closing_after_task = True
+                self._cancel_background_task()
+                event.ignore()
+                return
         rz = getattr(self, "_rz_dialog", None)
         if rz is not None:
             rz.close()

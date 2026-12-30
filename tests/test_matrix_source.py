@@ -62,6 +62,11 @@ def test_datx_nonzero_origin(tmp_path):
     reader.matrix_mode='auto'
     reader.import_info={}
     df=instrument(reader,path,'fizeau_datx',datx,ReadContext())
+    assert reader.import_info['format_extension_layer'] == '1'
+    with h5py.File(path, 'a') as f:
+        f.create_dataset('Data/Surface/2', data=np.zeros((4,5)))
+    selected = datx.read(path, ReadContext(layer_id='1'))
+    assert selected['layer_id'] == '1' and selected['z'][0,1] == pytest.approx(.001)
     assert df.X.min()==pytest.approx(.2) and df.Y.min()==pytest.approx(.1)
     assert len(df)==19 and df.Z.max()==pytest.approx(.018)
 

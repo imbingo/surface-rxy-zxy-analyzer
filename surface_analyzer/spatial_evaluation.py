@@ -1,5 +1,5 @@
 """Gaussian evaluation in mm. Preview maps and plane metrics are in µm."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import math
 import numpy as np
@@ -144,7 +144,15 @@ def prepare(host):
         grid = info.get('source_grid') or {}
         field = tuple(abs(p)*n for p,n in zip(grid.get('pitch',()),grid.get('shape',())[::-1]))
         if len(field) != 2:
-            field = None
+            try:
+                field = (int(info['matrix_cols'])*abs(float(info['matrix_pitch_x_um']))/1000,
+                         int(info['matrix_rows'])*abs(float(info['matrix_pitch_y_um']))/1000)
+            except (KeyError, TypeError, ValueError):
+                field = None
+            if not field and len(idx) != len(host.df_raw):
+                raise ValueError('缺少全幅尺寸和间距，请重新导入矩阵。')
+        if field and not all(np.isfinite(v) and v > 0 for v in field):
+            raise ValueError('全幅尺寸无效，请核对矩阵间距。')
         return lambda ctx: Surface(*arrays,field,False)
     kind = info.get('builtin_instrument')
     shapes = [s.copy() for s in host.roi_shapes if s.get('enabled',True)] if host._roi_is_active() else []
@@ -153,14 +161,19 @@ def prepare(host):
             s.get('type') in ('point','smart_face') for s in shapes)):
         raise ValueError('抽样回读支持原始姿态 PLUX / ASC / DATX 和手动 XY 面域，请取消删点、姿态或改用全量导入。')
     path = Path(info['source_path'])
-    stamp = fingerprint(path)
-    for entry in getattr(host, '_workspace_files', ()):
-        if entry.path == path and entry.fingerprint and entry.fingerprint != stamp:
-            raise ValueError('源文件已改变，请重新导入。')
+    expected_stamp = next((e.fingerprint for e in getattr(host,'_workspace_files',())
+                           if e.path == path), None)
+    layer = info.get('format_extension_layer') or None
+    shape = tuple(info['source_grid']['shape'])
     frame = host.df_raw
     rows,cols = (frame[k].to_numpy(int) for k in ('_matrix_row','_matrix_col'))
     expected = frame[['X','Y','Z']].to_numpy()
     def read(ctx):
+        ctx = replace(ctx, layer_id=layer or ctx.layer_id)
+        ctx.check_cancel()
+        stamp = fingerprint(path)
+        if expected_stamp and expected_stamp != stamp:
+            raise ValueError('源文件已改变，请重新导入。')
         if kind == 'sensofar_plux':
             raw,dx,dy = plux.read(path,ctx,native=True)
             source = NativeMatrixSource(raw,dx,dy,ctx.check_cancel)
@@ -168,7 +181,7 @@ def prepare(host):
             data = (datx if kind=='fizeau_datx' else fizeau_asc).read(path,ctx)
             source = NativeMatrixSource(data['z'], data['pitch_x_mm'],data['pitch_y_mm'],
                 ctx.check_cancel,origin=data.get('origin_xy_mm',(0,0)),scale=1.)
-        if tuple(source.raw.shape) != tuple(info['source_grid']['shape']):
+        if tuple(source.raw.shape) != shape:
             raise ValueError('源矩阵尺寸发生变化，请重新导入。')
         ox,oy = source.pixel_to_xy[:2,2]
         actual = np.column_stack((ox+cols*source.dx, oy+rows*source.dy,
