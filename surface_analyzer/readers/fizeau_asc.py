@@ -7,7 +7,7 @@ import shlex
 import numpy as np
 from ..optical_overlay import texture_image, grid_extent
 
-MAX_PIXELS = 64_000_000
+from .plux import MAX_CELLS as MAX_PIXELS, validate_shape, check_budget
 
 
 def read(path, context):
@@ -31,12 +31,12 @@ def read(path, context):
             resolution = int(header[10].split()[0])
         except (ValueError, IndexError) as exc:
             raise ValueError('ASC 缺少有效的尺寸、采样间距或相位换算参数') from exc
-        if min(w,h) < 1 or w*h > MAX_PIXELS:
-            raise ValueError('ASC 相位矩阵为空或超过 6400 万像素')
+        validate_shape(w,h)
         if min(iw,ih,buckets) < 0 or iw*ih*buckets > MAX_PIXELS:
             raise ValueError('ASC 强度矩阵尺寸不受支持')
         if not np.isfinite([isf,wavelength,obliquity,pitch]).all() or min(isf,wavelength,obliquity,pitch) <= 0:
             raise ValueError('ASC 缺少可靠的横向标定或相位换算参数（不可自动猜测）')
+        check_budget(w,h,w*h+iw*ih*buckets,16)
         resolutions = {0:4096,1:32768,2:131072}
         if resolution not in resolutions: raise ValueError('ASC 相位分辨率编码不受支持')
 
@@ -67,7 +67,7 @@ def read(path, context):
         phase[(phase >= 2147483640) | ~np.isfinite(phase)] = np.nan
         # wavelength is metres; output is signed surface/wavefront data in mm
         # according to the instrument's recorded ISF, not a hard-coded /2.
-        phase = phase.astype(np.float64, copy=False) * (isf*obliquity*wavelength*1000/resolutions[resolution])
+        phase *= (isf*obliquity*wavelength*1000/resolutions[resolution])
         image = None
         if intensity.size:
             if irange <= 0: raise ValueError('ASC 强度范围无效')

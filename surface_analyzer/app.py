@@ -230,6 +230,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.auto_sample_large_text = True
         self.large_text_threshold_mb = self.LARGE_TEXT_FILE_BYTES // (1024 * 1024)
         self.large_text_import_limit = self.LARGE_TEXT_IMPORT_LIMIT
+        self.matrix_mode = self.settings.value('matrix_mode','auto')
+        self.matrix_axes = self.settings.value('matrix_axes',False,type=bool)
+        self.matrix_panel = None
         self.matrix_analysis_threshold = int(
             self.BIGFILE_MODE_PRESETS['standard']['matrix_analysis_threshold'])
         self.display_point_limit = self.DISPLAY_POINT_LIMIT
@@ -1301,11 +1304,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.recent_files_menu.clear()
         import_group = self.recent_files_menu.addAction('导入工作组…')
         import_group.triggered.connect(self.import_file_workspace)
-        full = self.recent_files_menu.addAction("全量面型分析…（PLUX，只读）")
-        def analyze_full():
-            from .native_view import open_native
-            open_native(self)
-        full.triggered.connect(analyze_full)
         self.recent_files_menu.addSeparator()
         # Do not touch the filesystem here (no is_file/exists/stat/resolve):
         # an offline SMB/UNC share or disconnected mapped drive can block startup for minutes.
@@ -1624,11 +1622,13 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.lbl_ttv = AdaptiveMetricLabel("--")
         self.lbl_rx = AdaptiveMetricLabel("--")
         self.lbl_ry = AdaptiveMetricLabel("--")
+        self.lbl_rms = AdaptiveMetricLabel("--")
         self.lbl_std3 = AdaptiveMetricLabel("--")
         self._metric_cards = [self._make_metric_card("Mean Z (mm)", self.lbl_z)]
         pv_card = self._make_metric_card("平面残差 PV (µm)", self.lbl_pv, accent=True)
         pv_card.setToolTip("相对最佳拟合平面的法向残差极差：仅去除整体高度和一阶倾斜，未去除二阶及以上曲率。")
         self._metric_cards += [pv_card,
+            self._make_metric_card("RMS (µm)", self.lbl_rms),
             self._make_metric_card("TTV·Z极差 (µm)", self.lbl_ttv),
             self._make_metric_card("Rx (µrad)", self.lbl_rx),
             self._make_metric_card("Ry (µrad)", self.lbl_ry),
@@ -1638,7 +1638,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             cards.addWidget(card,0,i)
         self._metric_grid = cards
         self._results_strip = strip
-        self._single_cards = dict(zip(('mean_z','pv','ttv','rx','ry','std3'), self._metric_cards[:-1]))
+        self._single_cards = dict(zip(('mean_z','pv','rms','ttv','rx','ry','std3'), self._metric_cards[:-1]))
         self._layout_single_metric_cards()
         strip.installEventFilter(self)
         metric_surface = QFrame()
@@ -1662,13 +1662,14 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.lbl_surface_residual_metrics.setWordWrap(False)
         groups[2].layout().addWidget(self.lbl_surface_residual_metrics)
         groups[2].layout().addStretch(1)
-        toolbar = ProjectionToolbar(groups)
+        toolbar = self.projection_toolbar = ProjectionToolbar(groups)
         toolbar.setObjectName("viewToolbar")
         outer.addWidget(toolbar)
         return strip
 
     def _clear_result_labels(self):
         self._single_display_metrics = None
+        self.lbl_rms.setText("--")
         self.lbl_std3.setText("--")
         self.lbl_std3.setToolTip("")
         if not hasattr(self, 'lbl_eqn'):
@@ -2987,6 +2988,12 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
     def add_origin(self): self._append_transform("ORIGIN(0,0)")
 
     def reset_all(self, confirm=True, *, clear_optical=True):
+        if self.matrix_panel is not None and self.df_raw is None:
+            self.matrix_panel.angle.setValue(0)
+            self.matrix_panel.flip.setChecked(False)
+            self.matrix_panel.zero.setChecked(False)
+            self.matrix_panel.reset()
+            return
         if self.df_raw is None:
             return
         changed = bool(
@@ -3111,6 +3118,11 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.update_analysis()
 
     def _on_surface_display_changed(self):
+        if self.matrix_panel is not None and self.df_raw is None:
+            from .matrix_panel import blocked
+            blocked(self)
+            self._restore_surface_display_selection()
+            return
         mode = str(self.cb_surface_display.currentData() or 'raw')
         if mode != 'raw':
             try:

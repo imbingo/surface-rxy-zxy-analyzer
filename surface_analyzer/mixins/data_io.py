@@ -3,6 +3,8 @@
 from .matrix_reader import MatrixReaderMixin
 from .point_reader import PointReaderMixin
 from .instrument_text_reader import InstrumentTextReaderMixin
+from .. import matrix_source
+from ..native_plane import NativeMatrixSource
 from ..edit_history import history_input_boundary
 import re
 import unicodedata
@@ -60,6 +62,10 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         return x,y,source
 
     def open_data_preview(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         if getattr(self, '_task_thread', None) is not None:
             self._show_status('请等待当前任务完成后预览。', 4000)
             return
@@ -198,6 +204,10 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             worksheet = workbook.active
             rows = []
             total = max(1, int(worksheet.max_row or 1))
+            if matrix_source.enabled(self) and self.input_layout_mode=='height_matrix':
+                from ..readers.plux import check_budget
+                width = int(worksheet.max_column or 1)
+                check_budget(width,total,width*total,112)
             for row_no, values in enumerate(worksheet.iter_rows(values_only=True), start=1):
                 if row_no % 16 == 0:
                     self._check_cancel(cancel_event)
@@ -273,6 +283,8 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         """
         if frame is None:
             raise ValueError(f"{reader} 未生成可分析数据。")
+        if isinstance(frame, NativeMatrixSource) or self.import_info.get('native_full'):
+            return frame
         source_rows = int(len(frame))
         limit = max(3, self._large_text_import_limit())
         auto = bool(getattr(self, 'auto_sample_large_text', True))
@@ -483,6 +495,9 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         app = QApplication.instance()
         if app is not None and QThread.currentThread() is not app.thread():
             return
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            self.matrix_panel.status()
+            return
         info = getattr(self, 'import_info', {}) or {}
         strategy = info.get('strategy', '--')
         layout_mode = info.get('input_layout_mode', getattr(self, 'input_layout_mode', 'point_table'))
@@ -559,6 +574,8 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         if hasattr(self, 'btn_open'):
             self.btn_open.setText("打开文件" if frame is None else "更换当前文件…")
         if hasattr(self, 'lbl_import_status'):
+            if info.get('native_full'):
+                summary_text = f"全量展开 {info['matrix_cols']}×{info['matrix_rows']} ｜ "+summary_text
             self.lbl_import_status.setText(summary_text)
             self.lbl_import_status.setToolTip(
                 scale_detail + f'\n{layout_text} | {strategy} | 文件 {file_size_mb:.1f} MB'
@@ -925,7 +942,20 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             "Z极值。导入上限影响参与分析的数据量，显示上限只影响绘图。策略修改从下一次导入生效。")
         note.setWordWrap(True)
         note.setStyleSheet("color: #7f8c8d; font-size: 11px;")
-        grid.addWidget(note, 15, 0, 1, 2)
+        mode = NoWheelComboBox()
+        for title,key in [('自动（推荐）','auto'),('全量计算','full'),('抽样计算','sample')]:
+            mode.addItem(title,key)
+        mode.setCurrentIndex(max(0,mode.findData(getattr(self,'matrix_mode','auto'))))
+        mode.setObjectName('matrixComputeMode')
+        mode.setToolTip('自动与全量均保留有效点。大矩阵使用分块计算，仅支持矩形 ROI 和基本姿态。抽样沿用原上限。')
+        mode.currentIndexChanged.connect(lambda: chk_auto.setChecked(True) if mode.currentData()=='sample' else None)
+        grid.addWidget(QLabel('矩阵计算模式'),15,0)
+        grid.addWidget(mode,15,1)
+        axes = QCheckBox('使用首行 / 首列作为实际 XY 坐标（未注明单位按 mm）')
+        axes.setObjectName('matrixPhysicalAxes')
+        axes.setChecked(getattr(self,'matrix_axes',False))
+        grid.addWidget(axes,16,0,1,2)
+        grid.addWidget(note, 17, 0, 1, 2)
         layout.addWidget(group)
 
         status = QLabel(self.lbl_import_status.text() if hasattr(self, 'lbl_import_status') else "导入状态: --")
@@ -1010,6 +1040,12 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             self.large_text_grid_count = int(spin_grid.value())
             self.large_text_threshold_mb = int(spin_mb.value())
             self.large_text_import_limit = int(spin_import.value())
+            self.matrix_mode = mode.currentData()
+            if self.matrix_mode=='sample':
+                self.auto_sample_large_text = True
+            self.matrix_axes = axes.isChecked()
+            self.settings.setValue('matrix_mode',self.matrix_mode)
+            self.settings.setValue('matrix_axes',self.matrix_axes)
             self.matrix_analysis_threshold = int(spin_matrix_threshold.value())
             self.display_point_limit = int(spin_display.value())
             self.height_matrix_pitch_x_um = float(spin_pitch_x.value())
@@ -1817,6 +1853,16 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         """Read an explicitly selected Excel Z matrix, allowing metadata rows above it."""
         manual_start = self._configured_start_line('height_matrix')
         metadata = self._excel_height_matrix_metadata(raw)
+        if matrix_source.enabled(self):
+            for i in range(manual_start,len(raw)):
+                row = raw.iloc[i].tolist()
+                units = matrix_source.axis_units(row[0],getattr(self,'matrix_axes',False))
+                if units:
+                    data = raw.iloc[i+1:,1:].apply(pd.to_numeric,errors='raise').to_numpy(dtype=float)
+                    return matrix_source.ordinary(self,path,self._mask_matrix_missing_values(data,metadata.get('invalid_values')),
+                        metadata,ReadContext(progress,cancel_event),(row[1:],raw.iloc[i+1:,0],units))
+                if self._looks_like_matrix_row(row,None):
+                    break
         manual_cols = int(getattr(self, 'height_matrix_cols', 0) or 0)
         manual_rows = int(getattr(self, 'height_matrix_rows', 0) or 0)
         declared_rows = metadata.get('expected_rows')
@@ -1853,7 +1899,7 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         values = np.asarray(
             [[self._token_to_float(value) for value in row] for row in selected['rows']], dtype=float)
         coordinate_header = False
-        if values.shape[1] >= 3 and np.isnan(values[0, 0]) and self._regular_numeric_sequence(values[0, 1:]):
+        if values.shape[1] >= 3 and np.isnan(values[0, 0]) and np.isfinite(values[1:,0]).any() and self._regular_numeric_sequence(values[0, 1:]):
             values = values[1:, 1:]
             coordinate_header = True
         elif values.shape[1] >= 3 and values.shape[0] >= 3:
@@ -1872,6 +1918,9 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         if expected_cols is not None and values.shape[1] != int(expected_cols):
             raise ValueError(
                 f"Excel Z Matrix 列数与表头冲突：声明 {int(expected_cols)}，实际 {values.shape[1]}。")
+        if matrix_source.enabled(self):
+            return matrix_source.ordinary(self,path,self._mask_matrix_missing_values(values,metadata.get('invalid_values')),
+                metadata,ReadContext(progress,cancel_event))
         pitch_x, pitch_y, pitch_source = self._resolve_matrix_pitch(metadata)
         z_override = str(getattr(self, 'import_z_unit', 'auto'))
         z_unit = z_override if z_override != 'auto' else str(metadata['z_unit'])
@@ -1995,6 +2044,8 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         from ..readers import plux, fizeau_asc, datx
         reader = {'sensofar_plux': plux, 'fizeau_asc': fizeau_asc, 'fizeau_datx': datx}[kind]
         context = ReadContext(progress, cancel_event)
+        if matrix_source.enabled(self):
+            return matrix_source.instrument(self,path,kind,reader,context)
         if reader is plux:
             limit = max(3, self._large_text_import_limit()) if getattr(self, 'auto_sample_large_text', True) else 0
             result = reader.read(path, context, point_limit=limit)
@@ -2514,7 +2565,7 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
                                          combo.currentText())
             label_state = {name: getattr(self, name).text() for name in
                            ('lbl_source', 'lbl_eqn', 'lbl_z', 'lbl_pv', 'lbl_ttv',
-                            'lbl_rx', 'lbl_ry', 'lbl_filter_info')
+                            'lbl_rx', 'lbl_ry', 'lbl_rms', 'lbl_filter_info')
                            if hasattr(self, name)}
             previous_recipe = self.pending_recipe
             previous_xy_mode = self.canvas.xy_mode.currentIndex()
@@ -2571,7 +2622,15 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
                         self.canvas.draw()
 
             def task(progress, cancel_event):
+                from ..file_workspace import fingerprint
+                before = fingerprint(Path(path))
                 frame = self._read_table(path, progress, cancel_event)
+                if isinstance(frame,NativeMatrixSource):
+                    if self.pending_recipe:
+                        raise ValueError('原生全量矩阵暂不支持 Recipe 重放，请选择抽样计算')
+                    if before != fingerprint(Path(path)):
+                        raise ValueError('读取期间文件已改变，请重新导入')
+                    frame.fingerprint = before
                 return {
                     'frame': frame,
                     'import_info': copy.deepcopy(self.import_info),
@@ -2586,6 +2645,10 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
                                     _file_reader=_file_reader, _file_result=_file_result)
                 completed = bool(ok and self._import_mapping_ready)
                 awaiting_mapping = bool(ok and self.import_info.get('mapping_required'))
+                if (completed or awaiting_mapping) and not isinstance(payload['frame'],NativeMatrixSource):
+                    from ..matrix_panel import detach
+                    detach(self)
+                    self._update_import_status_label()
                 if awaiting_mapping:
                     if _completion is not None:
                         _completion(True)
@@ -2637,9 +2700,22 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
                 self.btn_cancel_task.hide()
             return started
         try:
+            from ..matrix_panel import attach,detach
             if _parsed_payload is None:
-                self.absolute_raw_df = self._read_table(path)
+                frame = self._read_table(path)
+                if isinstance(frame,NativeMatrixSource):
+                    from ..file_workspace import fingerprint
+                    frame.fingerprint = fingerprint(Path(path))
+                    attach(self,frame,path)
+                    return True
+                self.absolute_raw_df = frame
             else:
+                if isinstance(_parsed_payload['frame'],NativeMatrixSource):
+                    self.import_info = _parsed_payload['import_info']
+                    attach(self,_parsed_payload['frame'],path,_file_reader)
+                    if not getattr(self,'_workspace_skip_recent',False):
+                        self._remember_recent_file(path)
+                    return True
                 self.absolute_raw_df = _parsed_payload['frame']
                 self.import_info = copy.deepcopy(_parsed_payload['import_info'])
                 self.last_import_note = str(_parsed_payload['last_import_note'])
@@ -2684,7 +2760,7 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             manual_indices = tuple(int(getattr(self, name, 0) or 0) - 1
                                    for name in ('import_x_col', 'import_y_col', 'import_z_col'))
             manual_mapping = all(index >= 0 for index in manual_indices)
-            if self.import_info.get('format_extension_id') or self.import_info.get('builtin_instrument'):
+            if self.import_info.get('native_full') or self.import_info.get('format_extension_id') or self.import_info.get('builtin_instrument'):
                 self.cb_x_col.setCurrentText('X')
                 self.cb_y_col.setCurrentText('Y')
                 self.cb_z_col.setCurrentText('Z')
@@ -2746,7 +2822,9 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             }
             for axis, combo in (('x', self.cb_x_unit), ('y', self.cb_y_unit),
                                 ('z', self.cb_z_unit)):
-                if override_units[axis] != 'auto':
+                if self.import_info.get('native_full'):
+                    combo.setCurrentText('mm')
+                elif override_units[axis] != 'auto':
                     combo.setCurrentText(override_units[axis])
             self.import_info['auto_mapping_result'] = {
                 'x': self.cb_x_col.currentText(),
@@ -2808,6 +2886,8 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
                 if self.apply_mapping() is False:
                     raise ValueError("列映射或数据标准化失败。")
             self._update_import_status_label()
+            if _parsed_payload is None:
+                detach(self)
             if not getattr(self, '_workspace_skip_recent', False):
                 self._remember_recent_file(path)
             if self.last_import_note and not self.import_info.get('mapping_required'):
@@ -2835,12 +2915,16 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
 
     def apply_mapping(self, preserve_analysis_settings=False):
+        if getattr(self,'matrix_panel',None) is not None and self.absolute_raw_df is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         if self.absolute_raw_df is None:
             self._show_status("当前无原始文件可映射（计算／内存结果不支持重新映射）", 5000)
             return
         try:
             derived_z = self.cb_z_col.currentText() in {d['name'] for d in getattr(self, 'derived_columns', [])}
-            if self.import_info.get('format_extension_id') or self.import_info.get('builtin_instrument'):
+            if self.import_info.get('native_full') or self.import_info.get('format_extension_id') or self.import_info.get('builtin_instrument'):
                 # Reader API already returns physical mm. Stale CSV/Pixel
                 # overrides and Recipes must not rescale it a second time.
                 columns = [(self.cb_x_col, 'X'), (self.cb_y_col, 'Y')]
@@ -3015,7 +3099,7 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
                 temp_df['_topology_row'] = temp_df['_topology_row'].astype(int)
                 temp_df['_topology_col'] = temp_df['_topology_col'].astype(int)
                 out_cols += ['_topology_row', '_topology_col']
-            if (getattr(self, 'auto_sample_large_text', True) and
+            if (not self.import_info.get('native_full') and getattr(self, 'auto_sample_large_text', True) and
                     len(temp_df) > self._large_text_import_limit()):
                 raise AssertionError(
                     f"映射后分析输入 {len(temp_df):,} 超过统一导入上限 "

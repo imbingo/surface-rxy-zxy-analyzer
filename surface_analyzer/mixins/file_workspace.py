@@ -165,6 +165,15 @@ class FileWorkspaceMixin:
 
     def _capture_workspace_file(self):
         active = self._workspace_active
+        panel = getattr(self,'matrix_panel',None)
+        if panel is not None and active is not None and self.df_raw is None:
+            entry = self._workspace_files[active]
+            if entry.path == panel.path:
+                reader = panel.reader
+                reader['matrix_view'] = (panel.angle.value(),panel.zero.isChecked(),panel.flip.isChecked(),panel.roi)
+                self._workspace_files[active] = replace(entry,reader=reader)
+            self._workspace_live_snapshot = None
+            return
         if active is None or self.df_raw is None or self.import_info.get('mapping_required'):
             return
         entry = self._workspace_files[active]
@@ -207,7 +216,7 @@ class FileWorkspaceMixin:
         '_last_deletion_replay', 'smart_roi_performance')
     _WORKSPACE_LABELS = (
         'lbl_source', 'lbl_eqn', 'lbl_z', 'lbl_pv', 'lbl_ttv', 'lbl_rx', 'lbl_ry',
-        'lbl_std3', 'lbl_filter_info')
+        'lbl_std3', 'lbl_rms', 'lbl_filter_info')
 
     def _snapshot_workspace_file(self, recipe, entry):
         state = {name: getattr(self, name, None) for name in self._WORKSPACE_DATA_FIELDS}
@@ -611,6 +620,8 @@ class FileWorkspaceMixin:
         self._refresh_file_workspace()
 
     def _clear_workspace_display(self):
+        from ..matrix_panel import detach
+        detach(self)
         self._workspace_live_snapshot = None
         self._workspace_active = None
         self.df_raw = self.absolute_raw_df = self.active_idx = self.manual_mask = None
@@ -766,6 +777,10 @@ class FileWorkspaceMixin:
         return tuple(updated_entries), attachments
 
     def export_file_workspace(self, *, after_save=None):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         if self._workspace_busy() or not self._workspace_files:
             return
         options = self._workspace_export_options()

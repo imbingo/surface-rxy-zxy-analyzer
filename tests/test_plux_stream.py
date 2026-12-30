@@ -110,25 +110,50 @@ def test_slice_guard(tmp_path,monkeypatch):
         with pytest.raises(IndexError):
             image[:,:,0]
 
-def test_full_session(tmp_path):
-    from surface_analyzer.native_view import NativeView,W
+def test_full_session(tmp_path,monkeypatch):
+    from surface_analyzer import matrix_source
+    from surface_analyzer.app import SurfaceAnalyzerPro
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QApplication,QMessageBox
     from PyQt6.QtTest import QTest
     import time
-    app=W.QApplication.instance() or W.QApplication([])
+    app=QApplication.instance() or QApplication([])
+    monkeypatch.setattr(matrix_source,'MAX_EXPAND',5000)
     path=tmp_path/'full.plux'
     make(path,100,100)
-    view=NativeView(None,path)
-    view.show()
-    def wait():
-        end=time.monotonic()+10
-        while view.timer.isActive() and time.monotonic()<end:
-            QTest.qWait(30)
-        assert not view.timer.isActive()
-    wait()
-    assert view.result['n']==9999 and view.overlay.isEnabled()
-    view.overlay.setChecked(True)
-    view.angle.setValue(37)
-    view.reset()
-    wait()
-    assert view.result['n']==9999
-    view.close()
+    errors=[]
+    def error(*args,**kwargs):
+        errors.append(str(args[1:]))
+        return QMessageBox.StandardButton.Ok
+    for name in ['warning','critical','information']:
+        monkeypatch.setattr(QMessageBox,name,error)
+    host=SurfaceAnalyzerPro(settings=QSettings(str(tmp_path/'a.ini'),QSettings.Format.IniFormat))
+    host.show()
+    def wait(ok):
+        end=time.monotonic()+20
+        while not ok() and time.monotonic()<end and not errors:
+            QTest.qWait(40)
+        assert ok(), (errors,host._file_workspace_import_error,host.statusBar().currentMessage())
+    assert host.open_workspace_file(path)
+    wait(lambda:host.matrix_panel and host.matrix_panel.image is not None and host._task_thread is None)
+    panel=host.matrix_panel
+    assert panel.result['n']==9999 and host.df_raw is None
+    assert host.lbl_rms.text()!='--'
+    assert host.last_metrics['ttv']==pytest.approx(197.)
+    with pytest.raises(ValueError,match='全量矩阵'):
+        host._current_gap_record()
+    assert host.export_report_image() is None
+    panel.angle.setValue(37)
+    panel.reset()
+    wait(lambda:panel.result and host._task_thread is None)
+    assert panel.result['n']==9999
+    panel.roi=(1000.,1100.,1000.,1100.)
+    panel.begin()
+    wait(lambda:'有效点' in panel.summary.text() and host._task_thread is None)
+    assert host.last_metrics is None and host.lbl_rms.text()=='--'
+    other=tmp_path/'small.plux'
+    make(other,30,30)
+    assert host.open_workspace_file(other)
+    wait(lambda:host.matrix_panel is None and host._task_thread is None)
+    assert len(host.df_raw)==899
+    host.close()

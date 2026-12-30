@@ -1,10 +1,17 @@
-"""Full-resolution PLUX metrology. Pixels are stored in microns, XYZ in mm."""
+"""Full-resolution matrix metrology. Source units are explicit, XYZ in mm."""
 import numpy as np
 from .pose_operations import evaluate_pose
 
 
-class NativePlane:
-    def __init__(self, raw, dx, dy, check=lambda: None):
+class NativeMatrixSource:
+    def __init__(self, raw, dx, dy, check=lambda: None, *, origin=(0.,0.), scale=.001):
+        if not all(np.isfinite([dx, dy, scale, *origin])) or not dx or not dy or scale<=0:
+            raise ValueError('矩阵坐标或单位无效')
+        self.pixel_to_xy = np.array([[dx,0,origin[0]],[0,dy,origin[1]],[0,0,1.]])
+        self.z_scale_to_mm = scale
+        self.count = 0
+        self.overlay = None
+        self.raw_z = raw
         self.raw, self.dx, self.dy = raw, dx, dy
         h, w = raw.shape
         self.batch = max(1, 262144 // w)
@@ -12,6 +19,7 @@ class NativePlane:
         for i in range(0, h, self.batch):
             check()
             ok = np.isfinite(raw[i:i+self.batch])
+            self.count += int(ok.sum())
             r = np.flatnonzero(ok.any(axis=1))
             if r.size:
                 edges.append(np.column_stack((i+r, ok.argmax(1)[r],
@@ -20,7 +28,7 @@ class NativePlane:
             raise ValueError('高度层没有有效点')
         rows, left, right = np.vstack(edges).T
         # Any affine coordinate has its row extrema at the two valid endpoints.
-        self.ends = (np.r_[left, right]*dx, np.tile(rows, 2)*dy)
+        self.ends = (origin[0]+np.r_[left, right]*dx, origin[1]+np.tile(rows, 2)*dy)
 
     def pose(self, pipeline):
         x, y = self.ends
@@ -32,9 +40,25 @@ class NativePlane:
         if roi is None:
             return 0, w, 0, h
         l, r, b, t = roi
-        x, y, _ = np.linalg.inv(matrix) @ [[l,l,r,r],[b,t,b,t],[1]*4]
-        return (max(0, int(x.min()/self.dx)-1), min(w, int(x.max()/self.dx)+2),
-                max(0, int(y.min()/self.dy)-1), min(h, int(y.max()/self.dy)+2))
+        x, y, _ = np.linalg.inv(matrix @ self.pixel_to_xy) @ [[l,l,r,r],[b,t,b,t],[1]*4]
+        return (max(0, int(np.floor(x.min()))-1), min(w, int(np.ceil(x.max()))+2),
+                max(0, int(np.floor(y.min()))-1), min(h, int(np.ceil(y.max()))+2))
+
+    def expand(self, check=lambda: None):
+        import pandas as pd
+        rows = np.empty(self.count, np.int64)
+        cols = np.empty_like(rows)
+        pos = 0
+        for i in range(0, len(self.raw), self.batch):
+            check()
+            r,c = np.nonzero(np.isfinite(self.raw[i:i+self.batch]))
+            rows[pos:pos+len(r)] = r+i
+            cols[pos:pos+len(c)] = c
+            pos += len(r)
+        x0,y0 = self.pixel_to_xy[:2,2]
+        return pd.DataFrame(dict(X=x0+cols*self.dx, Y=y0+rows*self.dy,
+            Z=self.raw[rows,cols].astype(float)*self.z_scale_to_mm,
+            _matrix_row=rows, _matrix_col=cols, _topology_row=rows, _topology_col=cols))
 
     def measure(self, pipeline, roi, report):
         m, sign = self.pose(pipeline)
@@ -49,14 +73,14 @@ class NativePlane:
                 rows, cols = np.nonzero(np.isfinite(block))
                 rows += i
                 cols += l
-                u, v = cols*self.dx, rows*self.dy
+                u, v = cols*self.dx+self.pixel_to_xy[0,2], rows*self.dy+self.pixel_to_xy[1,2]
                 x = m[0,0]*u + m[0,1]*v + m[0,2]
                 y = m[1,0]*u + m[1,1]*v + m[1,2]
                 if roi is not None:
                     keep = (x>=roi[0]) & (x<=roi[1]) & (y>=roi[2]) & (y<=roi[3])
                     rows, cols, x, y = rows[keep], cols[keep], x[keep], y[keep]
                 if len(rows):
-                    z = self.raw[rows, cols].astype(float) * (.001*sign)
+                    z = self.raw[rows, cols].astype(float) * (self.z_scale_to_mm*sign)
                     yield x, y, z, rows, cols
 
         n = 0
@@ -74,7 +98,7 @@ class NativePlane:
         if n < 3:
             raise ValueError('有效点不足 3 个')
         lo, hi = np.linalg.eigvalsh(gram[:2,:2])
-        if min(lo,n) <= max(hi,n)*1e-12:
+        if lo <= 0 or lo <= hi*1e-12:
             reduced = np.empty((0,4))
             for x,y,z,_,_ in chunks('窄区域 QR 复核'):
                 block = np.column_stack((x-mean[0], y-mean[1], np.ones_like(x), z-mean[2]))
@@ -89,16 +113,29 @@ class NativePlane:
         factor = np.sqrt(1+a*a+beta*beta)
         peaks = {}
         ss = 0.
+        edges = m @ np.vstack((*self.ends,np.ones(len(self.ends[0]))))
+        limits = roi or (edges[0].min(), edges[0].max(), edges[1].min(), edges[1].max())
+        envelopes = []
+        for low,high in (limits[:2],limits[2:]):
+            envelopes.append((np.linspace(low, high, 1536), np.full(1536,np.inf), np.full(1536,-np.inf)))
         for x,y,z,rows,cols in chunks('扫描全量极值'):
             d = (z-mean[2]-a*(x-mean[0])-beta*(y-mean[1]))/factor
             ss += np.sum(d*d)
+            for axis,(centers,minimum,maximum) in zip((x,y),envelopes):
+                ids = np.clip(np.rint((axis-centers[0])*(1535/(centers[-1]-centers[0]))),0,1535).astype(int)
+                np.minimum.at(minimum,ids,z)
+                np.maximum.at(maximum,ids,z)
             for name, values in [('Z',z), ('D',d)]:
                 for suffix, op, direction in [('min',np.argmin,-1), ('max',np.argmax,1)]:
                     key = name+suffix
                     j = op(values)
                     if key not in peaks or direction*(values[j]-peaks[key][0]) > 0:
                         peaks[key] = (values[j], x[j], y[j], rows[j], cols[j])
-        return dict(n=n, mean_z=mean[2], rx=np.arctan(beta)*1e6, ry=-np.arctan(a)*1e6,
+        c = mean[2]-a*mean[0]-beta*mean[1]
+        return dict(a=a,b=beta,c=c,coeffs=np.array([a,beta,c]),envelopes=envelopes,n=n, mean_z=mean[2], rx=np.arctan(beta)*1e6, ry=-np.arctan(a)*1e6,
                     pv=1000*(peaks['Dmax'][0]-peaks['Dmin'][0]),
                     ttv=1000*(peaks['Zmax'][0]-peaks['Zmin'][0]),
-                    rms=1000*np.sqrt(ss/n), std3=3000*np.sqrt(gram[2,2]/n), peaks=peaks)
+                    rms=1000*np.sqrt(ss/n), std3=3000*np.sqrt(max(0.,gram[2,2])/n), peaks=peaks)
+
+
+NativePlane = NativeMatrixSource

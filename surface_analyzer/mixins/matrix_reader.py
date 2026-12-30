@@ -77,7 +77,8 @@ class MatrixReaderMixin:
             rest = [self._token_to_float(value) for value in first_tokens[1:]]
             coordinate_values = rest[:-1] if rest and not np.isfinite(rest[-1]) else rest
             if (prepared.get('expected_cols') is None and self._is_missing_token(first_tokens[0]) and len(coordinate_values) >= 2
-                    and self._regular_numeric_sequence(coordinate_values)):
+                    and self._regular_numeric_sequence(coordinate_values)
+                    and any(np.isfinite(self._token_to_float(row[0])) for _,row in sample_rows[1:])):
                 value_start = 1
                 coordinate_header = True
                 data_start = int(sample_rows[0][0]) + 1
@@ -899,6 +900,10 @@ class MatrixReaderMixin:
         manual_rows = int(getattr(self, 'height_matrix_rows', 0) or 0)
         layout['expected_rows'] = declared_rows
         layout['expected_rows_hard'] = manual_rows if manual_rows > 0 else None
+        from .. import matrix_source
+        from ..format_extensions import ReadContext
+        if matrix_source.enabled(self):
+            return matrix_source.text_grid(self,path,enc,layout,metadata,ReadContext(progress,cancel_event))
         pitch_x, pitch_y, pitch_source = self._resolve_matrix_pitch(metadata)
         z_override = str(getattr(self, 'import_z_unit', 'auto'))
         z_unit = z_override if z_override != 'auto' else str(metadata['z_unit'])

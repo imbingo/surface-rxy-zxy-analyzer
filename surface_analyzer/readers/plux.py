@@ -140,7 +140,7 @@ def preview(archive, member, w, h, context):
     return texture_image(image)
 
 
-def read(path, context, *, point_limit=None, native=False, optical_only=False):
+def read(path, context, *, point_limit=None, native=False, optical_only=False, with_member=False):
     context.report(10, '正在检查 PLUX 容器')
     with zipfile.ZipFile(path) as archive:
         members = {}
@@ -195,6 +195,10 @@ def read(path, context, *, point_limit=None, native=False, optical_only=False):
                 part[~np.isfinite(part)] = np.nan
                 context.report(25+int(75*(start+len(block))/height), '全量读取高度')
             z.flags.writeable = False
+            if with_member:
+                name = str(Path(filename).with_suffix('')) + '.stack.raw'
+                candidate = members.get(name.casefold())
+                return z,pitch_x,pitch_y,candidate.filename if candidate else ''
             return z, pitch_x, pitch_y
         elif point_limit is not None:
             z, retained = read_points(archive, member, width, height, point_limit, context)

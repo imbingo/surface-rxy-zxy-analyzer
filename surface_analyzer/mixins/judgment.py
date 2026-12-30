@@ -95,7 +95,7 @@ class JudgmentMixin:
 
     def _judgment_metric_labels(self, module):
         if module == 'single':
-            names = {'rx': 'lbl_rx', 'ry': 'lbl_ry', 'pv': 'lbl_pv', 'ttv': 'lbl_ttv', 'std3': 'lbl_std3', 'mean_z': 'lbl_z'}
+            names = {'rx': 'lbl_rx', 'ry': 'lbl_ry', 'pv': 'lbl_pv', 'rms':'lbl_rms', 'ttv': 'lbl_ttv', 'std3': 'lbl_std3', 'mean_z': 'lbl_z'}
         elif module == 'parallel':
             names = {'parallel': 'lbl_par_angle'}
         else:
@@ -147,7 +147,7 @@ class JudgmentMixin:
     def _single_metric_config(self):
         from ..display_metrics import normalize_single_config
         if not hasattr(self, 'single_metric_config'):
-            self.single_metric_config = normalize_single_config({'visible':['mean_z','pv','ttv','rx','ry']})
+            self.single_metric_config = normalize_single_config({'visible':['mean_z','pv','rms','ttv','rx','ry']})
         return self.single_metric_config
 
     def set_single_metric_config(self, config):
@@ -198,7 +198,7 @@ class JudgmentMixin:
         order = int(mode.rsplit('_', 1)[1]) if mode != 'raw' else None
         model = self.high_order_models.get(order) if order else None
         if order and model is None:
-            for label in (self.lbl_z,self.lbl_pv,self.lbl_ttv,self.lbl_rx,self.lbl_ry,self.lbl_std3):label.setText('--')
+            for label in (self.lbl_z,self.lbl_pv,self.lbl_rms,self.lbl_ttv,self.lbl_rx,self.lbl_ry,self.lbl_std3):label.setText('--')
             self._refresh_judgment('single', {})
             return
         values = display_metrics(*self._high_order_inputs, mode, model)
@@ -209,7 +209,7 @@ class JudgmentMixin:
             '平面法向 PV (µm)' if mode == 'raw' else '显示残差 PV (µm)')
         self._single_cards['pv'].setToolTip('原始模式：现有最佳拟合平面法向残差极差。' if mode == 'raw' else '当前显示残差 Z 的极差，不再次去平面。')
         approx = '≈' if quality['estimated'] else ''
-        for key, name in [('mean_z','lbl_z'),('pv','lbl_pv'),('ttv','lbl_ttv'),('rx','lbl_rx'),('ry','lbl_ry'),('std3','lbl_std3')]:
+        for key, name in [('mean_z','lbl_z'),('pv','lbl_pv'),('rms','lbl_rms'),('ttv','lbl_ttv'),('rx','lbl_rx'),('ry','lbl_ry'),('std3','lbl_std3')]:
             label = getattr(self, name)
             label.setText(f"{approx}{values[key]:.6g}")
             label.setToolTip(f"显示面型 {mode}；{key} = {values[key]:.12g}；3σ 使用总体标准差 ddof=0。")

@@ -994,6 +994,10 @@ class ROIMixin(ManualRegions):
             self.update_plots_only()
 
     def set_delete_selection_mode(self, show_message=True):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         self.selection_mode = 'delete'
         if hasattr(self, 'btn_smart_gate'):
             self.btn_smart_gate.blockSignals(True)
@@ -1933,6 +1937,10 @@ class ROIMixin(ManualRegions):
             self.selectors.append(sel)
 
     def apply_manual_deletion(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         if self.temp_selected_mask is None or self.temp_selected_mask.sum() == 0: return
         if (self.manual_mask & ~self.temp_selected_mask).sum() < 1:
             QMessageBox.warning(self, "无法删除", "删除后将没有有效测点，已取消本次删除。")

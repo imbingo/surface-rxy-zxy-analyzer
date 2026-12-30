@@ -190,6 +190,10 @@ class ReportingMixin:
         return lines
 
     def export_report_image(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         """导出当前测量的报告图（与批量处理同款：主页面全部信息 + 四视图）。
         使用简短默认文件名，完整来源保留在报告内容中。"""
         if not self._current_result_exportable():
@@ -221,6 +225,9 @@ class ReportingMixin:
             QMessageBox.critical(self, "导出失败", str(e))
 
     def _render_current_single_report(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            raise ValueError(NOTICE)
         self._ensure_all_high_order_models()
         tx, ty, tz = self.get_final_transformed_data(self.df_raw)
         raw_tz = tz
