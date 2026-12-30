@@ -11,3 +11,7 @@
 ```bash
 QT_QPA_PLATFORM=offscreen PLUX_LARGE_TEST=1 python -m pytest -q tests/test_spatial_evaluation.py tests/test_matrix_source.py tests/test_plux_stream.py tests/test_recipe_engine.py tests/test_v473.py tests/test_roi_shapes_and_rz.py
 ```
+
+## 窗口布局
+
+每次只显示所选计算方式的输入框，切换时保留其他参数。理论保留率沿用「按振幅保留率」中的最小波长和目标，悬停该列查看。窗口宽度不足 1170 个逻辑像素时，点击「查看变化曲线」或「返回对比表」切换下方内容。放宽窗口后两者重新并排显示。

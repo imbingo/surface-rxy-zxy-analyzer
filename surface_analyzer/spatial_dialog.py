@@ -6,6 +6,7 @@ import numpy as np
 from PyQt6 import QtCore as Q, QtWidgets as W
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
+from matplotlib import font_manager
 from .spatial_evaluation import FACTOR, PRESETS, cutoff, span, prepare
 from .format_extensions import ReadContext
 
@@ -35,7 +36,11 @@ class Evaluation(W.QDialog):
         self.surface = surface
         self.results = {}
         self.setWindowTitle('空间滤波评估 · 原始矩阵 · 仅预览')
-        self.resize(1260,790)
+        screen = (host or self).screen().availableGeometry()
+        self.resize(min(1260,screen.width()-32),min(790,screen.height()-56))
+        fonts = {f.name for f in font_manager.fontManager.ttflist}
+        self.title_font = next((f for f in ('Microsoft YaHei UI','Microsoft YaHei',
+            'Noto Sans CJK SC','Noto Sans CJK JP','SimHei') if f in fonts),None)
         layout = W.QVBoxLayout(self)
         self.mode = combo(['固定波长','按尺寸','按振幅保留率'])
         self.fixed = number(.25)
@@ -47,25 +52,39 @@ class Evaluation(W.QDialog):
         self.add = W.QPushButton('添加对比')
         self.add.clicked.connect(self.add_row)
         self.hint = W.QLabel()
-        for items in [(self.mode,'固定 (mm)',self.fixed,self.area,self.axis,self.divisor,
-                       '最小波长 (mm)',self.feature,'保留 %',self.percent,self.add),
-                      (self.hint,)]:
-            line = W.QHBoxLayout()
-            layout.addLayout(line)
+        controls = W.QHBoxLayout()
+        layout.addLayout(controls)
+        controls.addWidget(self.mode)
+        self.parameters = W.QStackedWidget()
+        controls.addWidget(self.parameters)
+        for items in [('截止波长 (mm)', self.fixed), (self.area,self.axis,self.divisor),
+                      ('最小波长 (mm)',self.feature,'保留 %',self.percent)]:
+            page = W.QWidget()
+            line = W.QHBoxLayout(page)
+            line.setContentsMargins(0,0,0,0)
             for item in items:
                 line.addWidget(W.QLabel(item) if isinstance(item,str) else item)
                 if isinstance(item,W.QComboBox):
                     item.currentIndexChanged.connect(self.refresh)
                 elif isinstance(item,W.QDoubleSpinBox):
                     item.valueChanged.connect(self.refresh)
+            line.addStretch()
+            self.parameters.addWidget(page)
+        self.mode.currentIndexChanged.connect(self.parameters.setCurrentIndex)
+        self.mode.currentIndexChanged.connect(self.refresh)
+        controls.addStretch()
+        controls.addWidget(self.add)
+        self.hint.setWordWrap(True)
+        layout.addWidget(self.hint)
         self.canvas = FigureCanvasQTAgg(Figure(layout='constrained'))
-        self.canvas.setMinimumSize(400,220)
-        self.toolbar = NavigationToolbar2QT(self.canvas,self)
+        self.canvas.setMinimumSize(400,180)
+        self.toolbar = NavigationToolbar2QT(self.canvas,self,coordinates=False)
         layout.addWidget(self.toolbar)
         layout.addWidget(self.canvas,3)
         self.canvas.mpl_connect('motion_notify_event',self.query)
         self.info = W.QLabel('前两图共用色阶 · 差值以零为中心 · 坐标为原始网格局部距离')
-        layout.addWidget(self.info)
+        self.toolbar.addSeparator()
+        self.toolbar.addWidget(self.info)
         lower = W.QHBoxLayout()
         layout.addLayout(lower,2)
         self.table = W.QTableWidget(0,8)
@@ -79,14 +98,23 @@ class Evaluation(W.QDialog):
         self.chart = FigureCanvasQTAgg(Figure(layout='constrained'))
         self.chart.setMinimumSize(220,130)
         lower.addWidget(self.chart,1)
-        layout.addWidget(W.QLabel('按原始网格轴计算尺寸 · L/8 仅供参考 · 掩膜归一化保留空孔，但孔两侧可能互相影响。指标按各自最佳拟合平面计算。'))
+        self.toggle = W.QPushButton('查看变化曲线')
+        self.toggle.setCheckable(True)
+        self.toggle.toggled.connect(self.adapt)
+        self.table.verticalHeader().setDefaultSectionSize(25)
+        note = W.QLabel('L/8 仅供参考 · 空孔不补点，孔两侧可能互相影响 · 各档指标独立拟合平面')
+        note.setWordWrap(True)
+        layout.addWidget(note)
         line = W.QHBoxLayout()
         layout.addLayout(line)
         self.skipped = W.QLabel()
         self.skipped.setWordWrap(True)
+        self.skipped.hide()
         layout.addWidget(self.skipped)
         self.status = W.QLabel()
+        self.status.setWordWrap(True)
         line.addWidget(self.status,1)
+        line.addWidget(self.toggle)
         self.export = W.QPushButton('导出 CSV')
         self.export.clicked.connect(self.save)
         self.apply = W.QPushButton('应用到主控副本' if surface.copy_only else '应用到主控')
@@ -105,6 +133,19 @@ class Evaluation(W.QDialog):
         self.timer.timeout.connect(self.poll)
         self.refresh()
         self.start([0,.25,*PRESETS,self.reference],.25)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if hasattr(self,'toggle'):
+            self.adapt()
+
+    def adapt(self):
+        compact = self.width() < 1170
+        chart_only = compact and self.toggle.isChecked()
+        self.toggle.setVisible(compact)
+        self.toggle.setText('返回对比表' if chart_only else '查看变化曲线')
+        self.table.setVisible(not chart_only)
+        self.chart.setVisible(not compact or chart_only)
 
     def stop(self):
         self.timer.stop()
@@ -125,10 +166,12 @@ class Evaluation(W.QDialog):
     def retention(self,i,w):
         value = 100*2**(-(w/self.feature.value())**2)
         item = W.QTableWidgetItem(f'{value:.2f}%'+(' ↓' if value<self.percent.value() else ''))
+        item.setToolTip(f'最小波长 {self.feature.value():g} mm · 目标 {self.percent.value():g}%')
         self.table.setItem(i,7,item)
 
     def add_row(self):
         if self.choice <= 0:
+            self.skipped.show()
             self.skipped.setText('截止波长过小，请调整输入。')
             return
         self.start([self.choice],self.choice)
@@ -161,6 +204,7 @@ class Evaluation(W.QDialog):
         self.timer.stop()
         self.add.setEnabled(True)
         self.skipped.setText(f'跳过 {len(self.errors)} 档 · {self.errors[0]}' if self.errors else '')
+        self.skipped.setVisible(bool(self.errors))
         self.skipped.setToolTip('\n'.join(self.errors))
         self.status.clear()
         self.status.setToolTip('\n'.join(self.errors))
@@ -221,7 +265,11 @@ class Evaluation(W.QDialog):
             ax.set_facecolor('#bbbbbb')
             im = ax.imshow(data,origin='lower',extent=(0,x,0,y),cmap='RdBu_r' if diff else 'turbo',
                            vmin=-cap,vmax=cap,interpolation='nearest')
-            ax.set_title(title)
+            if self.title_font:
+                ax.set_title(title,fontfamily=self.title_font,fontsize=10)
+            else:
+                ax.set_title(('Original (µm)',f'Low-pass {self.selected:g} mm (µm)',
+                              'Difference (nm)')[list(self.axes).index(ax)],fontsize=10)
             ax.set_xlabel('mm')
             fig.colorbar(im,ax=ax,orientation='horizontal',fraction=.07)
         self.toolbar.update()

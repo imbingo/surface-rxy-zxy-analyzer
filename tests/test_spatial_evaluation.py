@@ -64,6 +64,18 @@ def test_dialog():
         assert d.selected==0
         d.mode.setCurrentIndex(1)
         assert d.choice==.625
+        d.resize(960,560)
+        QTest.qWait(100)
+        assert d.width() <= 960 and d.height() <= 560
+        assert d.table.horizontalScrollBar().maximum() == 0
+        assert d.area.isVisible() and not d.fixed.isVisible()
+        d.mode.setCurrentIndex(2)
+        assert d.feature.isVisible() and not d.area.isVisible()
+        d.toggle.click()
+        assert d.chart.isVisible() and not d.table.isVisible()
+        d.resize(1260,790)
+        QTest.qWait(100)
+        assert d.table.isVisible() and d.chart.isVisible() and not d.toggle.isVisible()
     finally:
         d.close()
 
