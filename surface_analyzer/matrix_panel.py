@@ -92,7 +92,10 @@ class MatrixPanel(W.QWidget):
         self.overlay = W.QCheckBox('叠加光学图')
         self.overlay.setEnabled(self.image is not None)
         self.overlay.toggled.connect(lambda:self.paint_map())
-        for item in (self.angle,self.zero,self.flip,self.apply,self.overlay):
+        from .spatial_dialog import open_evaluation
+        evaluate = W.QPushButton("空间滤波评估…")
+        evaluate.clicked.connect(lambda: open_evaluation(host))
+        for item in (self.angle,self.zero,self.flip,self.apply,self.overlay,evaluate):
             bar.addWidget(item)
         self.canvas = FigureCanvasQTAgg(Figure(layout='constrained'))
         layout.addWidget(self.canvas,1)

@@ -182,8 +182,10 @@ class ReportingMixin:
             lines.append(sigma_line)
         spatial = info.get('spatial_gaussian') or {}
         if spatial:
+            from ..spatial_evaluation import FACTOR
             lines.append(
                 f"空间高斯低通: σ={float(spatial.get('sigma_mm', 0.0)):.4g} mm | "
+                f"等效截止波长={float(spatial.get('sigma_mm', 0.0))/FACTOR:.6g} mm | "
                 f"作用半径={float(spatial.get('support_radius_mm', 0.0)):.4g} mm | "
                 f"{spatial.get('method', '--')} | 不补孔 | "
                 f"Z变化RMS={float(spatial.get('rms_change_um', 0.0)):.3f} µm")
