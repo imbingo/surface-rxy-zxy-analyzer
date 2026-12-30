@@ -62,3 +62,7 @@
 - 旧矩阵缺少 source_grid 时，全幅曾随 ROI 缩小。现按原始行列和轴间距还原，缺少标定且仅有局部点时停止评估。
 - 抽样文件回读在后台校验文件状态并沿用高度层。色阶只取有限值。应用普通主控沿用 update_analysis 的历史记录，Ctrl+Z 一步撤销。
 - 回归见 tests/test_spatial_evaluation.py，覆盖真实副本后台任务关闭、文件变化、撤销重做、全幅尺寸和预览交互。
+
+## V5.2.0.2 Windows 全量回归
+
+960×600 下通用三维拟合结果页的五个操作按钮挤在一行会产生横向滚动。将转换和送回主控放在第一行，网格插值、多面运算、基准传递放在第二行。回归见 test_generic_feature_workspace.py 的 test_visibility_targets_frame_draft_and_measurement_reset。历史测试同时明确指定单遍抽样模式、七项指标布局和跨文件报告沿用主控判定规格的行为。

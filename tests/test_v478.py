@@ -97,6 +97,7 @@ class ImportWorkflowTests(unittest.TestCase):
         return path
 
     def test_matrix_import_parses_body_once_and_reports_pitch(self):
+        self.window.matrix_mode = "sample"
         self.window.input_layout_mode = 'height_matrix'
         path = self.write('matrix.csv', '\n'.join(','.join(str(1000 + r * 2.01 + c * .003) for c in range(200)) for r in range(200)))
         with patch.object(self.window, '_parse_height_matrix_line', wraps=self.window._parse_height_matrix_line) as parse:
@@ -124,6 +125,7 @@ class ImportWorkflowTests(unittest.TestCase):
             self.window._read_table(path)
 
     def test_grid_import_preserves_late_extrema_in_single_pass(self):
+        self.window.matrix_mode = "sample"
         self.window.input_layout_mode = 'height_matrix'
         self.window.large_file_sample_method = 'spatial_grid'
         values = np.arange(600).reshape(30, 20)
@@ -190,6 +192,7 @@ class ImportWorkflowTests(unittest.TestCase):
         self.assertFalse(self.window.import_info['sampled'])
 
     def test_sparse_full_import_reuses_points_without_second_parse(self):
+        self.window.matrix_mode = "sample"
         self.window.input_layout_mode = 'height_matrix'
         self.window.height_matrix_cols = 80
         self.window.large_text_threshold_mb = 1000

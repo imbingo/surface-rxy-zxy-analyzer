@@ -118,6 +118,8 @@ def test_render_workspace_attachments_isolates_per_entry_state(main_window, tmp_
     custom_recipe['single_metrics'] = deepcopy(w._single_metric_config())
     custom_recipe['single_metrics']['visible'] = ['mean_z', 'std3', 'rx', 'ry']
     custom_recipe['single_metrics']['limits']['pv'] = 0.123
+    # Report attachments use the host's current profile across files.
+    w.set_single_metric_config({'visible':['pv','rms'], 'limits':{'pv':0.456}})
 
     entries = [
         WorkspaceFile(f1.resolve(), custom_recipe, fingerprint(f1)),
@@ -128,10 +130,11 @@ def test_render_workspace_attachments_isolates_per_entry_state(main_window, tmp_
     updated, _ = w._render_workspace_attachments(
         entries, out_dir, reports=False, summary=True, report_progress=lambda *_: None)
     assert updated[0].recipe['display']['color_scale_mode'] == 'global'
-    assert updated[0].recipe['single_metrics']['visible'] == ['mean_z', 'rx', 'ry', 'std3']
-    assert updated[0].recipe['single_metrics']['limits']['pv'] == pytest.approx(0.123)
     assert updated[1].recipe['display']['color_scale_mode'] == 'auto'
-    assert updated[1].recipe['single_metrics']['limits']['pv'] is None
+    for entry in updated:
+        assert entry.recipe['single_metrics']['visible'] == ['pv', 'rms']
+        assert entry.recipe['single_metrics']['limits']['pv'] == pytest.approx(0.456)
+    assert custom_recipe['single_metrics']['limits']['pv'] == pytest.approx(0.123)
 
 
 def test_spatial_gaussian_over_250k_defers_cleanly_during_active_task(main_window):
