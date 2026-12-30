@@ -98,3 +98,35 @@ def test_low_memory_does_not_sample(monkeypatch):
     monkeypatch.setattr(plux,'available_memory',lambda:1024)
     with pytest.raises(ValueError,match='预算'):
         plux.check_budget(10952,10954,10952*10954,4)
+
+
+def test_axis_boundaries_and_readonly(tmp_path):
+    from surface_analyzer.app import SurfaceAnalyzerPro
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QApplication
+    app=QApplication.instance() or QApplication([])
+    w=SurfaceAnalyzerPro(settings=QSettings(str(tmp_path/'b.ini'),QSettings.Format.IniFormat))
+    w.input_layout_mode='height_matrix'
+    w.pitch_source='manual'
+    w.height_matrix_z_unit='µm'
+    v=np.array([[0., -1000.]])
+    v.flags.writeable=False
+    fixed=w._mask_matrix_missing_values(v)
+    assert fixed[0,0]==0 and np.isnan(fixed[0,1]) and v[0,1]==-1000
+    path=tmp_path/'matrix.csv'
+    path.write_text('Pitch X(um),10\n4,0,2,4,9\n6,2,3,4,5\n8,3,4,5,6\n10,4,5,6,7\n')
+    assert len(w._read_table(path))==20
+    path.write_text('Y/X(mm),5,6,7,\n10,0,1,2,\n12,1,2,3,\n14,3,4,5,\n16,4,5,6,\n\n')
+    df=w._read_table(path)
+    assert len(df)==12 and df.X.min()==5 and df.Y.max()==16
+    assert df.Z.max()==6 and w.import_info['matrix_z_unit']=='µm'
+    assert w.load_path(path)
+    assert w.df_raw.Z.max()==pytest.approx(.006)
+    for manual,corner in [(False,'Y/X(mm)'),(True,'')]:
+        w.matrix_axes=manual
+        raw=pd.DataFrame([['Pitch X','10 um',None,None],[corner,2,4,6],
+                          [10,'--',1,2],[11,3,0,''],[12,4,5,6]])
+        frame=w._read_excel_height_matrix(path,raw)
+        assert len(frame)==7 and frame.Z.min()==0
+        assert frame.X.min()==2 and frame.Y.max()==12
+    w.close()

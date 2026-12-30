@@ -17,9 +17,9 @@ MAX_SIDE = 1_000_000
 
 def validate_shape(width, height):
     if min(width, height) < 1:
-        raise ValueError(f'PLUX 矩阵尺寸 {width} × {height} 无效，请检查 IMAGE_SIZE_X/Y。')
+        raise ValueError(f'矩阵尺寸 {width} × {height} 无效，请检查行列数。')
     if max(width, height) > MAX_SIDE or width*height > MAX_CELLS:
-        raise ValueError(f'PLUX 矩阵 {width} × {height} 超出解压保护范围'
+        raise ValueError(f'矩阵 {width} × {height} 超出解压保护范围'
                          f'（最多 {MAX_CELLS:,} 像素，单边 {MAX_SIDE:,}）。')
 
 
@@ -58,9 +58,9 @@ def check_budget(width, height, count, per_point=384):
     need = (96 << 20) + count*per_point
     budget = available_memory()//2
     if need > budget:
-        raise ValueError(f'PLUX {width} × {height}，预计保留 {count:,} 点，'
+        raise ValueError(f'矩阵 {width} × {height}，预计保留 {count:,} 点，'
                          f'约需 {need/2**20:.0f} MiB，超过当前预算 {budget/2**20:.0f} MiB。'
-                         '请启用自动抽样并降低导入点数上限，或释放内存。')
+                         '请释放内存，或在导入策略中选择抽样计算。')
 
 
 def blocks(archive, member, width, height, channels, check):
@@ -183,6 +183,10 @@ def read(path, context, *, point_limit=None, native=False, optical_only=False, w
         if member is None or member.file_size != expected:
             raise ValueError('PLUX 高度层字节数与矩阵尺寸不一致')
         context.report(25, '正在读取 PLUX 高度矩阵')
+        metadata = {e.tag: e.text for e in general if e.text}
+        metadata['layer_position_um'] = {
+            axis: layer.findtext('POSITION_' + axis) for axis in 'XYZ'}
+        calibration = '局部像素坐标；FOV_X/Y 按 µm/pixel；Z 按 µm。层台面位置仅保留为元数据，未叠加。'
         retained = None
         if optical_only:
             z = None
@@ -198,7 +202,8 @@ def read(path, context, *, point_limit=None, native=False, optical_only=False, w
             if with_member:
                 name = str(Path(filename).with_suffix('')) + '.stack.raw'
                 candidate = members.get(name.casefold())
-                return z,pitch_x,pitch_y,candidate.filename if candidate else ''
+                return (z,pitch_x,pitch_y,candidate.filename if candidate else '',
+                        dict(metadata=metadata,layer_id=layer.tag,notes=calibration))
             return z, pitch_x, pitch_y
         elif point_limit is not None:
             z, retained = read_points(archive, member, width, height, point_limit, context)
@@ -211,9 +216,6 @@ def read(path, context, *, point_limit=None, native=False, optical_only=False, w
                 part *= .001
                 part[~np.isfinite(part)] = np.nan
                 context.report(25+int(50*(start+len(block))/height), '正在解析 PLUX 高度')
-        metadata = {e.tag: e.text for e in general if e.text}
-        metadata['layer_position_um'] = {
-            axis: layer.findtext('POSITION_' + axis) for axis in 'XYZ'}
         optical_image = None
         optical_source = ''
         notes = []
@@ -240,5 +242,5 @@ def read(path, context, *, point_limit=None, native=False, optical_only=False, w
             'origin_xy_mm': [0., 0.],
             'metadata': metadata,
             'layer_id': layer.tag,
-            'notes': '局部像素坐标；FOV_X/Y 按 µm/pixel；Z 按 µm。层台面位置仅保留为元数据，未叠加。' + '；'.join(notes),
+            'notes': calibration + '；'.join(notes),
         }

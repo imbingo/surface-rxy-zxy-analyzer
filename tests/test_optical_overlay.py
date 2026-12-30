@@ -321,3 +321,30 @@ def test_folder_preview_includes_native_plux_without_extension(window,tmp_path,m
     monkeypatch.setattr('surface_analyzer.mixins.file_workspace.remember_dialog_path',lambda *a,**k:None)
     w._preview_workspace_folder(tmp_path)
     assert listed==['wafer.plux'] and appended==[path]
+
+
+@pytest.mark.parametrize('descending',[False, True])
+def test_external_png_negative_matrix_pitch(window,tmp_path,monkeypatch,descending):
+    from PyQt6.QtWidgets import QFileDialog
+    from surface_analyzer.optical_overlay import alignment_affine
+    w,app=window
+    w.input_layout_mode='height_matrix'
+    w.pitch_source='manual'
+    w.height_matrix_pitch_x_um=w.height_matrix_pitch_y_um=10
+    path=tmp_path/'height.csv'
+    path.write_text('Y/X(mm),6,4,2\n9,1,2,3\n7,4,5,6\n5,7,8,9\n' if descending else
+                    '1,2,3\n4,5,6\n7,8,9\n')
+    assert w.load_path(path)
+    photo=tmp_path/'same.png'
+    Image.fromarray(np.arange(9,dtype=np.uint8).reshape(3,3)).save(photo)
+    monkeypatch.setattr(QFileDialog,'getOpenFileName',lambda *a,**k:(str(photo),''))
+    def run(name,task,accept,*args,**kwargs):
+        accept(task(lambda *a:None,threading.Event()))
+    monkeypatch.setattr(w,'_run_background_task',run)
+    w._choose_optical_image()
+    extent=w.optical_overlay.base_extent
+    left,right,bottom,top=extent
+    assert left<right and bottom<top
+    m=alignment_affine(extent,flip_x=w.optical_options['flip_x'],flip_y=w.optical_options['flip_y'])
+    center=m @ [left+(right-left)/6,bottom+(top-bottom)/6,1]
+    np.testing.assert_allclose(center[:2],(6,9) if descending else (0,.02),atol=1e-12)

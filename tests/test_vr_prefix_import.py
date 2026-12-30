@@ -200,6 +200,7 @@ class VRPrefixTests(unittest.TestCase):
         self.check_frame(self.w._read_table(path),start=610)
 
     def test_sampling_preserves_matrix_domain_after_blank_internal_rows(self):
+        self.w.matrix_mode = 'sample'
         values=np.tile(self.matrix,(80,1))
         values[::7,:]=np.nan
         path=self.write('\n'*50001+self.header(rows=len(values))+self.body(values))

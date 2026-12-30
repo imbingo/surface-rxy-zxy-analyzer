@@ -267,6 +267,9 @@ class ReportingMixin:
         return fig
 
     def save_file(self):
+        from ..matrix_panel import blocked
+        if blocked(self):
+            return
         if self.df_raw is None or self.active_idx is None: return
         if not self._current_result_exportable():
             return

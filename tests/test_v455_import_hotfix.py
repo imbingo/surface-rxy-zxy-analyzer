@@ -122,6 +122,7 @@ class V455UnifiedImportHotfixTests(unittest.TestCase):
         self.assertNotIn(12, self.window.df_raw["_matrix_col"].tolist())
 
     def test_stride_topology_keeps_raw_holes_and_builds_sampled_neighbors(self):
+        self.window.matrix_mode = 'sample'
         self.window.input_layout_mode = "height_matrix"
         self.window.height_matrix_pitch_x_um = 10.0
         self.window.height_matrix_pitch_y_um = 10.0

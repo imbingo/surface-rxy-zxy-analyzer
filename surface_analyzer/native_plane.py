@@ -44,7 +44,7 @@ class NativeMatrixSource:
         return (max(0, int(np.floor(x.min()))-1), min(w, int(np.ceil(x.max()))+2),
                 max(0, int(np.floor(y.min()))-1), min(h, int(np.ceil(y.max()))+2))
 
-    def expand(self, check=lambda: None):
+    def expand(self, check=lambda: None, *, source_units=False):
         import pandas as pd
         rows = np.empty(self.count, np.int64)
         cols = np.empty_like(rows)
@@ -57,7 +57,7 @@ class NativeMatrixSource:
             pos += len(r)
         x0,y0 = self.pixel_to_xy[:2,2]
         return pd.DataFrame(dict(X=x0+cols*self.dx, Y=y0+rows*self.dy,
-            Z=self.raw[rows,cols].astype(float)*self.z_scale_to_mm,
+            Z=self.raw[rows,cols].astype(float)*(1. if source_units else self.z_scale_to_mm),
             _matrix_row=rows, _matrix_col=cols, _topology_row=rows, _topology_col=cols))
 
     def measure(self, pipeline, roi, report):

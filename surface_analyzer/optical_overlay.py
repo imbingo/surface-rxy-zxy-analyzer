@@ -50,7 +50,7 @@ class OpticalOverlay:
 
 def grid_extent(shape, pitch, origin=(0., 0.)):
     h, w = shape; dx, dy = pitch; x, y = origin
-    return (x-dx/2, x+(w-.5)*dx, y-dy/2, y+(h-.5)*dy)
+    return (*sorted((x-dx/2, x+(w-.5)*dx)), *sorted((y-dy/2, y+(h-.5)*dy)))
 
 
 def load_external_image(path, *, cancel_event=None, progress=None):

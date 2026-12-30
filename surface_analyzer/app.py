@@ -2953,6 +2953,10 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         return self.parallel_pages
 
     def undo_transform(self):
+        if getattr(self, 'matrix_panel', None) is not None and self.df_raw is None:
+            from .matrix_panel import blocked
+            blocked(self)
+            return
         if self.transform_pipeline:
             action = self.transform_pipeline[-1]
             try:
@@ -2968,6 +2972,10 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             QMessageBox.information(self, "提示", "已经退回原始状态，没有可以撤销的操作了。")
 
     def _append_transform(self, action):
+        if getattr(self, 'matrix_panel', None) is not None and self.df_raw is None:
+            from .matrix_panel import blocked
+            blocked(self)
+            return
         self.transform_pipeline.append(action)
         self._invalidate_smart_roi_runtime_cache(
             topology=True, masks=True, reason=f'姿态变换: {action}')
@@ -3112,6 +3120,14 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         return 1
 
     def _on_filter_mode_changed(self):
+        if getattr(self, 'matrix_panel', None) is not None and self.df_raw is None:
+            from .matrix_panel import blocked
+            from PyQt6.QtCore import QSignalBlocker
+            with QSignalBlocker(self.cb_filter):
+                self.cb_filter.setCurrentIndex(0)
+            self._sync_filter_enabled()
+            blocked(self)
+            return
         self._sigma_async_result = None
         self._spatial_async_result = None
         self._sync_filter_enabled()

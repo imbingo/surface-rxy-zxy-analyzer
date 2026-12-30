@@ -313,6 +313,8 @@ class MatrixReaderMixin:
     @staticmethod
     def _mask_matrix_missing_values(values, invalid_values=()):
         arr = np.asarray(values, dtype=float)
+        if not arr.flags.writeable:
+            arr = arr.copy()
         if invalid_values:
             for marker in invalid_values:
                 atol = max(1e-9, abs(float(marker)) * 1e-9)

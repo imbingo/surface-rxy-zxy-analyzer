@@ -137,6 +137,17 @@ def test_full_session(tmp_path,monkeypatch):
     assert host.open_workspace_file(path)
     wait(lambda:host.matrix_panel and host.matrix_panel.image is not None and host._task_thread is None)
     panel=host.matrix_panel
+    assert host.lbl_eqn.text().startswith('Z =')
+    host.cb_filter.setCurrentIndex(1)
+    assert host.cb_filter.currentIndex()==0
+    host.add_flipx()
+    host.undo_transform()
+    assert not host.transform_pipeline
+    host.save_file()
+    assert '全量矩阵' in host.statusBar().currentMessage()
+    assert host.import_info['source_format']=='Sensofar PLUX'
+    assert host.import_info['format_extension_layer']=='LAYER_0'
+    assert host.import_info['metadata']['IMAGE_SIZE_X']=='100'
     assert panel.result['n']==9999 and host.df_raw is None
     assert host.lbl_rms.text()!='--'
     assert host.last_metrics['ttv']==pytest.approx(197.)

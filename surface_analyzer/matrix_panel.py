@@ -49,6 +49,10 @@ def attach(host,source,path,reader=None):
     host.high_order_models = {}
     host._high_order_inputs = host._workspace_live_snapshot = None
     host.transform_pipeline = []
+    host._update_pipeline_label()
+    with QtCore.QSignalBlocker(host.cb_filter):
+        host.cb_filter.setCurrentIndex(0)
+    host._sync_filter_enabled()
     host.display_surface_mode = 'raw'
     host.current_source_name = Path(path).name
     host.lbl_source.setText('当前数据: '+host.current_source_name)
@@ -189,6 +193,8 @@ class MatrixPanel(W.QWidget):
                 return
             self.result = out
             host.current_coeffs = out['coeffs']
+            a,b,c = host.current_coeffs
+            host.lbl_eqn.setText(f'Z = {a:.4f}·X + {b:.4f}·Y + {c:.4f}')
             host.last_metrics = {k:out[k] for k in ('a','b','c','mean_z','pv','ttv','rms','rx','ry','std3')}
             host._single_display_metrics = host.last_metrics
             for field,label in host._judgment_metric_labels('single').items():
@@ -221,7 +227,12 @@ class MatrixPanel(W.QWidget):
                     self.overlay.setEnabled(self.image is not None)
                     if note:
                         host._show_status(note,8000)
-            host._run_background_task('读取光学底图',load,show)
+            def skip(reason):
+                if current():
+                    self.pending_image = False
+                    host._show_status(f'光学底图未加载：{reason}。高度结果不受影响。',8000)
+            host._run_background_task('读取光学底图',load,show,on_error=skip,
+                                      on_cancel=lambda:skip('已取消'))
 
         QtCore.QTimer.singleShot(0,lambda:schedule(lambda:host._run_background_task(
             '全量矩阵分析',work,done,on_error=failure,on_cancel=lambda:failure('计算已取消，点击应用可重新计算'))))

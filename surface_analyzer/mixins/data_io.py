@@ -1856,13 +1856,22 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         if matrix_source.enabled(self):
             for i in range(manual_start,len(raw)):
                 row = raw.iloc[i].tolist()
-                units = matrix_source.axis_units(row[0],getattr(self,'matrix_axes',False))
-                if units:
-                    data = raw.iloc[i+1:,1:].apply(pd.to_numeric,errors='raise').to_numpy(dtype=float)
+                self._check_cancel(cancel_event)
+                header = matrix_source.axis_header(self,row,getattr(self,'matrix_axes',False))
+                if header:
+                    xs,units = header
+                    data = np.empty((len(raw)-i-1,len(xs)),float)
+                    ys = []
+                    for j,values in enumerate(raw.iloc[i+1:].itertuples(index=False,name=None)):
+                        self._check_cancel(cancel_event)
+                        ys.append(self._token_to_float(values[0]))
+                        data[j] = [self._token_to_float(v) for v in values[1:]]
                     return matrix_source.ordinary(self,path,self._mask_matrix_missing_values(data,metadata.get('invalid_values')),
-                        metadata,ReadContext(progress,cancel_event),(row[1:],raw.iloc[i+1:,0],units))
-                if self._looks_like_matrix_row(row,None):
+                        metadata,ReadContext(progress,cancel_event),(xs,ys,units),start=i+1)
+                if not getattr(self,'matrix_axes',False) and self._looks_like_matrix_row(row,None):
                     break
+            if getattr(self,'matrix_axes',False):
+                raise ValueError('Excel 未找到等间距 X 坐标轴')
         manual_cols = int(getattr(self, 'height_matrix_cols', 0) or 0)
         manual_rows = int(getattr(self, 'height_matrix_rows', 0) or 0)
         declared_rows = metadata.get('expected_rows')
@@ -1920,7 +1929,7 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
                 f"Excel Z Matrix 列数与表头冲突：声明 {int(expected_cols)}，实际 {values.shape[1]}。")
         if matrix_source.enabled(self):
             return matrix_source.ordinary(self,path,self._mask_matrix_missing_values(values,metadata.get('invalid_values')),
-                metadata,ReadContext(progress,cancel_event))
+                metadata,ReadContext(progress,cancel_event),start=selected['start'],coordinate_header=coordinate_header)
         pitch_x, pitch_y, pitch_source = self._resolve_matrix_pitch(metadata)
         z_override = str(getattr(self, 'import_z_unit', 'auto'))
         z_unit = z_override if z_override != 'auto' else str(metadata['z_unit'])
@@ -2565,7 +2574,7 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
                                          combo.currentText())
             label_state = {name: getattr(self, name).text() for name in
                            ('lbl_source', 'lbl_eqn', 'lbl_z', 'lbl_pv', 'lbl_ttv',
-                            'lbl_rx', 'lbl_ry', 'lbl_rms', 'lbl_filter_info')
+                            'lbl_rx', 'lbl_ry', 'lbl_rms', 'lbl_std3', 'lbl_filter_info')
                            if hasattr(self, name)}
             previous_recipe = self.pending_recipe
             previous_xy_mode = self.canvas.xy_mode.currentIndex()
@@ -2760,7 +2769,7 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             manual_indices = tuple(int(getattr(self, name, 0) or 0) - 1
                                    for name in ('import_x_col', 'import_y_col', 'import_z_col'))
             manual_mapping = all(index >= 0 for index in manual_indices)
-            if self.import_info.get('native_full') or self.import_info.get('format_extension_id') or self.import_info.get('builtin_instrument'):
+            if self.import_info.get('format_extension_id') or self.import_info.get('builtin_instrument'):
                 self.cb_x_col.setCurrentText('X')
                 self.cb_y_col.setCurrentText('Y')
                 self.cb_z_col.setCurrentText('Z')
@@ -2823,7 +2832,7 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             for axis, combo in (('x', self.cb_x_unit), ('y', self.cb_y_unit),
                                 ('z', self.cb_z_unit)):
                 if self.import_info.get('native_full'):
-                    combo.setCurrentText('mm')
+                    combo.setCurrentText(self.import_info['header_unit_hints'][axis])
                 elif override_units[axis] != 'auto':
                     combo.setCurrentText(override_units[axis])
             self.import_info['auto_mapping_result'] = {
@@ -2924,7 +2933,7 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
             return
         try:
             derived_z = self.cb_z_col.currentText() in {d['name'] for d in getattr(self, 'derived_columns', [])}
-            if self.import_info.get('native_full') or self.import_info.get('format_extension_id') or self.import_info.get('builtin_instrument'):
+            if self.import_info.get('format_extension_id') or self.import_info.get('builtin_instrument'):
                 # Reader API already returns physical mm. Stale CSV/Pixel
                 # overrides and Recipes must not rescale it a second time.
                 columns = [(self.cb_x_col, 'X'), (self.cb_y_col, 'Y')]

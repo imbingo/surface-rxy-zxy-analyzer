@@ -157,6 +157,10 @@ class OpticalToolsMixin:
             except ValueError as exc:
                 self._show_status(str(exc),10000);return
             self.optical_options=self._default_optical_options()
+            # imshow uses origin=lower. Mirror indices decreasing in physical space.
+            if matched_grid or grid:
+                dx,dy = (matched_grid or grid)['pitch']
+                self.optical_options.update(flip_x=bool(dx<0), flip_y=bool(dy<0))
             self._sync_optical_controls();self._render_optical_overlay(fit=True)
             self.canvas.ax_xy.figure.canvas.draw_idle()
             self._show_status('光学图已关联；请用“方向/对齐”确认原始物理范围和孔位对应关系。',15000)
