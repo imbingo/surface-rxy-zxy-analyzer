@@ -55,9 +55,12 @@ def route(reader, path, source, ctx, kind, result=None):
     return frame
 
 
-def instrument(reader, path, kind, module, ctx):
+def instrument(reader, path, kind, module, ctx, *, auto_limit=None):
     if module is plux:
-        raw,dx,dy,member,details = plux.read(path,ctx,native=True,with_member=True)
+        result = plux.read(path, ctx, native=True, with_member=True, point_limit=auto_limit)
+        if isinstance(result, dict):
+            return result
+        raw,dx,dy,member,details = result
         source = NativeMatrixSource(raw,dx,dy,ctx.check_cancel)
         source.optical_member = member
         return route(reader,path,source,ctx,kind,details)

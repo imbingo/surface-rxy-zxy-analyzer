@@ -32,9 +32,10 @@ def make(path, width, height, sparse=False):
                 stream.write(rgb.tobytes())
 
 
-def load(path,limit):
+def load(path,limit,mode="legacy"):
     reader=DataIOMixin()
     reader.import_info={}
+    reader.matrix_mode=mode
     reader.auto_sample_large_text=bool(limit)
     reader.LARGE_TEXT_IMPORT_LIMIT=limit or 100000
     frame=reader._read_builtin_instrument(path,'sensofar_plux')
@@ -72,7 +73,7 @@ def test_real_dimensions(tmp_path):
     path=tmp_path/'large.plux'
     w,h=10952,10954
     make(path,w,h)
-    frame,info=load(path,100000)
+    frame,info=load(path,100000,"auto")
     assert info['source_valid_rows']==w*h-1 and info['missing_points']==1
     assert info['sampled'] and not info['extrema_preserved']
     assert info['source_grid']['shape']==[h,w]
@@ -168,3 +169,17 @@ def test_full_session(tmp_path,monkeypatch):
     wait(lambda:host.matrix_panel is None and host._task_thread is None)
     assert len(host.df_raw)==899
     host.close()
+
+
+def test_auto_plux_cutoff_and_explicit_full(tmp_path, monkeypatch):
+    path = tmp_path / 'auto.plux'
+    make(path, 100, 30)
+    monkeypatch.setattr(plux, 'AUTO_SAMPLE_CELLS', 3000)
+    assert len(load(path, 100, 'auto')[0]) == 2999
+    monkeypatch.setattr(plux, 'AUTO_SAMPLE_CELLS', 2999)
+    frame, info = load(path, 100, 'auto')
+    assert info['sampled'] and len(frame) <= 100
+    assert len(load(path, 100, 'full')[0]) == 2999
+    make(path, 100, 30, sparse=True)
+    frame, info = load(path, 100, 'auto')
+    assert not info['sampled'] and len(frame) == 59

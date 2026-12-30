@@ -943,11 +943,11 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         note.setWordWrap(True)
         note.setStyleSheet("color: #7f8c8d; font-size: 11px;")
         mode = NoWheelComboBox()
-        for title,key in [('自动（推荐）','auto'),('全量计算','full'),('抽样计算','sample')]:
+        for title,key in [('自动（超大 PLUX 抽样）','auto'),('全量计算','full'),('抽样计算','sample')]:
             mode.addItem(title,key)
         mode.setCurrentIndex(max(0,mode.findData(getattr(self,'matrix_mode','auto'))))
         mode.setObjectName('matrixComputeMode')
-        mode.setToolTip('自动与全量均保留有效点。大矩阵使用分块计算，仅支持矩形 ROI 和基本姿态。抽样沿用原上限。')
+        mode.setToolTip('自动模式下超过 6400 万像素的 PLUX 按导入上限抽样，可能遗漏极值。全量计算保留所有有效点。大矩阵使用分块计算，仅支持矩形 ROI 和基本姿态。抽样沿用原上限。')
         mode.currentIndexChanged.connect(lambda: chk_auto.setChecked(True) if mode.currentData()=='sample' else None)
         grid.addWidget(QLabel('矩阵计算模式'),15,0)
         grid.addWidget(mode,15,1)
@@ -2054,8 +2054,13 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
         reader = {'sensofar_plux': plux, 'fizeau_asc': fizeau_asc, 'fizeau_datx': datx}[kind]
         context = ReadContext(progress, cancel_event)
         if matrix_source.enabled(self):
-            return matrix_source.instrument(self,path,kind,reader,context)
-        if reader is plux:
+            auto_plux = reader is plux and self.matrix_mode == 'auto'
+            limit = max(3, self._large_text_import_limit()) if auto_plux else None
+            result = matrix_source.instrument(self, path, kind, reader, context, auto_limit=limit)
+            if not isinstance(result, dict):
+                return result
+            self.import_info['matrix_mode'] = 'auto'
+        elif reader is plux:
             limit = max(3, self._large_text_import_limit()) if getattr(self, 'auto_sample_large_text', True) else 0
             result = reader.read(path, context, point_limit=limit)
         else:

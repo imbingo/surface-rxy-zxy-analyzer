@@ -12,6 +12,7 @@ import numpy as np
 
 # Bound decompression work separately from the number of points retained.
 MAX_CELLS = 512_000_000
+AUTO_SAMPLE_CELLS = 64_000_000
 MAX_SIDE = 1_000_000
 
 
@@ -190,6 +191,9 @@ def read(path, context, *, point_limit=None, native=False, optical_only=False, w
         retained = None
         if optical_only:
             z = None
+        elif native and point_limit and width * height > AUTO_SAMPLE_CELLS:
+            # Decide before allocating the native height array.
+            z, retained = read_points(archive, member, width, height, point_limit, context)
         elif native:
             check_budget(width, height, width*height, 4)
             z = np.empty((height, width), dtype=np.float32)
