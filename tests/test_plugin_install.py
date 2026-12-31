@@ -111,3 +111,70 @@ def test_lazy_window_failure_restores_old_version(package, tmp_path):
             window.close()
             window.deleteLater()
             app.processEvents()
+
+
+@pytest.mark.parametrize('disabled', [True, False])
+def test_uninstall_before_activation(package, disabled):
+    target = stage(package(), lambda *_: True)
+    assert not apply_changes()
+    finish(target, True)
+    if disabled:
+        (target/'disabled').touch()
+    stage(package('2.0.0'), lambda *_: True)
+    assert not apply_changes()
+    assert (transaction(target)/'.previous').exists()
+    uninstall(target)
+    finish(target, True)  # late callback cannot revoke the uninstall
+    assert not apply_changes()
+    assert not target.exists() and not transaction(target).exists()
+
+
+@pytest.mark.parametrize('name', ['extension.json', 'checksums.json'])
+@pytest.mark.parametrize('body', [None, b'{'])
+def test_bad_metadata(tmp_path, name, body):
+    from surface_analyzer.plugin_install import verify
+    (tmp_path/'extension.json').write_text('{}')
+    path = tmp_path/name
+    path.unlink(missing_ok=True)
+    if body:
+        path.write_bytes(body)
+    with pytest.raises(ValueError, match=name+' 缺失') as exc:
+        verify(tmp_path)
+    assert str(tmp_path) not in str(exc.value)
+
+
+def test_stream_budget(tmp_path, monkeypatch, package):
+    import io
+    from surface_analyzer import plugin_install as install
+    archive = package()
+    monkeypatch.setattr(install, 'LIMIT', 1024)
+    monkeypatch.setattr(ZipFile, 'open', lambda *_: io.BytesIO(b'x'*1025))
+    with pytest.raises(ValueError, match='实际解压'):
+        install.unpack(archive, tmp_path/'out')
+
+
+@pytest.mark.parametrize('disabled', [True, False])
+def test_replace_unverified_update(package, disabled):
+    target = stage(package(), lambda *_: True)
+    assert not apply_changes()
+    finish(target, True)
+    if disabled:
+        (target/'disabled').touch()
+    for version in ['2.0.0', '3.0.0']:
+        stage(package(version), lambda *_: True)
+        assert not apply_changes()
+        assert version in (target/'extension.json').read_text()
+        assert (target/'disabled').exists() == disabled
+    finish(target, False)
+    assert '1.0.0' in (target/'extension.json').read_text()
+
+
+def test_bad_queued_update_preserves_candidate(package):
+    from surface_analyzer.plugin_install import queued
+    target = stage(package(), lambda *_: True)
+    assert not apply_changes()
+    stage(package('2.0.0'), lambda *_: True)
+    (queued(transaction(target))/target.name/'__init__.py').write_text('bad')
+    assert apply_changes()
+    assert '1.0.0' in (target/'extension.json').read_text()
+    assert (transaction(target)/'.trial').exists()

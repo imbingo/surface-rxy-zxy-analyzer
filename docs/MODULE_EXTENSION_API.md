@@ -190,3 +190,10 @@ cannot undo a process crash or arbitrary plugin file writes. Concurrent
 process changes, power-loss recovery and Windows file locks need real-host
 validation. Run tests/test_plugin_install.py plus SDK, theme and extension
 tests. Shipped SDK icons use PNG to avoid depending on an SVG image plugin.
+
+### Round 5 · pending activation
+Disabled and unopened extensions may be removed before first activation.
+A newer update can also be queued. At restart the queued payload is verified
+before replacing the candidate. A failed new version restores the last
+successfully activated version, if one exists. Archive extraction checks both
+declared sizes and actual bytes in 64 KiB chunks. See tests/test_plugin_install.py.

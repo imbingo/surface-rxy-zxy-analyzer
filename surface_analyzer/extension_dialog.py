@@ -3,7 +3,7 @@ from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QFileDialog, QLabel, QTreeWidget, QTreeWidgetItem, QPushButton, QMessageBox, QHeaderView
 
-from .plugin_install import managed, stage, transaction, uninstall
+from .plugin_install import managed, queued, stage, transaction, uninstall
 from .format_extensions import FormatRegistry
 from .module_extensions import ModuleExtensionRegistry
 
@@ -25,7 +25,7 @@ class ExtensionDialog(QDialog):
         self.tree.setColumnWidth(1, 64)
         self.tree.setColumnWidth(2, 75)
         self.tree.setColumnWidth(3, 90)
-        layout.addWidget(self.tree)
+        layout.addWidget(self.tree, 1)
         self.format_registry = format_registry or FormatRegistry()
         self.module_registry = module_registry or ModuleExtensionRegistry()
         entries = [
@@ -48,10 +48,13 @@ class ExtensionDialog(QDialog):
             self.tree.addTopLevelItem(item)
         self.details = QLabel()
         self.details.setWordWrap(True)
+        self.details.setMinimumHeight(max(56, 3*self.details.fontMetrics().lineSpacing()+8))
         from PyQt6.QtCore import Qt
         self.details.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.details)
         self.tree.currentItemChanged.connect(self.describe)
+        if self.tree.topLevelItemCount():
+            self.tree.setCurrentItem(self.tree.topLevelItem(0))
         row = QHBoxLayout()
         layout.addLayout(row)
         for text, callback in [('安装 / 更新 ZIP…', self.install),
@@ -67,12 +70,25 @@ class ExtensionDialog(QDialog):
         e = item.entry
         path = e['path']
         source = 'ZIP' if managed(path) else '旧安装器或手动目录'
-        pending = ' · 待重启或首次加载' if transaction(path).exists() else ''
+        tx = transaction(path)
+        pending = ' · 待重启' if tx.exists() else ''
+        if (tx/'.remove').exists():
+            pending = ' · 重启后卸载'
+        elif queued(tx).exists():
+            pending = ' · 重启后更新'
+        elif (tx/'.trial').exists():
+            pending = ' · 待首次加载，可直接卸载'
         self.details.setText(
             f"{e['id']} · {source}{pending} · 作者 {e.get('author','未声明')}\n"
             f"API {e.get('api_version','—')} · 主程序 {e.get('minimum_app_version','—')} 至 "
             f"{e.get('maximum_app_version','不限')} · 依赖 {e.get('dependencies', [])}\n"
             f"{e.get('description','')}  {item.text(4)}")
+
+    def refresh_status(self, item, text):
+        item.setText(4, text)
+        item.setToolTip(4, text)
+        self.tree.setCurrentItem(item)
+        self.describe(item, None)
 
     def install(self):
         archive, _ = QFileDialog.getOpenFileName(self, '选择可信插件包', '', 'ZIP (*.zip)')
@@ -88,6 +104,14 @@ class ExtensionDialog(QDialog):
         try:
             target = stage(archive, confirm)
             if target:
+                for i in range(self.tree.topLevelItemCount()):
+                    item = self.tree.topLevelItem(i)
+                    if item.entry['path'] == target:
+                        self.refresh_status(item, '重启后更新')
+                        break
+                else:
+                    self.tree.setCurrentItem(None)
+                    self.details.setText(f'{target.name} · 已暂存，重启后安装')
                 QMessageBox.information(self, '已暂存', f'{target.name} 将在下次启动时安装。')
         except Exception as exc:
             QMessageBox.warning(self, '插件安装失败', str(exc))
@@ -103,7 +127,7 @@ class ExtensionDialog(QDialog):
         if QMessageBox.question(self, '卸载', f'重启后卸载 {path.name} 并保留配置？') == QMessageBox.StandardButton.Yes:
             try:
                 uninstall(path)
-                item.setText(4, '重启后卸载')
+                self.refresh_status(item, '重启后卸载')
             except Exception as exc:
                 QMessageBox.warning(self, '卸载失败', str(exc))
 
@@ -117,7 +141,7 @@ class ExtensionDialog(QDialog):
                 marker.unlink()
             else:
                 marker.touch()
-            item.setText(4, '已禁用' if marker.exists() else '重启后重新检查')
+            self.refresh_status(item, '已禁用' if marker.exists() else '重启后重新检查')
         except OSError as exc:
             QMessageBox.warning(self, '扩展设置失败', str(exc))
 

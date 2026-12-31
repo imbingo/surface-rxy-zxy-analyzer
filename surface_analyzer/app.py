@@ -2622,6 +2622,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         size = max(32, min(76, budget//(4+len(pinned)) - spacing))
         self.pin_line.setVisible(bool(pinned))
         active_hidden = False
+        icon_size = QSize(20, 20) if size < 72 else QSize(24, 24)
         for key in list(self.pending_buttons):
             if key not in pinned or key not in self.pending_modules:
                 old = self.pending_buttons.pop(key)
@@ -2643,11 +2644,13 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                 button.setToolTip(entry['name'])
                 button.clicked.connect(lambda checked=False, k=key: self.open_module_id(k))
                 self.module_rail_layout.insertWidget(self.module_rail_layout.indexOf(self.all_modules), button)
+            self.pending_buttons[key].setIconSize(icon_size)
             self.pending_buttons[key].setFixedHeight(size)
             self.pending_buttons[key].show()
         for i, button in enumerate(self.module_buttons):
             key = self.module_descriptors[i]['key']
             visible = i < 4 or key in pinned
+            button.setIconSize(icon_size)
             button.setFixedHeight(size)
             button.setVisible(visible)
             active_hidden |= not visible and i == self.tabs.currentIndex()

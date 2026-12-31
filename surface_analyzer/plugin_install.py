@@ -23,6 +23,10 @@ def transaction(path):
     return path.parent.parent / '.transactions' / path.parent.name / path.name
 
 
+def queued(tx):
+    return tx.parent/'.queue'/tx.name
+
+
 def managed(path):
     return (path/'.surface-zip').is_file() and not path.is_symlink()
 
@@ -32,6 +36,7 @@ def unpack(archive, folder):
         entries = package.infolist()
         if not 1 <= len(entries) <= 512 or sum(i.file_size for i in entries) > LIMIT:
             raise ValueError('插件包超出 512 项或 32 MiB 限制')
+        total = 0
         seen = set()
         for item in entries:
             name = item.filename.rstrip('/')
@@ -49,16 +54,35 @@ def unpack(archive, folder):
                 continue
             dest = folder/name
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(package.read(item))
+            size = 0
+            with package.open(item) as src, dest.open('xb') as dst:
+                while chunk := src.read(65536):
+                    total += len(chunk)
+                    size += len(chunk)
+                    if total > LIMIT or size > 200 * max(1, item.compress_size):
+                        raise ValueError('ZIP 实际解压大小或压缩率超限')
+                    dst.write(chunk)
+            if size != item.file_size:
+                raise ValueError('ZIP 文件长度不一致')
     roots = list(folder.iterdir())
     if len(roots) != 1 or not roots[0].is_dir():
         raise ValueError('ZIP 必须只含一个插件目录')
     return roots[0]
 
 
+def read_metadata(path):
+    try:
+        data = json.loads(path.read_text('utf8'))
+        if not isinstance(data, dict):
+            raise ValueError()
+        return data
+    except (OSError, ValueError) as exc:
+        raise ValueError(f'{path.name} 缺失或 JSON 格式错误') from exc
+
+
 def verify(path):
-    manifest = json.loads((path/'extension.json').read_text('utf8'))
-    sums = json.loads((path/'checksums.json').read_text('utf8'))
+    manifest = read_metadata(path/'extension.json')
+    sums = read_metadata(path/'checksums.json')
     actual = {f.relative_to(path).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
               for f in path.rglob('*') if f.is_file() and f != path/'checksums.json'}
     if actual != sums or any(k.lower() in ('disabled','.surface-zip') for k in actual):
@@ -102,8 +126,12 @@ def stage(archive, confirm):
         if not confirm(info, target.exists()):
             return None
         tx = transaction(target)
+        if queued(tx).exists():
+            raise ValueError('已有更新待重启')
         if tx.exists():
-            raise ValueError('已有操作待重启或首次加载验证')
+            if not (tx/'.trial').exists() or (tx/'.remove').exists() or (tx/'.failed').exists():
+                raise ValueError('已有操作待重启')
+            tx = queued(tx)
         tx.parent.mkdir(parents=True, exist_ok=True)
         job = Path(tmp)/'.job'
         job.mkdir()
@@ -118,6 +146,11 @@ def uninstall(target):
         raise ValueError('仅可卸载 ZIP 管理的插件')
     tx = transaction(target)
     tx.parent.mkdir(parents=True, exist_ok=True)
+    if queued(tx).exists():
+        raise ValueError('已有更新待重启')
+    if (tx/'.trial').exists() and not (tx/'.failed').exists():
+        (tx/'.remove').touch()
+        return
     if tx.exists():
         raise ValueError('请先完成上一次操作')
     with TemporaryDirectory(dir=tx.parent) as tmp:
@@ -129,7 +162,7 @@ def uninstall(target):
 
 def finish(target, success):
     tx = transaction(target)
-    if not (tx/'.trial').exists():
+    if (tx/'.remove').exists() or not (tx/'.trial').exists():
         return
     if not success:
         if target.exists() and not (tx/'.failed').exists():
@@ -147,16 +180,16 @@ def switch(root, tx):
     if (tx/'.done').exists():
         shutil.rmtree(tx)
         return
-    if (tx/'.trial').exists():
-        if (tx/'.failed').exists():
-            finish(target, False)
-        return
     if (tx/'.remove').exists():
         if target.exists():
             if not managed(target):
                 raise ValueError('无法卸载非 ZIP 插件')
-            target.rename(backup)
+            target.rename(tx/'.removed')
         shutil.rmtree(tx)
+        return
+    if (tx/'.trial').exists():
+        if (tx/'.failed').exists():
+            finish(target, False)
         return
     if payload.exists():
         if (tx/'.digest').read_text() != hashlib.sha256((payload/'checksums.json').read_bytes()).hexdigest():
@@ -167,6 +200,8 @@ def switch(root, tx):
         if ROOTS[info['type']]().root != root:
             raise ValueError('类型冲突')
         (payload/'.surface-zip').touch()
+        if (tx/'.disabled').exists():
+            (payload/'disabled').touch()
         if target.exists():
             if not managed(target):
                 raise ValueError('不能替换非 ZIP 插件')
@@ -188,13 +223,39 @@ def apply_changes():
         if not jobs.exists():
             continue
         root.mkdir(parents=True, exist_ok=True)
+        # Resolve an untested version back to the known-good baseline before
+        # promoting a newer queued package. Never make the untested one backup.
+        for job in (jobs/'.queue').glob('*'):
+            if not job.is_dir() or job.is_symlink() or not re.fullmatch('[a-z][a-z0-9_-]{2,63}', job.name):
+                continue
+            tx = jobs/job.name
+            target = root/job.name
+            try:
+                payload = job/job.name
+                if (job/'.digest').read_text() != hashlib.sha256((payload/'checksums.json').read_bytes()).hexdigest():
+                    raise ValueError('排队更新摘要已变更')
+                if ROOTS[verify(payload)['type']]().root != root:
+                    raise ValueError('插件类型冲突')
+            except Exception as exc:
+                job.rename(jobs/('.rejected-'+uuid4().hex))
+                errors.append(f'{job.name} · {exc}')
+                continue
+            try:
+                if (tx/'.trial').exists():
+                    if (target/'disabled').exists():
+                        (job/'.disabled').touch()
+                    finish(target, False)
+                if not tx.exists():
+                    job.rename(tx)
+            except OSError as exc:
+                errors.append(f'{job.name} · {exc}')
         for tx in jobs.iterdir():
             if not tx.is_dir() or tx.is_symlink() or not re.fullmatch('[a-z][a-z0-9_-]{2,63}', tx.name):
                 continue
             try:
                 switch(root, tx)
             except Exception as exc:
-                if (tx/'.previous').exists() and not (root/tx.name).exists():
+                if not (tx/'.remove').exists() and (tx/'.previous').exists() and not (root/tx.name).exists():
                     (tx/'.previous').rename(root/tx.name)
                 if not (tx/'.previous').exists() and (tx/tx.name).is_dir():
                     tx.rename(jobs/('.rejected-'+uuid4().hex))
