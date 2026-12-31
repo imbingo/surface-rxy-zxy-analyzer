@@ -14,7 +14,7 @@ from .format_extensions import _version
 from .version import APP_VERSION
 
 API_VERSION = 1
-CAPABILITIES = frozenset({'polynomial_fit_v1', 'xyz_selection_v1', 'thickness_input_snapshots_v1', 'height_matrix_selection_v1', 'thickness_correspondence_v1'})
+CAPABILITIES = frozenset({'processed_layer_v1', 'polynomial_fit_v1', 'xyz_selection_v1', 'thickness_input_snapshots_v1', 'height_matrix_selection_v1', 'thickness_correspondence_v1'})
 
 
 def validate_module_object(module, entry):
@@ -192,6 +192,7 @@ class ModuleHost:
         """Fit vertical heights in mm using the host's conditioned solver."""
         from .polynomial import fit_polynomial_surface, physical_coefficients
         model = fit_polynomial_surface(x, y, z, order, check_stability=True)
+        model['coefficients'].setflags(write=False)
         model['physical_coefficients'] = physical_coefficients(model)
         model['centered_coefficients'] = physical_coefficients(model, centered=True)
         return model
@@ -199,6 +200,12 @@ class ModuleHost:
     @staticmethod
     def evaluate_polynomial(model, x, y):
         from .polynomial import evaluate_polynomial_surface
+        import numpy as np
+        x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        if x.ndim != 1 or y.ndim != 1 or len(x) != len(y):
+            raise ValueError('求值 X/Y 必须是长度一致的一维数组')
+        if not (np.isfinite(x).all() and np.isfinite(y).all()):
+            raise ValueError('求值 X/Y 不接受非有限数值')
         return evaluate_polynomial_surface(model, x, y)
 
     def fit_input_summary(self):
@@ -218,6 +225,14 @@ class ModuleHost:
     def current_height_matrix_selection_snapshot(self, *, min_points=3):
         """Detach an XYZ selection, optionally allowing uncropped sampled height matrices."""
         return self.__window._current_xyz_selection_record(allow_height_matrix=True, allow_processed=True, min_points=min_points)
+
+    def processed_layer_snapshot(self):
+        """Independent, read-only effective points in the current physical frame."""
+        record = self.current_layer_snapshot()
+        for key in 'xyz':
+            record[key].setflags(write=False)
+        record.update(unit='mm', frame='current', point_count=len(record['z']))
+        return record
 
     def current_layer_snapshot(self):
         record = self.__window._current_gap_record()

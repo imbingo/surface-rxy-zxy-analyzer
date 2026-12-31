@@ -1,0 +1,11 @@
+# 中文开发指南
+解压后在此目录打开终端。使用独立 Python 环境，安装 PyQt6 numpy openpyxl。
+
+    python tool.py new my-layer
+    python tool.py debug my-layer
+    python tool.py check my-layer
+    python tool.py smoke examples/quadratic-modes
+    python tool.py pack my-layer
+
+编辑 my-layer/__init__.py 与 extension.json。目录名、id 和模块 key 保持一致，修改名称、作者、描述、版本和依赖。以小写字母开头，3 至 64 位，可用小写字母、数字、短横和下划线。type 为 module，api_version 为 1，最低版本 minimum_app_version，所需能力 required_capabilities 也须在工厂核对。相对导入限包内。打包输出同级 ZIP，拒绝覆盖，摘要只校验完整性。
+本阶段先手动把包目录放到 %LOCALAPPDATA%/SurfaceRxyZxyAnalyzer/module_extensions/ 下，重启匹配宿主。旧同版本宿主可能不提供能力。用宿主 --check-module-extension 目录 --output-json check.json 查看诊断。开发机安装的包不会进入 EXE。

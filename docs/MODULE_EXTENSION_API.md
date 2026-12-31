@@ -152,3 +152,13 @@ uses 1-SSE2/SSE1 with identical points and is undefined near zero SSE1.
   Stage outside discovery on the same volume, journal, switch before loading
   at restart, retain backup until first successful activation, restore on
   failure. Require --safe-mode and crash marker recovery. No sandbox claims.
+
+### Round 2 preview
+The CLI checker now passes ModuleHost without a live window. Factories may
+bind methods and call the numerical API but must defer UI and data access.
+processed_layer_v1 adds processed_layer_snapshot() using the current layer's
+active indices and analysis Z, returning read-only XYZ in mm. Compact native
+matrices remain unsupported. Models include sse_mm2 and point_count and
+read-only normalized coefficients. See sdk/API_REFERENCE.md and run
+python sdk/build.py to assemble the offline tools including the static checker.
+The check is a compatibility lint, never a security boundary.

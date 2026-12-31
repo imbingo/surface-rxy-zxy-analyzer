@@ -1,0 +1,6 @@
+{
+  "type": "module", "id": "hello-layer", "name": "图层概览",
+  "version": "1.0.0", "api_version": 1, "minimum_app_version": "5.2.0.2",
+  "entrypoint": "__init__.py", "author": "Surface SDK", "description": "查看活动图层有效点数",
+  "required_capabilities": [], "dependencies": ["PyQt6"]
+}

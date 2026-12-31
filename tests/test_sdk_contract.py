@@ -27,3 +27,68 @@ def test_physical_terms(order):
 def test_degenerate():
     with pytest.raises(ValueError):
         ModuleHost.fit_polynomial(*([np.arange(12.)]*3), 2)
+
+
+def test_cli_factory(tmp_path):
+    from pathlib import Path
+    import json
+    import shutil
+    from surface_analyzer.cli import main
+    root = tmp_path/'hello-layer'
+    shutil.copytree(Path(__file__).parents[1]/'sdk/template/hello-layer', root)
+    with (root/'__init__.py').open('a') as f:
+        f.write("""
+def create_module(host):
+    assert issubclass(host.TaskCancelled, Exception)
+    m = host.fit_polynomial([0,0,1], [0,1,0], [0,1,1], 1)
+    assert abs(host.evaluate_polynomial(m, [1], [1])[0]-2) < 1e-10
+    return Overview(host)
+""")
+    out = tmp_path/'check.json'
+    assert main(['--check-module-extension', str(root), '--output-json', str(out)]) == 0
+    assert json.loads(out.read_text())['ok']
+
+
+def test_api_validation():
+    m = ModuleHost.fit_polynomial([0,0,1,1], [0,1,0,1], [0,0,0,1], 1)
+    assert m['sse_mm2'] == pytest.approx(.25)
+    assert m['point_count'] == 4
+    assert not m['coefficients'].flags.writeable
+    for x in ([[1]], [np.nan], [1,2]):
+        with pytest.raises(ValueError, match='求值'):
+            ModuleHost.evaluate_polynomial(m, x, [1])
+
+
+def test_modes_host_and_export(tmp_path):
+    from pathlib import Path
+    from threading import Event
+    from openpyxl import load_workbook
+    from surface_analyzer.module_extensions import ModuleExtensionRegistry
+    registry = ModuleExtensionRegistry(Path(__file__).parents[1]/'sdk/examples')
+    x, y = np.mgrid[-3:4, -2:3].reshape(2, -1).astype(float)
+    z = (.003*x*x - .002*x*y + .001*y*y)
+    class Source:
+        def _current_gap_record(self):
+            return dict(x=x.copy(), y=y.copy(), z=z.copy(), sampled=True)
+    host = ModuleHost(Source(), 'quadratic-modes')
+    entry, = registry.entries()
+    assert registry.load(entry, host)
+    package = entry['_package']
+    data = host.processed_layer_snapshot()
+    assert not data['z'].flags.writeable
+    row = package.analyze(host, data, 'A', '磨削', 1e-8, lambda *args: None, Event())
+    assert row['Bow (µm/mm²)'] == pytest.approx(2)
+    assert row['θ (°)'] == pytest.approx(157.5)
+    assert row['二阶新增解释率 (%)'] == pytest.approx(100)
+    assert row['采样'] == '抽样'
+    package.write_rows(tmp_path/'out.csv', [row], 'csv')
+    assert '磨削' in (tmp_path/'out.csv').read_text(encoding='utf-8-sig')
+    package.write_rows(tmp_path/'out.xlsx', [row, row], 'xlsx')
+    assert load_workbook(tmp_path/'out.xlsx').active.max_row == 3
+
+
+def test_static_guard_rejects_host_import(tmp_path):
+    from surface_analyzer.plugin_checks import check_imports
+    (tmp_path/'entry.py').write_text('from surface_analyzer import api')
+    with pytest.raises(ValueError, match='未开放'):
+        check_imports(tmp_path)
