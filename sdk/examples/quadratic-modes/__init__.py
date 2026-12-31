@@ -13,11 +13,11 @@ def analyze(host, data, sn, stage, threshold, progress, cancel):
     progress(5, '拟合参考面')
     ref = host.fit_polynomial(x, y, z, 1)
     if cancel.is_set():
-        return
+        raise host.TaskCancelled()
     progress(40, '拟合二阶面')
     model = host.fit_polynomial(x, y, z, 2)
     if cancel.is_set():
-        return
+        raise host.TaskCancelled()
     values = model['physical_coefficients']
     a, b, c, d, e, f = [float(values[p])*1000 for p in
                          ((2,0), (1,1), (0,2), (1,0), (0,1), (0,0))]
@@ -25,7 +25,12 @@ def analyze(host, data, sn, stage, threshold, progress, cancel):
     saddle = math.hypot(s1, s2)
     angle = (math.degrees(math.atan2(s2, s1))/2) % 180 if saddle > threshold else None
     rms1, rms2 = float(ref['residual_rms_um']), float(model['residual_rms_um'])
-    explained = 100*(1-model['sse_mm2']/ref['sse_mm2']) if rms1 > 1.e-9 else None
+    explained = None
+    if rms1 > 1.e-9 and ref['sse_mm2'] > 0:
+        gain = 1 - model['sse_mm2']/ref['sse_mm2']
+        if not math.isfinite(gain) or gain < -1e-10:
+            raise ValueError('二阶残差异常，请复核输入点集')
+        explained = 100*max(0., gain)
     result = {
         '模式': '模拟·禁止正式使用' if data.get('mock') else '宿主计算',
         'SN': sn, '工序': stage, '来源': data.get('source_path') or data.get('name'),
@@ -36,6 +41,7 @@ def analyze(host, data, sn, stage, threshold, progress, cancel):
         '方向阈值 (µm/mm²)': threshold, '一阶 RMS (µm)': rms1,
         'a (µm/mm²)': a, 'b (µm/mm²)': b, 'c (µm/mm²)': c,
         'd (µm/mm)': d, 'e (µm/mm)': e, 'f (µm)': f,
+        '数据修订号': str(data['data_revision']),
         '质量': json.dumps(data.get('metric_quality'), ensure_ascii=False, default=str),
         '宿主版本': host.app_version, '插件版本': '1.0.0',
         '处理记录': json.dumps(data.get('single_recipe'), ensure_ascii=False, default=str),
@@ -80,7 +86,18 @@ class Modes:
         self.rows = []
 
     def icon(self, color):
-        return QIcon.fromTheme('office-chart-area')
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
+        image = QPixmap(48, 48)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(color), 3))
+        for offset in (0, 9, 18):
+            painter.drawLine(5, 17+offset, 23, 6+offset)
+            painter.drawLine(23, 6+offset, 43, 16+offset)
+        painter.end()
+        return QIcon(image)
 
     def build_sidebar(self, parent):
         form = QFormLayout(parent)
@@ -117,20 +134,24 @@ class Modes:
             self.host.set_setting('angle_threshold', threshold)
             self.host.run_task(self.caption, lambda progress, cancel:
                 analyze(self.host, data, sn, stage, threshold, progress, cancel),
-                self.append, on_error=lambda exc: self.host.status(str(exc)))
+                lambda row: self.append(row) if data['data_revision'] == self.host.data_revision
+                else self.host.status('数据已变更，请重新分析'), on_error=lambda exc: self.host.status(str(exc)))
         except ValueError as exc:
             self.host.status(str(exc))
 
     def append(self, row):
         if not row:
             return
+        columns = [key for key in list(row)[:12] if key != '来源']
         if not self.rows:
-            self.table.setColumnCount(len(row))
-            self.table.setHorizontalHeaderLabels(list(row))
+            self.table.setColumnCount(len(columns))
+            self.table.setHorizontalHeaderLabels(columns)
+            self.table.horizontalHeader().setMaximumSectionSize(200)
         index = len(self.rows)
         self.rows.append(row)
         self.table.insertRow(index)
-        for col, value in enumerate(row.values()):
+        for col, key in enumerate(columns):
+            value = row[key]
             self.table.setItem(index, col, QTableWidgetItem(str(value)))
         self.table.resizeColumnsToContents()
         self.table.scrollToItem(self.table.item(index, 0))

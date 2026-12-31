@@ -2,6 +2,7 @@
 import ast
 from pathlib import Path
 
+RESERVED = {'single','gap','parallel','generic-plane-fit','thickness','parallelism'}
 ALLOWED = set('csv json math pathlib typing collections dataclasses statistics datetime itertools functools io re enum decimal numpy scipy pandas matplotlib PyQt6 openpyxl'.split())
 
 
@@ -10,7 +11,11 @@ def check_imports(root):
     for path in root.rglob('*.py'):
         if not path.resolve().is_relative_to(root.resolve()):
             raise ValueError('源码路径越界')
-        tree = ast.parse(path.read_bytes(), filename=str(path))
+        try:
+            tree = ast.parse(path.read_bytes().decode('utf-8-sig'), filename=str(path))
+        except (SyntaxError, UnicodeError) as exc:
+            line = getattr(exc, 'lineno', None) or 1
+            raise ValueError(f'{path.name}:{line} 源码语法或 UTF-8 编码错误：{exc}') from exc
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]

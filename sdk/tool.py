@@ -13,11 +13,13 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 
 
+sys.path.insert(0, str(ROOT))
+from plugin_checks import RESERVED, check_imports
+
+
 def check(path):
-    sys.path.insert(0, str(ROOT))
-    from plugin_checks import check_imports
     data = json.loads((path/'extension.json').read_text(encoding='utf8'))
-    if (not re.fullmatch('[a-z][a-z0-9_-]{2,63}', path.name) or data['id'] != path.name
+    if (path.name in RESERVED or not re.fullmatch('[a-z][a-z0-9_-]{2,63}', path.name) or data['id'] != path.name
             or data['api_version'] != 1 or data['type'] != 'module'
             or data['entrypoint'] != '__init__.py' or not (path/'__init__.py').is_file()):
         raise ValueError('请检查目录、入口与 API v1 清单')
@@ -27,13 +29,25 @@ def check(path):
 class MockHost:
     app_version = 'MOCK'
     api_version = 1
+    data_revision = (0, 0)
+
+    def evaluate_polynomial(self, model, x, y):
+        raise NotImplementedError('模拟环境无法计算真实曲面')
+
+    def save_path(self, *args):
+        return None
+
+    def make_canvas(self, figure):
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+        return FigureCanvasQTAgg(figure)
+
     capabilities = {'processed_layer_v1', 'polynomial_fit_v1'}
     TaskCancelled = InterruptedError
 
     def current_layer_snapshot(self):
         import numpy as np
         x, y, z = np.loadtxt(ROOT/'data/xyz.csv', delimiter=',', skiprows=1).T
-        return dict(x=x, y=y, z=z, mock=True, sampled=False, name='模拟数据')
+        return dict(data_revision=self.data_revision, x=x, y=y, z=z, mock=True, sampled=False, name='模拟数据')
 
     processed_layer_snapshot = current_layer_snapshot
 
@@ -61,10 +75,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('cmd', choices=['new','check','pack','debug','smoke'])
     parser.add_argument('path', type=Path)
+    parser.add_argument('--force', action='store_true')
     args = parser.parse_args()
     path = args.path.resolve()
     if args.cmd == 'new':
-        if not re.fullmatch('[a-z][a-z0-9_-]{2,63}', path.name):
+        if path.name in RESERVED or not re.fullmatch('[a-z][a-z0-9_-]{2,63}', path.name):
             parser.error('invalid id')
         shutil.copytree(ROOT/'template/hello-layer', path)
         for name in ('extension.json','__init__.py'):
@@ -80,7 +95,7 @@ def main():
                 files[file.relative_to(path).as_posix()] = file.read_bytes()
         files.pop('checksums.json', None)
         files['checksums.json'] = json.dumps({k: hashlib.sha256(v).hexdigest() for k,v in files.items()}).encode()
-        with zipfile.ZipFile(path.parent/(path.name+'.zip'), 'x', zipfile.ZIP_DEFLATED) as out:
+        with zipfile.ZipFile(path.parent/(path.name+'.zip'), 'w' if args.force else 'x', zipfile.ZIP_DEFLATED) as out:
             for name, body in files.items():
                 out.writestr(path.name+'/'+name, body)
     if args.cmd in ('debug','smoke'):
@@ -89,10 +104,11 @@ def main():
         window = QWidget()
         window.setWindowTitle('模拟调试 · 无计量效力')
         line = QHBoxLayout(window)
-        spec = importlib.util.spec_from_file_location('demo', path/'__init__.py')
+        spec = importlib.util.spec_from_file_location('demo', path/'__init__.py', submodule_search_locations=[str(path)])
         module = sys.modules['demo'] = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         plugin = module.create_module(MockHost())
+        assert not plugin.icon('#606974').isNull()
         line.addWidget(plugin.build_sidebar(QWidget()))
         line.addWidget(plugin.build_panel())
         if args.cmd == 'debug':

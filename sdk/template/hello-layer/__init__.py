@@ -11,7 +11,18 @@ class Overview:
         self.host = host
 
     def icon(self, color):
-        return QIcon.fromTheme('document-properties')
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
+        image = QPixmap(48, 48)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(color), 3))
+        for offset in (0, 9, 18):
+            painter.drawLine(5, 17+offset, 23, 6+offset)
+            painter.drawLine(23, 6+offset, 43, 16+offset)
+        painter.end()
+        return QIcon(image)
 
     def build_sidebar(self, parent):
         button = QPushButton('读取当前图层')

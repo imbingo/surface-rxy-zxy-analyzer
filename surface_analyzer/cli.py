@@ -37,7 +37,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-adjustment", action="store_true", help="隔离设置运行装调页面自检后退出")
     parser.add_argument("--check-composite", action="store_true", help="隔离设置验证组合任务、子进程与取消后退出")
     parser.add_argument("--check-workspace", action="store_true", help="隔离设置验证派生列、ROI 色标和报告后退出")
-    parser.add_argument("--check-module-extension", metavar="DIR",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--safe-mode', action='store_true', help='本次跳过外部模块与格式扩展')
+    modes.add_argument('--dev-plugin', metavar='DIR', help='加载可信开发模块目录')
+    modes.add_argument('--check-format-extension', metavar='DIR', help='静态检查格式扩展')
+    modes.add_argument("--check-module-extension", metavar="DIR",
                         help="验证并自检可选模块扩展后退出")
     parser.add_argument("--input", help="启动 GUI 后自动载入文件，或作为无界面分析输入")
     parser.add_argument("--recipe", help="无界面执行已导出的单层、膜厚或平行度 Recipe")
@@ -361,6 +365,30 @@ def main(argv: list[str] | None = None) -> int:
             print('[error] 需要同时指定 --headless --recipe', file=sys.stderr)
             return EXIT_ARGUMENT
         return _run_recipe(args)
+    if args.check_format_extension:
+        from .format_extensions import FormatRegistry
+        from .plugin_checks import check_imports
+        path = Path(args.check_format_extension).resolve()
+        try:
+            entry = next((e for e in FormatRegistry(path.parent).entries()
+                          if e['path'].resolve() == path), None)
+            if not entry or entry['status'] != 'ready':
+                raise ValueError(entry['status'] if entry else '未找到格式扩展清单')
+            check_imports(path)
+            payload = dict(ok=True, id=entry['id'], static_only=True)
+        except Exception as exc:
+            payload = dict(ok=False, error=str(exc))
+        text = json.dumps(payload, ensure_ascii=False)
+        if args.output_json:
+            output = Path(args.output_json)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(text, encoding='utf8')
+        else:
+            print(text)
+        return EXIT_OK if payload['ok'] else EXIT_ANALYSIS
+    if args.safe_mode:
+        import os
+        os.environ['SURFACE_SAFE_MODE'] = '1'
     activate()
     if args.composite_worker:
         from .composite_runner import child_main
@@ -398,4 +426,10 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_OK
     if args.headless:
         return _run_headless(args)
+    import os
+    if args.dev_plugin:
+        result = _run_check_module_extension(args.dev_plugin, args.output_json)
+        if result:
+            return result
+        os.environ['SURFACE_DEV_MODULE'] = str(Path(args.dev_plugin).resolve())
     return _run_gui(args.input)

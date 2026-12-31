@@ -162,3 +162,12 @@ matrices remain unsupported. Models include sse_mm2 and point_count and
 read-only normalized coefficients. See sdk/API_REFERENCE.md and run
 python sdk/build.py to assemble the offline tools including the static checker.
 The check is a compatibility lint, never a security boundary.
+
+### Round 3 preview
+ModuleHost.data_revision is a session-local (data, analysis) tuple, also captured
+by processed_layer_snapshot. Reject stale callbacks on the UI thread.
+See sdk/QUICK_START.md for CLI modes. Modules with lazy_load=true require
+category, keywords and a relative PNG/SVG icon. module_picker.py searches
+metadata and pins IDs. ensure_module_loaded(key) resolves the live tab on
+first activation. Legacy modules still load at startup. The static import
+check is not a sandbox. Run tests/test_sdk_contract.py with extension tests.

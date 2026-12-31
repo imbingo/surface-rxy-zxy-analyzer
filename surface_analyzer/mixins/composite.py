@@ -240,6 +240,7 @@ class CompositeMixin:
         return self.open_composite_run(recipe)
 
     def _vig_composite_module(self):
+        self.ensure_module_loaded('vig-image')
         for module in self._extension_modules:
             if module.key == 'vig-image' and hasattr(module, 'compute_snapshot'):
                 return module

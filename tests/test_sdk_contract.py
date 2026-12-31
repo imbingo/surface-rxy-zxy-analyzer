@@ -92,3 +92,38 @@ def test_static_guard_rejects_host_import(tmp_path):
     (tmp_path/'entry.py').write_text('from surface_analyzer import api')
     with pytest.raises(ValueError, match='未开放'):
         check_imports(tmp_path)
+
+
+def test_static_chinese_diagnostic(tmp_path):
+    from surface_analyzer.plugin_checks import check_imports
+    (tmp_path/'bad.py').write_bytes(b'\xff')
+    with pytest.raises(ValueError, match='bad.py:1'):
+        check_imports(tmp_path)
+
+
+def test_format_check_and_safe_mode(tmp_path, monkeypatch):
+    from surface_analyzer.cli import main
+    from surface_analyzer.format_extensions import FormatRegistry
+    from surface_analyzer.module_extensions import ModuleExtensionRegistry
+    import json
+    import shutil
+    from pathlib import Path
+    monkeypatch.setenv('SURFACE_ANALYZER_PROFILE_ROOT', str(tmp_path))
+    root = tmp_path/'format_extensions/test-reader'
+    root.mkdir(parents=True)
+    (root/'extension.json').write_text(json.dumps(dict(id=root.name, name='test',
+        entrypoint='reader.py', suffixes=['.abc'], api_version=1, version='1.0.0',
+        minimum_app_version='5.0.0')))
+    file = root/'reader.py'
+    file.write_text('import surface_analyzer')
+    output = tmp_path/'result.json'
+    args = ['--check-format-extension', str(root), '--output-json', str(output)]
+    assert main(args) != 0
+    file.write_text('raise RuntimeError()')
+    assert main(args) == 0
+    assert json.loads(output.read_text(encoding='utf8'))['static_only']
+    shutil.copytree(Path(__file__).parents[1]/'sdk/template/hello-layer',
+                    tmp_path/'module_extensions/hello-layer')
+    monkeypatch.setenv('SURFACE_SAFE_MODE','1')
+    assert not ModuleExtensionRegistry().entries()
+    assert not FormatRegistry().entries()

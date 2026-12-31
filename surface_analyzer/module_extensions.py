@@ -46,6 +46,7 @@ class ModuleExtensionRegistry:
         self.root = Path(root) if root is not None else module_extension_root()
         self.app_version = app_version
         self._entries = None
+        self.default_root = root is None
 
     def entries(self):
         if self._entries is None:
@@ -58,6 +59,12 @@ class ModuleExtensionRegistry:
             manifests = sorted(self.root.glob('*/extension.json'))
         except OSError:
             manifests = []
+        if self.default_root and os.getenv('SURFACE_SAFE_MODE') == '1':
+            manifests = []
+        elif self.default_root and os.getenv('SURFACE_DEV_MODULE'):
+            dev = Path(os.environ['SURFACE_DEV_MODULE'])
+            manifests = [p for p in manifests if p.parent.name != dev.name]
+            manifests.append(dev/'extension.json')
         for manifest_path in manifests:
             path = manifest_path.parent
             item = {
@@ -101,6 +108,17 @@ class ModuleExtensionRegistry:
                         or module_path.suffix != '.py'
                         or not module_path.is_file()):
                     raise ValueError('扩展入口路径无效')
+                if extension_id in {'single', 'gap', 'parallel', 'thickness', 'parallelism'}:
+                    raise ValueError('内置模块 ID 不可覆盖')
+                if {'builtin', 'status', 'path', 'module_path', '_package'}.intersection(manifest):
+                    raise ValueError('扩展清单包含内部字段')
+                if manifest.get('lazy_load') is True:
+                    icon = (path / manifest['icon']).resolve()
+                    if (not icon.is_relative_to(path.resolve()) or not icon.is_file()
+                            or icon.suffix.lower() not in ('.png', '.svg')
+                            or not isinstance(manifest.get('category'), str)
+                            or not isinstance(manifest.get('keywords'), list)):
+                        raise ValueError('延迟模块需要包内图标、分类与关键词')
                 item.update(manifest)
                 item['path'] = path
                 item['manifest_path'] = manifest_path
@@ -226,12 +244,17 @@ class ModuleHost:
         """Detach an XYZ selection, optionally allowing uncropped sampled height matrices."""
         return self.__window._current_xyz_selection_record(allow_height_matrix=True, allow_processed=True, min_points=min_points)
 
+    @property
+    def data_revision(self):
+        return (getattr(self.__window, '_df_version', 0),
+                getattr(self.__window, '_analysis_revision', 0))
+
     def processed_layer_snapshot(self):
         """Independent, read-only effective points in the current physical frame."""
         record = self.current_layer_snapshot()
         for key in 'xyz':
             record[key].setflags(write=False)
-        record.update(unit='mm', frame='current', point_count=len(record['z']))
+        record.update(data_revision=self.data_revision, unit='mm', frame='current', point_count=len(record['z']))
         return record
 
     def current_layer_snapshot(self):

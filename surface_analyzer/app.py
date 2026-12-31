@@ -564,6 +564,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             from .extension_dialog import ExtensionDialog
             ExtensionDialog(self, module_registry=self.module_extension_registry).exec()
 
+        self.show_extensions = show_extensions
         other_menu.addAction('扩展管理…', show_extensions)
         self.btn_other.setMenu(other_menu)
         layout_short = {
@@ -888,7 +889,17 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             if optional_control is not None:
                 self._task_controls.append(optional_control)
         self._startup_progress('加载内置模块与外部扩展')
+        from .module_picker import choose_module
+        self.pending_modules = {}
+        self.pending_buttons = {}
+        self.pinned_modules = list(filter(None, str(self.settings.value('plugins/pinned', 'vig-image')).split(',')))
+        self.all_modules = QToolButton()
+        self.all_modules.setText('全部模块')
+        self.all_modules.setFixedSize(64, 36)
+        self.all_modules.clicked.connect(lambda: choose_module(self))
+        self.module_rail_layout.insertWidget(1+len(self.module_buttons), self.all_modules)
         self._load_module_extensions()
+        self.update_module_slots()
         self._on_tab_changed(self.tabs.currentIndex())
         # Size queries during toolbar construction can polish widgets before
         # their final parents and object names exist. Resolve the theme once
@@ -2548,6 +2559,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             bind_icon(button, lambda item=module, selected=target:
                       item['icon']('#286b9f' if selected == self.tabs.currentIndex()
                                    else '#606974'))
+        self.update_module_slots()
         self.module_caption.setText(descriptor['caption'])
         if hasattr(self, 'btn_export_report'):
             self.btn_export_report.setText(descriptor['export_label'])
@@ -2573,13 +2585,68 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.module_buttons.append(button)
         return button
 
-    def _load_module_extensions(self):
+    def open_module_id(self, key):
+        index = self.ensure_module_loaded(key)
+        if index is None:
+            self._show_status('模块加载失败，请查看扩展管理', 6000)
+        else:
+            self.tabs.setCurrentIndex(index)
+
+    def ensure_module_loaded(self, key):
+        if key in self.pending_modules:
+            entry = self.pending_modules.pop(key)
+            button = self.pending_buttons.pop(key)
+            self.module_rail_layout.removeWidget(button)
+            button.hide()
+            button.deleteLater()
+            self._load_module_extensions(entry)
+            self.update_module_slots()
+        return next((i for i, d in enumerate(self.module_descriptors) if d['key'] == key), None)
+
+    def update_module_slots(self):
+        if not hasattr(self, 'all_modules'):
+            return
+        height = self.module_rail.height()
+        spacing = 5 if height < 550 else 10
+        if self.module_rail_layout.spacing() != spacing:
+            self.module_rail_layout.setSpacing(spacing)
+        size = min(76, max(52, (height - 100)//5 - spacing))
+        slots = min(3, max(0, (height - 100)//(size + spacing) - 4))
+        available = set(self.pending_modules) | {d['key'] for d in self.module_descriptors[4:]}
+        pinned = [k for k in self.pinned_modules if k in available][:slots]
+        active_hidden = False
+        for key, pending in self.pending_buttons.items():
+            pending.setFixedHeight(size)
+            pending.setVisible(key in pinned)
+        for i, button in enumerate(self.module_buttons):
+            key = self.module_descriptors[i]['key']
+            visible = i < 4 or key in pinned
+            button.setFixedHeight(size)
+            button.setVisible(visible)
+            active_hidden |= not visible and i == self.tabs.currentIndex()
+        self.all_modules.setText('● 全部' if active_hidden else '全部模块')
+
+    def _load_module_extensions(self, requested=None):
         from .generic_fit import create_module
         entries = [dict(id='generic-plane-fit', name='通用三维拟合', status='ready', builtin=True)]
         entries += [entry for entry in self.module_extension_registry.entries()
                     if entry['id'] != 'generic-plane-fit']
-        for entry in entries:
+        for entry in ([requested] if requested else entries):
             if entry.get('status') != 'ready':
+                continue
+            if not requested and entry.get('lazy_load') is True:
+                key = entry['id']
+                self.pending_modules[key] = entry
+                button = self.pending_buttons[key] = QToolButton()
+                button.setObjectName('moduleNav')
+                button.setFixedSize(64, 76)
+                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+                button.setIcon(QIcon(str(entry['path']/entry['icon'])))
+                button.setIconSize(QSize(24,24))
+                button.setText(entry['name'][:4])
+                button.setToolTip(entry['name'])
+                button.clicked.connect(lambda checked=False, k=key: self.open_module_id(k))
+                self.module_rail_layout.insertWidget(1+len(self.module_buttons), button)
                 continue
             self._startup_progress(f"加载模块 {entry['id']}")
             host = ModuleHost(self, entry['id'])
@@ -3383,6 +3450,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
+        QTimer.singleShot(0, self.update_module_slots)
         if hasattr(self,'main_splitter'):
             QTimer.singleShot(0,self._apply_parameter_width)
 
