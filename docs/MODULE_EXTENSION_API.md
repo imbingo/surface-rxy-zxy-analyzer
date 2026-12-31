@@ -171,3 +171,22 @@ category, keywords and a relative PNG/SVG icon. module_picker.py searches
 metadata and pins IDs. ensure_module_loaded(key) resolves the live tab on
 first activation. Legacy modules still load at startup. The static import
 check is not a sandbox. Run tests/test_sdk_contract.py with extension tests.
+
+### Round 4 preview
+The GUI stages trusted single-root ZIP packages with checksums.json (SHA-256
+of every other file keyed by package-relative name), explicit module or
+format type, <=512 entries, <=32 MiB total expanded, <=200:1 per entry.
+Dependencies are top-level import names. Close all instances before restart.
+External installers and manual directories are not ZIP-managed.
+plugin_install.py keeps the per-package transaction under the profile,
+outside discovery. The GUI switches directories before building the main
+window. A module commits after UI construction, a reader after import and
+checking its read callable. A reader data error does not roll back code.
+Lazy or disabled updates retain the backup until activated. Ordinary module
+load failures restore the settings namespace and prior directory. Reopen
+the application to refresh the registry. A GUI module crash marker offers
+a safe startup on the next launch. Settings backup is in memory only and
+cannot undo a process crash or arbitrary plugin file writes. Concurrent
+process changes, power-loss recovery and Windows file locks need real-host
+validation. Run tests/test_plugin_install.py plus SDK, theme and extension
+tests. Shipped SDK icons use PNG to avoid depending on an SVG image plugin.

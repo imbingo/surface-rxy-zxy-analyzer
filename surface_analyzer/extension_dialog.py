@@ -1,8 +1,9 @@
 """Inspect and enable installed optional extensions."""
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QTreeWidget, QTreeWidgetItem, QPushButton, QMessageBox, QHeaderView
+from PyQt6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QFileDialog, QLabel, QTreeWidget, QTreeWidgetItem, QPushButton, QMessageBox, QHeaderView
 
+from .plugin_install import managed, stage, transaction, uninstall
 from .format_extensions import FormatRegistry
 from .module_extensions import ModuleExtensionRegistry
 
@@ -45,11 +46,66 @@ class ExtensionDialog(QDialog):
             item.entry = entry
             item.extension_type = extension_type
             self.tree.addTopLevelItem(item)
-        for text, callback in [('启用 / 禁用所选', self.toggle),
+        self.details = QLabel()
+        self.details.setWordWrap(True)
+        from PyQt6.QtCore import Qt
+        self.details.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.details)
+        self.tree.currentItemChanged.connect(self.describe)
+        row = QHBoxLayout()
+        layout.addLayout(row)
+        for text, callback in [('安装 / 更新 ZIP…', self.install),
+                               ('启用 / 禁用', self.toggle), ('卸载', self.remove),
                                ('打开扩展目录', self.open_folder), ('关闭', self.accept)]:
             button = QPushButton(text)
             button.clicked.connect(callback)
-            layout.addWidget(button)
+            row.addWidget(button)
+
+    def describe(self, item, previous):
+        if not item:
+            return
+        e = item.entry
+        path = e['path']
+        source = 'ZIP' if managed(path) else '旧安装器或手动目录'
+        pending = ' · 待重启或首次加载' if transaction(path).exists() else ''
+        self.details.setText(
+            f"{e['id']} · {source}{pending} · 作者 {e.get('author','未声明')}\n"
+            f"API {e.get('api_version','—')} · 主程序 {e.get('minimum_app_version','—')} 至 "
+            f"{e.get('maximum_app_version','不限')} · 依赖 {e.get('dependencies', [])}\n"
+            f"{e.get('description','')}  {item.text(4)}")
+
+    def install(self):
+        archive, _ = QFileDialog.getOpenFileName(self, '选择可信插件包', '', 'ZIP (*.zip)')
+        if not archive:
+            return
+        def confirm(info, update):
+            verb = '更新' if update else '安装'
+            return QMessageBox.question(self, '可信来源确认',
+                f"{verb} {info['id']}  {info['version']} ({info['type']})？\n"
+                "插件可使用当前用户权限执行代码，无安全沙箱。摘要不验证作者身份。仅安装可信来源。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+        try:
+            target = stage(archive, confirm)
+            if target:
+                QMessageBox.information(self, '已暂存', f'{target.name} 将在下次启动时安装。')
+        except Exception as exc:
+            QMessageBox.warning(self, '插件安装失败', str(exc))
+
+    def remove(self):
+        item = self.tree.currentItem()
+        if not item:
+            return
+        path = item.entry['path']
+        if not managed(path) or path.parent not in (self.module_registry.root, self.format_registry.root):
+            QMessageBox.information(self, '卸载', '请通过原安装渠道卸载。')
+            return
+        if QMessageBox.question(self, '卸载', f'重启后卸载 {path.name} 并保留配置？') == QMessageBox.StandardButton.Yes:
+            try:
+                uninstall(path)
+                item.setText(4, '重启后卸载')
+            except Exception as exc:
+                QMessageBox.warning(self, '卸载失败', str(exc))
 
     def toggle(self):
         item = self.tree.currentItem()

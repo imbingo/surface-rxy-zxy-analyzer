@@ -894,11 +894,17 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.pending_buttons = {}
         self.pinned_modules = list(filter(None, str(self.settings.value('plugins/pinned', 'vig-image')).split(',')))
         self.all_modules = QToolButton()
+        self.all_modules.setObjectName('moduleNav')
         self.all_modules.setText('全部模块')
+        from PyQt6.QtWidgets import QFrame as PinFrame
+        self.pin_line = PinFrame()
+        self.pin_line.setFrameShape(PinFrame.Shape.HLine)
+        self.pin_line.setFixedHeight(1)
         self.all_modules.setFixedSize(64, 36)
         self.all_modules.clicked.connect(lambda: choose_module(self))
         self.module_rail_layout.insertWidget(1+len(self.module_buttons), self.all_modules)
         self._load_module_extensions()
+        self.module_rail_layout.insertWidget(5, self.pin_line)
         self.update_module_slots()
         self._on_tab_changed(self.tabs.currentIndex())
         # Size queries during toolbar construction can polish widgets before
@@ -2581,7 +2587,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         button.setFixedSize(64, 76)
         button.clicked.connect(
             lambda checked=False, target=index: self.tabs.setCurrentIndex(target))
-        self.module_rail_layout.insertWidget(1 + len(self.module_buttons), button)
+        self.module_rail_layout.insertWidget(self.module_rail_layout.indexOf(self.all_modules), button)
         self.module_buttons.append(button)
         return button
 
@@ -2595,10 +2601,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
     def ensure_module_loaded(self, key):
         if key in self.pending_modules:
             entry = self.pending_modules.pop(key)
-            button = self.pending_buttons.pop(key)
-            self.module_rail_layout.removeWidget(button)
-            button.hide()
-            button.deleteLater()
             self._load_module_extensions(entry)
             self.update_module_slots()
         return next((i for i, d in enumerate(self.module_descriptors) if d['key'] == key), None)
@@ -2610,14 +2612,39 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         spacing = 5 if height < 550 else 10
         if self.module_rail_layout.spacing() != spacing:
             self.module_rail_layout.setSpacing(spacing)
-        size = min(76, max(52, (height - 100)//5 - spacing))
-        slots = min(3, max(0, (height - 100)//(size + spacing) - 4))
+        layout = self.module_rail_layout
+        margins = layout.contentsMargins()
+        budget = (height - self.rail_header.sizeHint().height() - margins.top() - margins.bottom() - self.all_modules.height()
+                  - max(self.btn_theme.height(), self.btn_theme.sizeHint().height()) - 1 - 5*spacing)
+        slots = min(3, max(0, budget//(65 + spacing) - 4))
         available = set(self.pending_modules) | {d['key'] for d in self.module_descriptors[4:]}
         pinned = [k for k in self.pinned_modules if k in available][:slots]
+        size = max(32, min(76, budget//(4+len(pinned)) - spacing))
+        self.pin_line.setVisible(bool(pinned))
         active_hidden = False
-        for key, pending in self.pending_buttons.items():
-            pending.setFixedHeight(size)
-            pending.setVisible(key in pinned)
+        for key in list(self.pending_buttons):
+            if key not in pinned or key not in self.pending_modules:
+                old = self.pending_buttons.pop(key)
+                layout.removeWidget(old)
+                old.hide()
+                old.deleteLater()
+        for key in pinned:
+            if key not in self.pending_modules:
+                continue
+            if key not in self.pending_buttons:
+                entry = self.pending_modules[key]
+                button = self.pending_buttons[key] = QToolButton()
+                button.setObjectName('moduleNav')
+                button.setFixedSize(64, 76)
+                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+                button.setIcon(QIcon(str(entry['path']/entry['icon'])))
+                button.setIconSize(QSize(24,24))
+                button.setText(entry['name'][:4])
+                button.setToolTip(entry['name'])
+                button.clicked.connect(lambda checked=False, k=key: self.open_module_id(k))
+                self.module_rail_layout.insertWidget(self.module_rail_layout.indexOf(self.all_modules), button)
+            self.pending_buttons[key].setFixedHeight(size)
+            self.pending_buttons[key].show()
         for i, button in enumerate(self.module_buttons):
             key = self.module_descriptors[i]['key']
             visible = i < 4 or key in pinned
@@ -2625,6 +2652,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             button.setVisible(visible)
             active_hidden |= not visible and i == self.tabs.currentIndex()
         self.all_modules.setText('● 全部' if active_hidden else '全部模块')
+        layout.activate()
 
     def _load_module_extensions(self, requested=None):
         from .generic_fit import create_module
@@ -2637,21 +2665,14 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             if not requested and entry.get('lazy_load') is True:
                 key = entry['id']
                 self.pending_modules[key] = entry
-                button = self.pending_buttons[key] = QToolButton()
-                button.setObjectName('moduleNav')
-                button.setFixedSize(64, 76)
-                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-                button.setIcon(QIcon(str(entry['path']/entry['icon'])))
-                button.setIconSize(QSize(24,24))
-                button.setText(entry['name'][:4])
-                button.setToolTip(entry['name'])
-                button.clicked.connect(lambda checked=False, k=key: self.open_module_id(k))
-                self.module_rail_layout.insertWidget(1+len(self.module_buttons), button)
                 continue
             self._startup_progress(f"加载模块 {entry['id']}")
             host = ModuleHost(self, entry['id'])
+            from .plugin_install import begin_load, end_load
+            marker = begin_load(entry, self.settings)
             module = create_module(host) if entry.get('builtin') else self.module_extension_registry.load(entry, host)
             if module is None:
+                end_load(entry, marker, False)
                 continue
             sidebar_parent = QWidget()
             tab_index = None
@@ -2693,6 +2714,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                 self._extension_modules.append(module)
                 self._module_hosts.append(host)
                 rail_button = self._append_module_rail_button(descriptor, tab_index)
+                end_load(entry, marker, True)
             except Exception as exc:
                 host.unregister_task_controls()
                 self._unregister_extension_judgment(str(getattr(module, 'key', '')))
@@ -2719,6 +2741,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                 self.module_extension_registry.unload(entry)
                 self.module_extension_registry.mark_error(entry, f"模块构建失败：{exc}")
                 sidebar_parent.deleteLater()
+                end_load(entry, marker, False)
 
     def setup_parallel_tab(self, parent_widget):
         scroll = QScrollArea()

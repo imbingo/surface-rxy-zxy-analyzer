@@ -18,9 +18,23 @@ def choose_module(window):
     metadata = {e['id']: e for e in window.module_extension_registry.entries()}
     names = {d['key']: d['caption'] for d in window.module_descriptors}
     names.update({k: e['name'] for k, e in window.pending_modules.items()})
-    for key, name in names.items():
+    recent = str(window.settings.value('plugins/recent','')).split(',')
+    def group(key):
+        if key in window.pinned_modules:
+            return '常用'
+        if key in recent:
+            return '最近使用'
+        return str(metadata.get(key, {}).get('category') or '基础分析')
+
+    from collections import Counter
+    counts = Counter(names.values())
+    for key, name in sorted(names.items(), key=lambda pair: (
+            0 if pair[0] in window.pinned_modules else 1 if pair[0] in recent else 2,
+            group(pair[0]), recent.index(pair[0]) if pair[0] in recent else 0)):
         entry = metadata.get(key, {})
-        item = QListWidgetItem(name, items)
+        if counts[name] > 1:
+            name = f'{name}  ({key})'
+        item = QListWidgetItem(f'{group(key)}   ·   {name}', items)
         item.setData(key_role, key)
         item.setToolTip(str(entry.get('description') or key))
         if key in metadata and key != 'generic-plane-fit':
@@ -29,6 +43,8 @@ def choose_module(window):
 
     def pin(item):
         key = item.data(key_role)
+        if not item.flags() & Qt.ItemFlag.ItemIsEnabled:
+            return
         pins = window.pinned_modules
         if key in pins:
             pins.remove(key)
@@ -51,13 +67,19 @@ def choose_module(window):
 
     def activate():
         item = items.currentItem()
-        if item is None or item.isHidden():
+        if item is None or item.isHidden() or not item.flags() & Qt.ItemFlag.ItemIsEnabled:
             return
         key = item.data(key_role)
         index = window.ensure_module_loaded(key)
         if index is None:
-            QMessageBox.warning(dialog, '加载失败', str(metadata[key]['status']))
+            error = str(metadata.get(key, {}).get('status', '模块加载失败'))
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            item.setText(item.text()+' · 加载失败')
+            item.setToolTip(error)
+            QMessageBox.warning(dialog, '加载失败', error)
             return
+        window.settings.setValue('plugins/recent', ','.join(
+            ([key]+[k for k in recent if k and k != key])[:5]))
         window.tabs.setCurrentIndex(index)
         dialog.accept()
 
@@ -65,6 +87,13 @@ def choose_module(window):
     search.textChanged.connect(filter_items)
     items.itemDoubleClicked.connect(lambda *_: activate())
     buttons = QHBoxLayout()
+    def install():
+        from .extension_dialog import ExtensionDialog
+        ExtensionDialog(dialog, module_registry=window.module_extension_registry).install()
+    add = QPushButton('＋ 安装插件…')
+    add.setAutoDefault(False)
+    add.clicked.connect(install)
+    buttons.addWidget(add)
     manage = QPushButton('扩展管理…')
     manage.setAutoDefault(False)
     manage.clicked.connect(dialog.reject)

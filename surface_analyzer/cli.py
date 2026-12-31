@@ -240,6 +240,8 @@ def _run_gui(input_path: str | None) -> int:
     from PyQt6.QtWidgets import QApplication, QMessageBox, QSplashScreen
 
     app = QApplication(sys.argv)
+    from .plugin_install import startup
+    startup()
     resource_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
     icon_path = resource_root / "assets" / "SurfaceRxyZxyAnalyzer.png"
     icon = QIcon(str(icon_path)) if icon_path.exists() else QIcon()

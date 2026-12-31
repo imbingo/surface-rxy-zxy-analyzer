@@ -75,6 +75,14 @@ def write_rows(path, rows, ext):
         book.save(path)
 
 
+class Threshold(QDoubleSpinBox):
+    def wheelEvent(self, event):
+        event.ignore()
+
+    def textFromValue(self, value):
+        return self.locale().toString(value, "f", 10).rstrip("0").rstrip(self.locale().decimalPoint()) or "0"
+
+
 class Modes:
     key = 'quadratic-modes'
     label = '二阶模态'
@@ -104,7 +112,7 @@ class Modes:
         self.sn, self.stage = QLineEdit(), QLineEdit()
         form.addRow('SN', self.sn)
         form.addRow('工序', self.stage)
-        self.limit = QDoubleSpinBox()
+        self.limit = Threshold()
         self.limit.setDecimals(10)
         self.limit.setRange(1.e-10, 1.e6)
         self.limit.setValue(float(self.host.settings_value('angle_threshold', 1.e-8)))
@@ -152,7 +160,7 @@ class Modes:
         self.table.insertRow(index)
         for col, key in enumerate(columns):
             value = row[key]
-            self.table.setItem(index, col, QTableWidgetItem(str(value)))
+            self.table.setItem(index, col, QTableWidgetItem(f"{value:.5g}" if isinstance(value, float) else str(value)))
         self.table.resizeColumnsToContents()
         self.table.scrollToItem(self.table.item(index, 0))
         self.host.refresh_module_chrome()

@@ -139,7 +139,15 @@ class FormatRegistry:
         spec = importlib.util.spec_from_file_location(
             '_surface_format_' + entry['id'].replace('-', '_'), entry['module_path'])
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        from .plugin_install import finish
+        try:
+            spec.loader.exec_module(module)
+            if not callable(getattr(module, 'read', None)):
+                raise ValueError('格式扩展缺少 read')
+        except Exception:
+            finish(entry['path'], False)
+            raise
+        finish(entry['path'], True)
         result = validate_result(module.read(Path(path), context))
         context.check_cancel()
         return result
