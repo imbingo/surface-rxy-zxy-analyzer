@@ -120,3 +120,35 @@ apply. Source and applied offsets are included in result provenance.
 The linked in-memory snapshots are for interactive use until composite Recipe
 can replay their alignment. Earlier hosts without the snapshot API continue
 to support individually written slots.
+
+## Plugin SDK draft 1 · AG review 8258490604
+
+Implemented in source, Windows EXE validation pending. Gate calls on
+`polynomial_fit_v1`. Use `host.TaskCancelled` for cooperative cancellation.
+`host.fit_polynomial(x, y, z, order)` accepts equal-length finite 1-D arrays
+in mm in one current frame. Use the same active points for orders 1–3.
+Insufficient, rank-deficient or unstable input raises ValueError.
+The returned dict includes powers (i,j) and coefficients for
+u=(X-x_center)/x_scale and v=(Y-y_center)/y_scale in matching order.
+physical_coefficients[(i,j)] multiplies X^i Y^j, centered_coefficients[(i,j)]
+multiplies (X-x_center)^i (Y-y_center)^j. Both yield Z in mm. Multiply
+quadratic terms by 1000 for µm/mm². Prefer host.evaluate_polynomial(model,x,y)
+on paired vectors to avoid cancellation. Residual is observed minus predicted
+Z, residual_rms_um and residual_pv_um are vertical, not plane-normal.
+r_squared uses variation about the mean. Incremental quadratic explanation
+uses 1-SSE2/SSE1 with identical points and is undefined near zero SSE1.
+
+### Frozen requirements for subsequent slices (not implemented here)
+
+* Standard plugins use relative imports and approved runtime packages only.
+  AST checks for both extension types, --dev-plugin and JSON diagnostics
+  in the windowed EXE are release gates. Test with no source or PYTHONPATH.
+* Lazy modules declare lazy_load, name, category, keywords and a contained
+  PNG/SVG icon. Discovery reads metadata only. Route all entry points via
+  ensure_module_loaded(id). Legacy packages remain eager. Reserve single,
+  gap, parallel, generic-plane-fit and aliases thickness and parallelism.
+* New archives specify type module or format. Keep builtin, installer,
+  manual and zip ownership separate. Hash inventories verify integrity only.
+  Stage outside discovery on the same volume, journal, switch before loading
+  at restart, retain backup until first successful activation, restore on
+  failure. Require --safe-mode and crash marker recovery. No sandbox claims.

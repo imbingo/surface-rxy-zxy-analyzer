@@ -14,7 +14,7 @@ from .format_extensions import _version
 from .version import APP_VERSION
 
 API_VERSION = 1
-CAPABILITIES = frozenset({'xyz_selection_v1', 'thickness_input_snapshots_v1', 'height_matrix_selection_v1', 'thickness_correspondence_v1'})
+CAPABILITIES = frozenset({'polynomial_fit_v1', 'xyz_selection_v1', 'thickness_input_snapshots_v1', 'height_matrix_selection_v1', 'thickness_correspondence_v1'})
 
 
 def validate_module_object(module, entry):
@@ -184,6 +184,22 @@ class ModuleHost:
     @property
     def capabilities(self):
         return CAPABILITIES
+
+    from .workers import TaskCancelled
+
+    @staticmethod
+    def fit_polynomial(x, y, z, order):
+        """Fit vertical heights in mm using the host's conditioned solver."""
+        from .polynomial import fit_polynomial_surface, physical_coefficients
+        model = fit_polynomial_surface(x, y, z, order, check_stability=True)
+        model['physical_coefficients'] = physical_coefficients(model)
+        model['centered_coefficients'] = physical_coefficients(model, centered=True)
+        return model
+
+    @staticmethod
+    def evaluate_polynomial(model, x, y):
+        from .polynomial import evaluate_polynomial_surface
+        return evaluate_polynomial_surface(model, x, y)
 
     def fit_input_summary(self):
         w = self.__window
