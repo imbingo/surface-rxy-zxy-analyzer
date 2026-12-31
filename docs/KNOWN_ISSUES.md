@@ -66,3 +66,7 @@
 ## V5.2.0.2 Windows 全量回归
 
 960×600 下通用三维拟合结果页的五个操作按钮挤在一行会产生横向滚动。将转换和送回主控放在第一行，网格插值、多面运算、基准传递放在第二行。回归见 test_generic_feature_workspace.py 的 test_visibility_targets_frame_draft_and_measurement_reset。历史测试同时明确指定单遍抽样模式、七项指标布局和跨文件报告沿用主控判定规格的行为。
+
+## 抽样 PLUX 中心归零后的精确 ROI
+
+旧版将中心归零与其他姿态一起拦截，框选后仍提示全量导入。现在按主控抽样点集的包围盒确定原点，再用归零后的坐标筛选原始矩阵。不能用原始全幅中心替代，步距可能跳过边缘。150 万有效点限制仍按选区内原始有效点计算。状态栏优先使用实际分析步距。回归见 test_spatial_evaluation.py 的 test_plux_preview_and_apply。

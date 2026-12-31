@@ -94,8 +94,11 @@ class Surface:
         return values, image[::step,::step].copy()
 
 
-def from_native(source, pipeline, roi, shapes, ctx):
-    pose, sign = source.pose(pipeline)
+def from_native(source, pipeline, roi, shapes, ctx, *, sampled_pose=None):
+    if sampled_pose is None:
+        pose, sign = source.pose(pipeline)
+    else:
+        pose, sign = sampled_pose, 1.
     affine = pose @ source.pixel_to_xy
     l,r,b,t = source.window(pose,roi)
     blocks = []
@@ -156,10 +159,13 @@ def prepare(host):
         return lambda ctx: Surface(*arrays,field,False)
     kind = info.get('builtin_instrument')
     shapes = [s.copy() for s in host.roi_shapes if s.get('enabled',True)] if host._roi_is_active() else []
-    if (kind not in ('sensofar_plux','fizeau_asc','fizeau_datx') or host.transform_pipeline
+    pipeline = tuple(host.transform_pipeline)
+    if any(action != 'ORIGIN(0,0)' for action in pipeline):
+        raise ValueError('抽样回读仅支持中心归零，请撤销其他姿态变换或改用全量导入。')
+    if (kind not in ('sensofar_plux','fizeau_asc','fizeau_datx')
             or not host.manual_mask.all() or any(s.get('view','XY')!='XY' or
             s.get('type') in ('point','smart_face') for s in shapes)):
-        raise ValueError('抽样回读支持原始姿态 PLUX / ASC / DATX 和手动 XY 面域，请取消删点、姿态或改用全量导入。')
+        raise ValueError('抽样回读支持 PLUX / ASC / DATX 和手动 XY 面域，请取消删点和不支持的选区或改用全量导入。')
     path = Path(info['source_path'])
     expected_stamp = next((e.fingerprint for e in getattr(host,'_workspace_files',())
                            if e.path == path), None)
@@ -188,5 +194,9 @@ def prepare(host):
                                   source.raw[rows,cols].astype(float)*source.z_scale_to_mm))
         if fingerprint(path)!=stamp or not np.allclose(expected,actual,rtol=1e-7,atol=1e-11):
             raise ValueError('源文件或单位与当前测点不匹配，请重新导入。')
-        return from_native(source,[],None,shapes,ctx)
+        # A strided grid need not include the outermost pixels. Reuse the
+        # host's sampled bounds, never the native bounds or ROI bounds.
+        from .pose_operations import evaluate_pose
+        *_, pose = evaluate_pose(*expected.T, pipeline, return_affine=True)
+        return from_native(source,[],None,shapes,ctx,sampled_pose=pose)
     return read
