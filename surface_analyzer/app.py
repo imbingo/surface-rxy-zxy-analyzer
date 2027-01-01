@@ -509,7 +509,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         screen = QApplication.primaryScreen().availableGeometry() if QApplication.primaryScreen() else None
         min_w = min(1180, max(900, int(screen.width() * 0.78))) if screen else 1080
         min_h = min(700, max(480, int(screen.height() * 0.80))) if screen else 680
-        self.setMinimumSize(min_w, min_h)
+        self.setMinimumSize(min(min_w,960), min(min_h,600))
         central = QWidget()
         central.setObjectName("centralRoot")
         self.setCentralWidget(central)
@@ -3512,9 +3512,17 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        QTimer.singleShot(0, self.update_module_slots)
+        if not hasattr(self, '_resize_timer'):
+            self._resize_timer = QTimer(self)
+            self._resize_timer.setSingleShot(True)
+            self._resize_timer.timeout.connect(self._finish_window_resize)
+        if not getattr(self, '_window_destroyed', False):
+            self._resize_timer.start(0)
+
+    def _finish_window_resize(self):
+        self.update_module_slots()
         if hasattr(self,'main_splitter'):
-            QTimer.singleShot(0,self._apply_parameter_width)
+            self._apply_parameter_width()
 
     def showEvent(self,event):
         super().showEvent(event)
@@ -3978,6 +3986,11 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             self._show_status("正在安全取消后台任务，完成后将自动关闭窗口…")
             event.ignore()
             return
+        if hasattr(self, '_resize_timer'):
+            self._resize_timer.stop()
+        for module in self._extension_modules:
+            if module.key == 'generic-plane-fit' and hasattr(getattr(module, 'layers', None), 'cancel_preview'):
+                module.layers.cancel_preview()
         self.canvas.shutdown_layout()
         self._window_destroyed = True
         if hasattr(self, 'xy_raster'):

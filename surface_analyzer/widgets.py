@@ -454,7 +454,10 @@ class MultiViewCanvas(QWidget):
         host.splitDockWidget(docks[1], docks[3], Qt.Orientation.Vertical)
         for dock in docks:
             dock.show()
-        QTimer.singleShot(0, self._balance_docks)
+        self._grid_retries = 3
+        host.layout().activate()
+        self._balance_docks()
+        self._grid_timer.start(30)
 
     def _balance_docks(self):
         # Equalize only a complete two-by-two grid. Leave custom splits,
@@ -469,6 +472,9 @@ class MultiViewCanvas(QWidget):
             right = sorted(docks[2:], key=lambda d: d.y())
             if (left[0].x() != left[1].x() or right[0].x() != right[1].x()
                     or left[0].x() == right[0].x()):
+                if self._grid_retries:
+                    self._grid_retries -= 1
+                    self._grid_timer.start(30)
                 return
             docks = [left[0], right[0], left[1], right[1]]
             half_w=max(1,self.dock_host.width()//2)
@@ -476,6 +482,10 @@ class MultiViewCanvas(QWidget):
             self.dock_host.resizeDocks(docks[:2], [half_w,half_w], Qt.Orientation.Horizontal)
             self.dock_host.resizeDocks([docks[0],docks[2]], [half_h,half_h], Qt.Orientation.Vertical)
             self.dock_host.resizeDocks([docks[1],docks[3]], [half_h,half_h], Qt.Orientation.Vertical)
+            self.dock_host.layout().activate()
+            if self._grid_retries:
+                self._grid_retries -= 1
+                self._grid_timer.start(30)
 
     def set_view_visible(self, view, visible=True):
         if self.focused_view is not None:
@@ -504,7 +514,8 @@ class MultiViewCanvas(QWidget):
             self.dock_host.restoreState(self._before_focus)
         self.focused_view = view
         if view is not None:
-            self._before_focus=self.dock_host.saveState()
+            if self._before_focus is None:
+                self._before_focus=self.dock_host.saveState()
             selected=self._docks[view]
             selected.setFloating(False)
             selected.show()

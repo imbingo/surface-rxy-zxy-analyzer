@@ -224,6 +224,8 @@ class VigImageModule:
         )
         grid.addWidget(self.judgment_card, 1, 3)
         self.metric_labels['z'].setToolTip('报告 Z 与 image 同向，为有效点 image 均值，等于拟合截距的相反数。')
+        self.metric_labels['p97_half'].setToolTip('VIG 去平面竖直残差的 (P98.5 − P1.5)/2（µm）。')
+        self.metric_labels['rms'].setToolTip('VIG 去平面竖直残差的均方根 √(Σr²/N)（µm）。')
         self.metric_labels['std3'].setToolTip('VIG 原定义：-image 去平面残差的总体标准差 × 3；主控 3σ 跟随所选显示面型。')
         for key in ('rx','ry'):
             self.metric_labels[key].setToolTip('VIG 原拟合使用 -image；主控编辑副本保留 image 原符号。')

@@ -222,9 +222,9 @@ def test_remove_selected_refreshes_references_before_render(workspace, tmp_path,
     if 'AB' not in removed:
         np.testing.assert_array_equal(module.records['AB']['geometry'].direction,line)
     # The delete shortcut must safely handle an empty selection and remove the remainder.
-    module.delete_key.activated.emit()
+    module.remove_selected()
     module.table.selectAll()
-    module.delete_key.activated.emit()
+    module.remove_selected()
     app.processEvents()
     assert not module.records and module.table.rowCount()==0
     assert not module.preview.isEnabled() and not module.export_actions()[2][2]
@@ -328,7 +328,7 @@ def test_residual_colorbar_per_feature_quality_line_and_report(workspace,tmp_pat
     for i in range(module.table.rowCount()):
         module.table.item(i,0).setCheckState(Qt.CheckState.Checked)
     select(module,set(module.records))
-    module.delete_key.activated.emit()
+    module.remove_selected()
     assert not module.records and module.colorbar is None
 
 
@@ -556,7 +556,7 @@ def test_saved_frame_survives_removed_source_and_same_name_update(workspace,tmp_
     app,window,module=workspace
     module.add_coordinate_point('球心',[10.,20.,30.])
     module.origin.setCurrentText('球心');module.frame_name.setText('球心建系');module.apply.click()
-    select(module,{'球心'});module.delete_key.activated.emit()
+    select(module,{'球心'});module.remove_selected()
     assert not module.records and set(module.frames)=={'球心建系'}
     module.switch_frame(module.frame_picker.findData('球心建系'))
     np.testing.assert_allclose(module.frame['origin'],[10,20,30])
@@ -754,7 +754,7 @@ def test_visibility_targets_frame_draft_and_measurement_reset(workspace):
         assert module.step_area.isVisible()
         assert module.step_area.horizontalScrollBar().maximum() == 0
     assert module.color_title.isVisible()
-    buttons = (module.convert, module.preview, module.grid_button, module.math_button)
+    buttons = (module.convert, module.preview, module.math_button)
     centers = [button.geometry().center().y() for button in buttons]
     assert max(centers) - min(centers) <= 1
     assert all(button.toolTip() for button in buttons)

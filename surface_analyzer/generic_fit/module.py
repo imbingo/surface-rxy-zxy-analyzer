@@ -202,7 +202,11 @@ class FrameForm(QWidget):
             self.wide = not self.wide
             self.arrange()
             from PyQt6.QtCore import QTimer
-            QTimer.singleShot(0,self.reflow)
+            if not hasattr(self, 'reflow_timer'):
+                self.reflow_timer = QTimer(self)
+                self.reflow_timer.setSingleShot(True)
+                self.reflow_timer.timeout.connect(self.reflow)
+            self.reflow_timer.start(0)
 
 
 class StepPages(QStackedWidget):
@@ -346,7 +350,7 @@ class GenericPlaneFitModule:
         from PyQt6.QtGui import QShortcut
         self.delete_key = QShortcut('Delete', self.table)
         self.delete_key.setContext(Qt.ShortcutContext.WidgetShortcut)
-        self.delete_key.activated.connect(self.remove_selected)
+        self.delete_key.activated.connect(self.confirm_delete)
         self.note = label('')
         self.note.hide()
         layout.addWidget(self.note)
@@ -514,16 +518,12 @@ class GenericPlaneFitModule:
         self.convert.clicked.connect(self.convert_selected)
         row.addWidget(self.convert)
         self.preview = QPushButton('送回主控')
-        self.preview.setToolTip('选择一个已转换的特征、插值网格或运算结果，送回主控查看。')
+        self.preview.setToolTip('选择一个已转换的特征或运算结果，送回主控查看。')
         self.preview.clicked.connect(self.preview_current)
         row.addWidget(self.preview)
         row.addWidget(divider())
-        self.grid_button = QPushButton('网格插值…')
-        self.grid_button.clicked.connect(self.open_grid)
-        row.addWidget(self.grid_button)
-        from .grid_ui import open_math
+        from .surface_math import open_math
         self.math_button = QPushButton('多面运算…')
-        self.grid_button.setToolTip('选择 1 个原始平面或测点集。')
         self.math_button.setToolTip('选择 2 至 3 个原始平面或测点集。')
         self.math_button.clicked.connect(lambda: open_math(self))
         row.addWidget(self.math_button)
@@ -594,7 +594,7 @@ class GenericPlaneFitModule:
             spin.valueChanged.connect(self.invalidate_frame)
         self.host.register_task_controls((self.construct_button, self.construct_name, self.construct_kind,
             *self.operands, *self.sources, *self.axes, self.origin, *self.axis_origins, *self.origin_inputs,
-            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.grid_button, self.math_button))
+            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.math_button))
         for combo in (*self.operands, *self.sources, *self.axis_origins, self.origin, self.frame_picker):
             combo.setMinimumContentsLength(4)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -631,10 +631,14 @@ class GenericPlaneFitModule:
         self.check_range(item.row(), item.row(), item.checkState() == Qt.CheckState.Checked)
 
     def check_range(self, start, end, checked):
+        if min(start,end)<0 or max(start,end)>=self.table.rowCount():
+            return
         with QSignalBlocker(self.table):
             for row in range(min(start,end), max(start,end)+1):
                 for col in range(self.table.columnCount()):
-                    self.table.item(row,col).setSelected(checked)
+                    cell = self.table.item(row,col)
+                    if cell is not None:
+                        cell.setSelected(checked)
         self.selection_changed()
 
     def feature_menu(self, pos):
@@ -706,7 +710,8 @@ class GenericPlaneFitModule:
 
     def save_frames(self):
         if hasattr(self.host, 'set_setting'):
-            self.host.set_setting('frames_v1', json.dumps(self.frames, ensure_ascii=False,
+            saved = {k:v for k,v in self.frames.items() if not v.get('workflow_id')}
+            self.host.set_setting('frames_v1', json.dumps(saved, ensure_ascii=False,
                 allow_nan=False, default=lambda value: value.tolist()))
 
     def import_frames(self):
@@ -722,6 +727,8 @@ class GenericPlaneFitModule:
                 raise ValueError('无坐标系或名称冲突，请先核对名称。')
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
             return self.message('坐标系导入失败：'+str(exc))
+        for frame in frames.values():
+            frame.pop('workflow_id', None)
         self.frames.update(frames)
         self.save_frames()
         self.refresh()
@@ -1025,6 +1032,8 @@ class GenericPlaneFitModule:
             combo.blockSignals(True)
             combo.clear()
             for name, record in self.records.items():
+                if record.get("operation", {}).get("quantity_kind") == "scalar_delta":
+                    continue
                 if kind in ('两点连线', '三点平面', '两点中点', '三中心拟合线') and record['geometry'].kind.startswith('方向角平分'):
                     continue
                 if (kind not in ('两面交线', '两面中面（和）', '两面中面（差）') or record['geometry'].kind in ('平面', '三点平面', '两面中面（和）', '两面中面（差）')) and (not kind.startswith('方向角平分') or record['geometry'].direction is not None):
@@ -1039,6 +1048,22 @@ class GenericPlaneFitModule:
             visible = i < 2 or kind in ('三点平面', '三中心拟合线')
             combo.setVisible(visible)
             self.operand_titles[i].setVisible(visible)
+
+    def confirm_delete(self):
+        targets = self.selected()
+        if not targets:
+            return
+        box = QMessageBox(self.table)
+        box.setWindowTitle('删除勾选特征')
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f'确认删除勾选的 {len(targets)} 个特征？\n' + '、'.join(targets[:6])
+                    + ('…' if len(targets)>6 else ''))
+        box.setDetailedText('\n'.join(targets))
+        box.setInformativeText('相应转换结果将移除，已建立的坐标系与构造特征保留几何快照。')
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if box.exec() == QMessageBox.StandardButton.Yes and targets == self.selected():
+            self.remove_features(targets)
 
     def remove_selected(self):
         self.remove_features(self.selected())
@@ -1120,6 +1145,8 @@ class GenericPlaneFitModule:
                 for i, axis in enumerate('XYZ'):
                     combo.addItem('机器 '+axis, i)
             for name, record in self.records.items():
+                if record.get("operation", {}).get("quantity_kind") == "scalar_delta":
+                    continue
                 if (combo is self.origin or combo in self.axis_origins) and record['geometry'].kind.startswith('方向角平分'):
                     continue
                 if combo is self.origin or combo in self.axis_origins or record['geometry'].direction is not None:
@@ -1238,6 +1265,8 @@ class GenericPlaneFitModule:
         self.render()
 
     def convert_selected(self):
+        if any(self.records[n].get('operation',{}).get('quantity_kind')=='scalar_delta' for n in self.selected()):
+            return self.message('请取消勾选标量差值后再转换绝对测点。')
         names = [n for n in self.selected() if self.records[n]['snapshot'] is not None]
         if not self.frame or not names:
             self.message('请先建立坐标系，再从左侧选择带测点的特征。')
@@ -1330,6 +1359,8 @@ class GenericPlaneFitModule:
         points = points[::max(1, (len(points)+2499)//2500)]
         center, direction = feature.point, feature.direction
         frame = result['frame'] if result else (self.frame if converted_view else None)
+        if record.get('operation',{}).get('quantity_kind')=='scalar_delta':
+            frame = None
         if frame:
             if result is None:
                 points = (points-frame['origin']) @ frame['basis'].T
@@ -1454,9 +1485,7 @@ class GenericPlaneFitModule:
                        self.records[n]['geometry'].kind in ('平面','测点集') and
                        not {'operation','grid'}.intersection(self.records[n]) for n in selected)
         self.math_button.setEnabled(eligible and len(selected) in (2,3))
-        self.grid_button.setEnabled(bool(eligible and single.get('snapshot') and 'grid' not in single
-                                         and single['geometry'].kind in ('平面', '测点集')))
-        self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or 'grid' in single or 'operation' in single))
+        self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or single.get('operation',{}).get('quantity_kind')=='absolute_surface'))
         self.conversion_note.setText(f'已选 {len(selected)} 项 · 已转换 {sum(n in self.converted for n in selected)} 项')
         unit = self.unit.currentText()
         self.results.setHorizontalHeaderLabels(('特征', 'Rx '+self.angle_mode.currentText()+' ('+unit+')', 'Ry '+self.angle_mode.currentText()+' ('+unit+')',
@@ -1699,40 +1728,19 @@ class GenericPlaneFitModule:
             getattr(ax,'set_'+dimension+'lim')(center-radius,center+radius)
         self.canvas.draw_idle()
 
-    def open_grid(self):
-        from .grid_ui import open_grid
-        open_grid(self)
-
-    def export_grid(self):
-        from .grid_ui import export_grid
-        export_grid(self)
-
     def preview_current(self):
         selected = self.selected()
         if len(selected)==1 and 'operation' in self.records[selected[0]]:
             record = self.records[selected[0]]
             xyz = record['snapshot']['xyz']
+            if record['operation'].get('quantity_kind')=='scalar_delta':
+                return self.message('标量差值仅在生成系查看，不能作为绝对高度送回主控。')
             if self.frame:
                 xyz = (xyz-self.frame['origin']) @ self.frame['basis'].T
             self.host.load_result_copy(*xyz.T, name=selected[0],
                 quality=dict(estimated=True, label='多面计算估算'),
                 metadata=dict(result_type=record['scope'], operation=record['operation'],
                               current_frame=self.frame['name'] if self.frame else '机器坐标系'))
-            return
-        if len(selected)==1 and 'grid' in self.records[selected[0]]:
-            record = self.records[selected[0]]
-            meta, z, status = record['grid']
-            xyz = record['snapshot']['xyz']
-            if self.frame:
-                xyz = (xyz-self.frame['origin']) @ self.frame['basis'].T
-            self.host.load_result_copy(*xyz.T, name=selected[0],
-                quality={'estimated':True, 'sampled':False, 'label':'网格插值估算'},
-                metadata={'result_type':'网格插值估算', 'grid':meta,
-                          'current_frame':self.frame['name'] if self.frame else '机器坐标系',
-                          'grid_counts':dict(valid=int(np.count_nonzero(status)),
-                              measured=int(np.count_nonzero(status==1)),
-                              estimated=int(np.count_nonzero(status==2)),
-                              nodata=int(np.count_nonzero(status==0)))})
             return
         names = [n for n in self.selected() if n in self.converted]
         if len(names) != 1:
@@ -1839,10 +1847,7 @@ class GenericPlaneFitModule:
 
     def export_actions(self):
         enabled = any(n in self.converted for n in self.selected())
-        selected = self.selected()
-        extra = [('导出插值矩阵 CSV（生成系）', self.export_grid, True)] if (
-            len(selected)==1 and 'grid' in self.records[selected[0]]) else []
-        return extra + [('导出特征与建系 JSON', self.export_result, bool(self.selected())),
+        return [('导出特征与建系 JSON', self.export_result, bool(self.selected())),
                 ('导出转换测点 CSV',self.export_csv,enabled),
                 ('导出坐标转换报告',self.export_report,enabled)]
 
@@ -1887,10 +1892,20 @@ class GenericPlaneFitModule:
         for record in self.records.values():
             record['geometry'] = Feature(**record['geometry'])
             record.setdefault('fit', None)
-        self.frame = payload['frame']
-        self.frames[self.frame['name']] = deepcopy(self.frame)
+        from uuid import uuid4
+        self.frames = {k:v for k,v in self.frames.items() if not v.get('workflow_id')}
+        self.frame = deepcopy(payload['frame'])
+        original = self.frame['name']
+        name = original + '（流程临时）'
+        serial = 1
+        while name in self.frames or name in self.records:
+            serial += 1
+            name = f'{original}（流程临时 {serial}）'
+        self.frame.update(name=name, source_name=original, workflow_id=uuid4().hex)
+        self.frames[name] = deepcopy(self.frame)
         self.converted = payload['converted']
         for result in self.converted.values():
+            result['frame'] = deepcopy(self.frame)
             folder = result.pop('full_csv_folder', None)
             result['files'] = SimpleNamespace(name=folder) if folder else None
         self.frame_results = OrderedDict([(self.frame['name'], self.converted)])

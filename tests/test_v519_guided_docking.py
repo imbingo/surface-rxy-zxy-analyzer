@@ -140,3 +140,16 @@ def test_quadrants_rebalance_on_resize_and_focus_restore(canvas):
         QTest.qWait(180)
         sizes = [(dock.width(), dock.height()) for dock in canvas._docks.values()]
         assert np.ptp(sizes, axis=0).max() <= 2, sizes
+
+
+def test_reset_after_focus_resize(canvas):
+    for i in range(36):
+        canvas.set_focused_view('3D')
+        canvas.resize(920+30*(i%2),610+20*(i%2))
+        canvas.set_focused_view('XY')
+        canvas.set_focused_view(None)
+        canvas.reset_layout()
+        QTest.qWait(200)
+        docks=list(canvas._docks.values())
+        assert np.ptp([d.width() for d in docks])<15
+        assert np.ptp([d.height() for d in docks])<15

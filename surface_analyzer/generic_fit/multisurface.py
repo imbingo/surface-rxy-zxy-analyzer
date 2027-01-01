@@ -249,6 +249,15 @@ class MultiSurface(QWidget):
             self.groups.setDirection(direction.TopToBottom if self.width()<700 else direction.LeftToRight)
             self.groups.setStretch(1,1 if self.width()>=700 else 0)
 
+    def cancel_preview(self):
+        self.poll.stop()
+        if self.pending is not None:
+            future,cancel = self.pending
+            self.pending = None
+            cancel.set()
+            future.cancel()
+        self.signature = None
+
     def show_settings(self, anchor):
         self.popup.adjustSize()
         self.popup.move(anchor.mapToGlobal(anchor.rect().bottomRight()) - self.popup.rect().topRight())
@@ -283,6 +292,7 @@ class MultiSurface(QWidget):
 
     def bind(self, records, shown, frame=None):
         sources = {n: records[n] for n in shown if records[n].get('snapshot') is not None
+                   and records[n].get('operation',{}).get('quantity_kind')!='scalar_delta'
                    and records[n]['geometry'].kind in ('平面', '测点集')}
         self.indices = {n: i for i, n in enumerate(records)}
         key = None
@@ -301,10 +311,7 @@ class MultiSurface(QWidget):
         if self.pending is not None:
             if self.signature == signature:
                 return
-            self.pending[1].set()
-            self.pending[0].cancel()
-            self.poll.stop()
-            self.pending = None
+            self.cancel_preview()
         if self.signature != signature:
             self.coordinate_label.setText(self.frame_label)
             self.coordinate_label.setToolTip('')

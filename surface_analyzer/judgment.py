@@ -29,8 +29,12 @@ class JudgmentSpecDialog(QDialog):
         layout.addWidget(note)
         self._single_rows = {}
         if single_config is not None:
-            from .display_metrics import SINGLE_ITEMS, normalize_single_config
+            from .display_metrics import SINGLE_ITEMS, normalize_single_config, metric_help
             config = normalize_single_config(single_config)
+            mode = getattr(parent,'display_surface_mode','raw')
+            self._review = any(config[k]=='review' for k in ('mean_z_rule','p97_half_basis'))
+            self.signed_mean = QCheckBox('Mean Z 仅判带符号上限（负值不受限）')
+            self.signed_mean.setChecked(config['mean_z_rule']=='upper')
             tabs = QTabWidget()
             page = QWidget(); single_grid = QGridLayout(page)
             single_grid.addWidget(QLabel('显示 / 参与判定'), 0, 0)
@@ -39,11 +43,23 @@ class JudgmentSpecDialog(QDialog):
                 check = QCheckBox(f'{label} ({unit})')
                 check.setChecked(key in config['visible'])
                 edit = QLineEdit('' if config['limits'][key] is None else str(config['limits'][key]))
+                for widget in (check,edit):
+                    widget.setToolTip(metric_help(key,mode,config['mean_z_rule']))
                 edit.setPlaceholderText('未设置')
                 edit.setEnabled(check.isChecked()); check.toggled.connect(edit.setEnabled)
                 single_grid.addWidget(check, row, 0); single_grid.addWidget(edit, row, 1)
                 self._single_rows[key] = (check, edit)
-            single_grid.addWidget(QLabel('跟随显示面型。3σ 使用总体标准差。P97/2 = (P98.5 − P1.5) / 2。'), len(SINGLE_ITEMS)+1, 0, 1, 2)
+            single_grid.addWidget(self.signed_mean,len(SINGLE_ITEMS)+1,0,1,2)
+            def update_mean():
+                signed = self.signed_mean.isChecked()
+                widgets = self._single_rows['mean_z']
+                widgets[0].setText('Mean Z (mm)' if signed else '|Mean Z| (mm)')
+                for widget in widgets:
+                    widget.setToolTip(metric_help('mean_z',mode,'upper' if signed else 'absolute'))
+            self.signed_mean.toggled.connect(update_mean)
+            update_mean()
+            if self._review:
+                single_grid.addWidget(QLabel('请复核旧上限。原始 P97/2 使用法向残差，Mean Z 默认取绝对值。'),len(SINGLE_ITEMS)+2,0,1,2)
             tabs.addTab(page, '单层指标与规格')
             other = QWidget(); other_layout = QVBoxLayout(other)
             tabs.addTab(other, '膜厚 / 平行度 / 扩展规格')
@@ -72,6 +88,13 @@ class JudgmentSpecDialog(QDialog):
             grid.addWidget(check, row, 0)
             grid.addWidget(spin, row, 1)
             grid.addWidget(unit_label, row, 2)
+            tip = {'p97_half':'VIG 去平面竖直残差的 (P98.5 − P1.5)/2（µm）',
+                   'parallel':'两个平面法向量的无向夹角（µrad）',
+                   'pv':'最佳拟合平面法向残差的最大值减最小值（µm）',
+                   'ttv':'有效 Z 的最大值减最小值（µm）',
+                   'rx':'Rx 的绝对值（µrad）','ry':'Ry 的绝对值（µrad）'}[key]
+            for widget in (check,spin,unit_label):
+                widget.setToolTip(tip+'。等于上限通过。')
             self._rows[key] = (check, spin)
         other_layout.addLayout(grid)
         buttons = QDialogButtonBox(
@@ -93,11 +116,18 @@ class JudgmentSpecDialog(QDialog):
                 try: limits[key] = float(text)
                 except ValueError: raise ValueError('规格上限必须是数字或留空') from None
             else: limits[key] = None
-        return normalize_single_config({'visible': [k for k,(c,e) in self._single_rows.items() if c.isChecked()], 'limits': limits})
+        return normalize_single_config({'visible': [k for k,(c,e) in self._single_rows.items() if c.isChecked()], 'limits': limits,
+            'mean_z_rule':'upper' if self.signed_mean.isChecked() else 'absolute',
+            'p97_half_basis':'plane_normal_residual'})
 
     def accept(self):
         if self._single_rows:
             try: self.single_config()
             except ValueError as exc:
                 QMessageBox.warning(self, '规格无效', str(exc)); return
+            if self._review and QMessageBox.question(self,'复核旧规格',
+                    '确认已核对 Mean Z 判定方式及原始模式 P97/2 法向残差上限？',
+                    QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel)!=QMessageBox.StandardButton.Yes:
+                return
         super().accept()

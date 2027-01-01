@@ -14,14 +14,19 @@ def test_p97_modes():
     plane.batch = 4
     out = plane.measure([],None,lambda *_:None,p97=True)
     valid = np.isfinite(z)
-    args = x[valid],y[valid],z[valid]/1000
-    expected = np.ptp(np.nanpercentile(z,[1.5,98.5]))/2
+    args = x[valid]*.25,y[valid]*.25,z[valid]/1000
+    design = np.c_[x[valid],y[valid],np.ones(valid.sum())]
+    coef = np.linalg.lstsq(design,z[valid],rcond=None)[0]
+    residual = (z[valid]-design@coef)/np.sqrt(1+np.sum((coef[:2]/250)**2))
+    expected = np.ptp(np.percentile(residual,[1.5,98.5]))/2
     assert out['p97_half'] == pytest.approx(expected)
     raw = display_metrics(*args)
     assert raw['p97_half'] == pytest.approx(expected)
-    assert display_metrics(*args,'residual_1')['p97_half'] < expected
+    assert display_metrics(*args,'residual_1')['p97_half'] > expected
     limit = {'p97_half':expected/2}
-    assert judge_single(raw,{'limits':limit})['verdict']=='fail'
+    assert judge_single(raw,{'limits':limit})['verdict']=='pending'
+    assert judge_single(raw,{'limits':limit,'p97_half_basis':'plane_normal_residual'})['verdict']=='fail'
+    assert judge_single({'mean_z':-5},{'limits':{'mean_z':.05},'mean_z_rule':'absolute'})['verdict']=='fail'
     assert judge_measurements(raw,limit,'surface')['verdict']=='unset'
     assert judge_measurements(raw,limit,'surface',keys=['p97_half'])['verdict']=='fail'
 
@@ -41,3 +46,58 @@ def test_fit_settings(workspace):
     np.testing.assert_allclose(restored.frames['对准']['basis'],np.eye(3))
     module.delete_frame()
     assert not GenericPlaneFitModule(module.host).frames
+
+
+def test_confirm_checked_and_ignore_stale_range(workspace,monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+    app,window,m = workspace
+    m.check_range(0,4,True)
+    for i,name in enumerate(('Low','Upper')):
+        m.add_coordinate_point(name,[0.,0.,float(i)])
+    m.check_range(-1,0,True)
+    m.check_range(0,2,True)
+    assert m.selected()==['Upper']
+    m.table.show_detail('Low')
+    calls=[]
+    def cancel(box):
+        calls.append(box.text())
+        assert box.defaultButton()==box.button(QMessageBox.StandardButton.Cancel)
+        return QMessageBox.StandardButton.Cancel
+    monkeypatch.setattr(QMessageBox,'exec',cancel)
+    m.delete_key.activated.emit()
+    assert 'Upper' in calls[-1] and 'Low' not in calls[-1]
+    assert len(m.records)==2
+    m.table.selectAll()
+    m.delete_key.activated.emit()
+    assert all(n in calls[-1] for n in m.records)
+    monkeypatch.setattr(QMessageBox,'exec',lambda box: QMessageBox.StandardButton.Yes)
+    m.delete_key.activated.emit()
+    assert not m.records
+
+
+def test_recipe_frame_is_temporary(workspace):
+    from copy import deepcopy
+    from surface_analyzer.generic_fit.module import GenericPlaneFitModule
+    app,window,m = workspace
+    m.apply.click()
+    frame = deepcopy(m.frame)
+    frame['origin'] = np.array([1.,2.,3.])
+    m.apply_workflow_result(dict(frame=frame, records={}, converted={}))
+    assert '流程临时' in m.frame['name']
+    m.save_frames()
+    stored = GenericPlaneFitModule(m.host).frames
+    assert list(stored)==[frame['name']]
+    np.testing.assert_array_equal(stored[frame['name']]['origin'],np.zeros(3))
+
+
+@pytest.mark.parametrize('slope', [0.002, np.tan(np.deg2rad(10)), np.tan(np.deg2rad(30))])
+def test_offset_normal_projection(slope):
+    y,x = np.indices((21,31))*.25
+    noise = np.zeros_like(x) if slope==.002 else np.cos(y)*.25
+    z = slope*x*1000 + noise
+    plane = NativeMatrixSource(z,.25,.25,origin=(10000.,0.))
+    native = plane.measure([],None,lambda *_:None,p97=True)
+    raw = display_metrics(x.ravel()+10000,y.ravel(),z.ravel()/1000)
+    assert abs(native['p97_half']-raw['p97_half']) < 1e-9
+    if slope==.002:
+        assert raw['p97_half'] < 1e-9

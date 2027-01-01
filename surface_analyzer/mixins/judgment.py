@@ -144,6 +144,14 @@ class JudgmentMixin:
         label.setText(VERDICT_TEXT[verdict] + (" · 抽样估计" if estimated else ""))
         label.setStyleSheet(f"color: {VERDICT_COLOR[verdict]};")
         for key, metric_label in self._judgment_metric_labels(module).items():
+            if module=='single' and hasattr(self,'_single_cards'):
+                from ..display_metrics import metric_help
+                tip = metric_help(key,getattr(self,'display_surface_mode','raw'),
+                                  self._single_metric_config()['mean_z_rule'])
+                if estimated:
+                    tip += ' 当前数据为抽样估计。'
+                self._single_cards[key].setToolTip(tip)
+                metric_label.setToolTip(tip)
             metric_label.setStyleSheet(
                 f"color: {VERDICT_COLOR['fail']};" if key in result['failed'] else "")
         lines = judgment_lines(result) or ["尚未设置判定规格"]
