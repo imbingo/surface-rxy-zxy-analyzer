@@ -1,4 +1,5 @@
 # 中文开发指南
+命令行工具会将标准输出和错误输出设为 UTF-8，支持 Windows 下重定向中文进度日志。
 解压后在此目录打开终端。使用独立 Python 环境，安装 PyQt6 numpy openpyxl。
 
     python tool.py new my-layer

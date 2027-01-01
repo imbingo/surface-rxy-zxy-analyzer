@@ -72,6 +72,11 @@ class MockHost:
 
 
 def main():
+    # Windows redirected streams can default to a legacy code page even when
+    # the terminal supports Unicode. Configure only the command-line entry.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
     parser = argparse.ArgumentParser()
     parser.add_argument('cmd', choices=['new','check','pack','debug','smoke'])
     parser.add_argument('path', type=Path)
