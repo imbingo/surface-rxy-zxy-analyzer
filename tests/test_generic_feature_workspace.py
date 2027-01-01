@@ -724,6 +724,7 @@ def test_visibility_targets_frame_draft_and_measurement_reset(workspace):
     module.view.setCurrentIndex(5)
     layers = module.layers
     assert module.step_area.isHidden()
+    assert module.color_title.isHidden()
     layers.section.setCurrentIndex(6)
     for reset in ('button', 'reentry'):
         layers.gain.setCurrentIndex(2)
@@ -737,11 +738,18 @@ def test_visibility_targets_frame_draft_and_measurement_reset(workspace):
             module.view.setCurrentIndex(5)
         assert layers.gain.currentIndex() == layers.gap.value() == layers.height_mode.currentIndex() == 0
         assert layers.color.currentText() == '坐标高度' and not layers.settings
+    module.construct_kind.setCurrentText("三点平面")
     for tab in range(3):
         module.workflow.setCurrentIndex(tab)
         app.processEvents()
         assert module.step_area.isVisible()
         assert module.step_area.horizontalScrollBar().maximum() == 0
+    assert module.color_title.isVisible()
+    buttons = (module.convert, module.preview, module.grid_button, module.math_button, module.transfer_button)
+    centers = [button.geometry().center().y() for button in buttons]
+    assert max(centers) - min(centers) <= 1
+    assert all(button.toolTip() for button in buttons)
+    assert module.step_area.height() < 185
     assert window.height() == 600
     assert module.step_area.geometry().bottom() < module.view.geometry().top()
 

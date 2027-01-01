@@ -494,6 +494,8 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             #sidebarToggle { background: transparent; border: none; border-radius: 6px; padding: 2px; }
             #sidebarToggle:hover { background: #e1e7ec; }
             #moduleTabBar::tab { font-size: 15px; font-weight: 600; padding: 10px 9px; }
+            #fitColorTabs::tab { background: transparent; color: #6b7682; padding: 6px 8px; margin: 1px; }
+            #fitColorTabs::tab:selected { background: #e5e7eb; color: #1f2933; }
             #workflowTabBar::tab { background: transparent; color: #7b838b; font-size: 13px; font-weight: 400; border-radius: 0; padding: 8px 9px; border-bottom: 2px solid transparent; margin-top: 7px; margin-bottom: 5px; }
             #workflowTabBar::tab:selected { background: transparent; color: #366d9c; font-weight: 600; border-bottom: 2px solid #4779a6; }
             #topImport { background: white; border: 1px solid #dde2e7; border-radius: 7px; padding: 3px 9px; color: #46505a; }

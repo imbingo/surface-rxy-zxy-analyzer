@@ -151,6 +151,7 @@ QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {{ background: {FIELD}; border-co
 QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{ background: {PANEL}; color: {DISABLED}; }}
 QPushButton:disabled {{ color: {DISABLED}; border-color: {DIVIDER}; }}
 QTabBar::tab:selected {{ background: {SELECTED}; color: {TEXT}; }}
+#fitColorTabs::tab:selected {{ background: {SELECTED}; color: {TEXT}; }}
 #workflowTabBar::tab:selected {{ background: transparent; color: {TEXT}; border-bottom: 2px solid {PRIMARY}; }}
 #accentBtn, #exportMenu {{ background: {PRIMARY}; color: {PRIMARY_TEXT}; border: none; }}
 #accentBtn:hover, #exportMenu:hover {{ background: #ffffff; color: {PRIMARY_TEXT}; }}

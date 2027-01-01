@@ -17,7 +17,7 @@ from PyQt6.QtCore import QItemSelectionModel, QPointF, QSignalBlocker, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
     QInputDialog, QMenu, QMessageBox, QScrollArea, QAbstractItemView, QCheckBox, QComboBox, QHeaderView, QPlainTextEdit, QDoubleSpinBox, QFormLayout,
-    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QTabBar,
+    QDialog, QDialogButtonBox, QFrame, QSizePolicy, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QTabBar,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from .quality import evaluate as evaluate_quality, residuals as geometric_residuals
@@ -55,6 +55,13 @@ def _is_dark_theme():
 
 UNITS = {'°': 1., 'mrad': np.pi / 180 * 1000, 'µrad': np.pi / 180 * 1e6}
 COLORS = ('#4588c4', '#e7883a', '#35a083', '#936bc4')
+
+
+def divider():
+    line = QFrame()
+    line.setFrameShape(QFrame.Shape.VLine)
+    line.setFixedHeight(20)
+    return line
 
 
 def label(text):
@@ -153,7 +160,9 @@ class GenericPlaneFitModule:
 
     def message(self, text):
         self.note.setText(text)
-        self.host.status(text)
+        self.note.setVisible(bool(text))
+        if not self.note.isVisible():
+            self.host.status(text)
 
     def build_sidebar(self, parent):
         layout = QVBoxLayout(parent)
@@ -163,12 +172,13 @@ class GenericPlaneFitModule:
         row.addWidget(QLabel('当前坐标系'))
         self.frame_picker = NoWheelComboBox()
         self.frame_picker.activated.connect(self.switch_frame)
-        row.addWidget(self.frame_picker, 1)
-        self.machine = QPushButton('机器系')
+        row.addStretch()
+        self.machine = QPushButton('回机器系')
         self.machine.setToolTip('回到机器坐标系')
         self.machine.clicked.connect(lambda: self.switch_frame(0))
         row.addWidget(self.machine)
         layout.addLayout(row)
+        layout.addWidget(self.frame_picker)
         self.summary = label('暂无输入')
         self.summary.setMaximumHeight(44)
         layout.addWidget(self.summary)
@@ -210,6 +220,7 @@ class GenericPlaneFitModule:
         self.delete_key.setContext(Qt.ShortcutContext.WidgetShortcut)
         self.delete_key.activated.connect(self.remove_selected)
         self.note = label('')
+        self.note.hide()
         layout.addWidget(self.note)
         self.host.register_task_controls((self.add, self.frame_picker, self.machine, self.name, self.kind, self.reject, self.table))
         return parent
@@ -217,8 +228,11 @@ class GenericPlaneFitModule:
     def build_panel(self):
         panel = QWidget()
         layout = QVBoxLayout(panel)
+        layout.setContentsMargins(8, 2, 8, 4)
+        layout.setSpacing(4)
         top = QHBoxLayout()
         self.workflow = QTabBar()
+        self.workflow.setObjectName('workflowTabBar')
         for text in ('1  特征', '2  坐标系', '3  结果'):
             self.workflow.addTab(text)
         top.addWidget(self.workflow, 1)
@@ -247,16 +261,30 @@ class GenericPlaneFitModule:
         row = QHBoxLayout()
         self.construct_kind = NoWheelComboBox()
         self.construct_kind.addItems(('两点连线', '两面交线', '三点平面', '两点中点', '方向角平分（和）', '方向角平分（差）', '两面中面（和）', '两面中面（差）', '方向投影到平面', '三中心拟合线'))
+        self.construct_kind.setAccessibleName('构造方式')
+        self.construct_kind.setToolTip('构造方式')
         row.addWidget(self.construct_kind)
         self.operands = [NoWheelComboBox() for _ in range(3)]
-        for combo in self.operands:
+        self.operand_titles = []
+        for i, combo in enumerate(self.operands, 1):
+            title = QLabel(f'特征{i}')
+            combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            combo.setMinimumWidth(68)
+            title.setBuddy(combo)
+            self.operand_titles.append(title)
+            row.addWidget(title)
             row.addWidget(combo, 1)
+        form.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel('名称'))
         self.construct_name = QLineEdit()
-        self.construct_name.setPlaceholderText('构造特征名称')
+        self.construct_name.setPlaceholderText('构造特征名称（可选）')
+        self.construct_name.setMaximumWidth(310)
         self.construct_name.setMinimumWidth(55)
         row.addWidget(self.construct_name, 1)
         self.construct_button = QPushButton('构造特征')
         row.addWidget(self.construct_button)
+        row.addStretch()
         self.construct_button.clicked.connect(self.construct_feature)
         form.addLayout(row)
         self.construct_hint = label('两点连线按第一项指向第二项；构造后可作为建系方向或原点来源。')
@@ -265,7 +293,13 @@ class GenericPlaneFitModule:
         form.setContentsMargins(2, 2, 2, 2)
         self.pages.addWidget(page)
         page = QWidget()
-        form = QFormLayout(page)
+        outer = QHBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        fields = QWidget()
+        fields.setMaximumWidth(720)
+        outer.addWidget(fields, 1)
+        outer.addStretch(0)
+        form = QFormLayout(fields)
         form.setVerticalSpacing(2)
         self.sources, self.axes = [], []
         for title, default in (('主轴方向', '+Z'), ('绕主轴定向', '+X')):
@@ -308,11 +342,13 @@ class GenericPlaneFitModule:
         self.frame_name = QLineEdit('工件坐标系')
         form.addRow('坐标系名称', self.frame_name)
         self.apply = QPushButton('保存并应用坐标系')
+        self.apply.setObjectName('accentBtn')
         self.apply.setToolTip('同名默认另存，覆盖须确认。右键当前坐标系可删除。')
         self.apply.clicked.connect(self.build_frame)
         row = QHBoxLayout()
         self.discard = QPushButton('放弃草稿')
         self.discard.clicked.connect(lambda: self.switch_frame(self.frame_picker.currentIndex()))
+        row.addStretch()
         row.addWidget(self.discard)
         row.addWidget(self.apply)
         form.addRow(row)
@@ -337,28 +373,38 @@ class GenericPlaneFitModule:
         self.results.setToolTip('拟合前为主控当前有效点数，拟合后为本模块剔除后保留点数。PV 为该几何残差最大值减最小值。')
         form.addWidget(self.results)
         self.comparison = label('选中两个有方向的特征可查看无向夹角。')
-        form.addWidget(self.comparison)
+        self.comparison.setWordWrap(False)
+        self.comparison.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.conversion_note = QLabel()
+        status = QHBoxLayout()
+        status.addWidget(self.comparison, 1)
+        status.addWidget(self.conversion_note)
+        form.addLayout(status)
+        form.setSpacing(4)
         row = QHBoxLayout()
-        self.convert = QPushButton('转换选中特征测点')
+        self.convert = QPushButton('转换测点')
+        self.convert.setToolTip('建立坐标系后，选择带测点的特征进行转换。')
         self.convert.setObjectName('accentBtn')
         self.convert.clicked.connect(self.convert_selected)
         row.addWidget(self.convert)
-        self.preview = QPushButton('送回主控查看')
+        self.preview = QPushButton('送回主控')
+        self.preview.setToolTip('选择一个已转换的特征、插值网格或运算结果，送回主控查看。')
         self.preview.clicked.connect(self.preview_current)
         row.addWidget(self.preview)
-        self.conversion_note = label('先建立坐标系，再选择待转换特征。')
-        row.addWidget(self.conversion_note, 1)
-        form.addLayout(row)
-        row = QHBoxLayout()
+        row.addWidget(divider())
         self.grid_button = QPushButton('网格插值…')
         self.grid_button.clicked.connect(self.open_grid)
         row.addWidget(self.grid_button)
         from .grid_ui import open_math
         self.math_button = QPushButton('多面运算…')
         self.transfer_button = QPushButton('基准传递…')
+        self.grid_button.setToolTip('选择 1 个原始平面或测点集。')
+        self.math_button.setToolTip('选择 2 至 3 个原始平面或测点集。')
+        self.transfer_button.setToolTip('选择 3 个原始平面或测点集。')
         for button, golden in ((self.math_button, False), (self.transfer_button, True)):
             button.clicked.connect(lambda _, mode=golden: open_math(self, mode))
             row.addWidget(button)
+        row.addStretch()
         form.addLayout(row)
         form.setContentsMargins(2, 2, 2, 2)
         self.pages.addWidget(page)
@@ -367,12 +413,17 @@ class GenericPlaneFitModule:
         self.view.addItems(('3D 点云', 'XY 投影', 'XZ 投影', 'YZ 投影', '拟合残差', '多面形貌'))
         self.view.currentIndexChanged.connect(self.render)
         views.addWidget(self.view)
-        reset = QPushButton('复位视图')
+        reset = QPushButton('复位')
+        reset.setToolTip('复位视图')
         reset.clicked.connect(self.reset_view)
         views.addWidget(reset)
-        self.color_title = label('着色方式')
+        self.color_title = divider()
         views.addWidget(self.color_title)
         self.color_mode = QTabBar()
+        self.color_mode.setObjectName('fitColorTabs')
+        self.color_mode.setDrawBase(False)
+        for note in (self.quick_quality, self.construct_hint, self.frame_note, self.comparison, self.conversion_note):
+            note.setObjectName('mutedNote')
         for title in ('特征颜色', '坐标高度', '拟合残差'):
             self.color_mode.addTab(title)
         self.color_mode.setExpanding(False)
@@ -839,7 +890,9 @@ class GenericPlaneFitModule:
                 used = {c.currentData() for c in self.operands[:i]}
                 combo.setCurrentIndex(next((j for j in range(combo.count()) if combo.itemData(j) not in used), 0))
             combo.blockSignals(False)
-            combo.setVisible(i < 2 or kind in ('三点平面', '三中心拟合线'))
+            visible = i < 2 or kind in ('三点平面', '三中心拟合线')
+            combo.setVisible(visible)
+            self.operand_titles[i].setVisible(visible)
 
     def remove_selected(self):
         self.remove_features(self.selected())
@@ -1254,17 +1307,16 @@ class GenericPlaneFitModule:
         self.grid_button.setEnabled(bool(eligible and single.get('snapshot') and 'grid' not in single
                                          and single['geometry'].kind in ('平面', '测点集')))
         self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or 'grid' in single or 'operation' in single))
-        self.conversion_note.setText(f'已选 {len(selected)} · 已转换 {sum(n in self.converted for n in selected)}'
-                                    if self.frame else '选 1 / 2 / 3 个面')
+        self.conversion_note.setText(f'已选 {len(selected)} 项 · 已转换 {sum(n in self.converted for n in selected)} 项')
         unit = self.unit.currentText()
         self.results.setHorizontalHeaderLabels(('特征', 'Rx '+self.angle_mode.currentText()+' ('+unit+')', 'Ry '+self.angle_mode.currentText()+' ('+unit+')',
             'RMS (µm)', '残差 PV (µm)', '拟合前点数', '拟合后点数', '质量警告', '统计范围','状态','最高 Z′ (mm)','最低 Z′ (mm)'))
         self.results.setRowCount(len(shown))
         if self.workflow.currentIndex() == 2:
-            self.set_step_height(185+min(max(len(shown)-1, 0), 1)*26)
+            self.set_step_height(149 + (26 if len(shown) > 1 else 0))
         directions = [self.records[n]['geometry'].direction for n in selected]
         if len(directions) == 2 and all(v is not None for v in directions):
-            self.comparison.setText('与'.join(selected)+' · 无向夹角 '+
+            self.comparison.setText('无向夹角 '+
                                     self.angle(plane_angle_deg(*directions))+' '+unit+' · 相对双轴角需先确定基准与面内方向。')
         else:
             self.comparison.setText('选中两个有方向的特征可查看无向夹角。')
@@ -1428,6 +1480,7 @@ class GenericPlaneFitModule:
         colored_residuals = [p for p in payloads if p.get('values') is not None]
         if self.color_mode.currentIndex() == 2 and len(colored_residuals) > 1:
             details.append('多选共用统一色标，每个特征按自己的拟合几何计算残差。直线为非负正交距离。')
+        self.comparison.setToolTip(self.comparison.text())
         self.detail.setMaximumHeight(42 if compact else 68)
         self.detail.setPlainText('\n'.join(details) or
             ('已选 '+ '、'.join(shown)+'，测点与拟合方向见三维视图。' if shown else '尚无特征。请从主控添加当前点集。'))
