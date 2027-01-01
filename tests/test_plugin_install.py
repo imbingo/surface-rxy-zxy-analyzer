@@ -47,11 +47,11 @@ def test_switch(package, kind):
     assert (target/'disabled').exists()
     assert not apply_changes()
     finish(target, False)
-    assert '1.0.0' in (target/'extension.json').read_text()
+    assert '1.0.0' in (target/'extension.json').read_text(encoding='utf-8')
     install('2.0.0')
     assert not apply_changes()
     finish(target, True)
-    assert '2.0.0' in (target/'extension.json').read_text()
+    assert '2.0.0' in (target/'extension.json').read_text(encoding='utf-8')
     uninstall(target)
     assert target.exists()
     assert not apply_changes()
@@ -105,7 +105,7 @@ def test_lazy_window_failure_restores_old_version(package, tmp_path):
             assert transaction(target).exists()
             assert (window.ensure_module_loaded('hello-layer') is None) == broken
             assert not transaction(target).exists()
-            assert '1.0.0' in (target/'extension.json').read_text()
+            assert '1.0.0' in (target/'extension.json').read_text(encoding='utf-8')
             assert settings.value('extensions/hello-layer/pref') == 'abc'
         finally:
             window.close()
@@ -163,10 +163,10 @@ def test_replace_unverified_update(package, disabled):
     for version in ['2.0.0', '3.0.0']:
         stage(package(version), lambda *_: True)
         assert not apply_changes()
-        assert version in (target/'extension.json').read_text()
+        assert version in (target/'extension.json').read_text(encoding='utf-8')
         assert (target/'disabled').exists() == disabled
     finish(target, False)
-    assert '1.0.0' in (target/'extension.json').read_text()
+    assert '1.0.0' in (target/'extension.json').read_text(encoding='utf-8')
 
 
 def test_bad_queued_update_preserves_candidate(package):
@@ -176,5 +176,5 @@ def test_bad_queued_update_preserves_candidate(package):
     stage(package('2.0.0'), lambda *_: True)
     (queued(transaction(target))/target.name/'__init__.py').write_text('bad')
     assert apply_changes()
-    assert '1.0.0' in (target/'extension.json').read_text()
+    assert '1.0.0' in (target/'extension.json').read_text(encoding='utf-8')
     assert (transaction(target)/'.trial').exists()
