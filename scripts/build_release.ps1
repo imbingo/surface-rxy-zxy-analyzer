@@ -18,8 +18,8 @@ try {
         throw "Unable to read the application version."
     }
     $Version = $RawVersion.TrimStart("V", "v")
-    if ($Version -notmatch '^\d+\.\d+\.\d+$') {
-        throw "Expected semantic version x.y.z, got '$RawVersion'."
+    if ($Version -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$') {
+        throw "Expected version x.y.z or x.y.z.n, got '$RawVersion'."
     }
     Write-Host "Building Surface Rxy/ZXY Analyzer V$Version" -ForegroundColor Cyan
 

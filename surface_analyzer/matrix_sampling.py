@@ -20,7 +20,9 @@ def pixel_pitch_summary(info):
         sy = '文件元数据' if 'Pitch Y' in fields or 'XY校准' in fields else '用户默认'
         source = f'X:{sx}；Y:{sy}'
     text = f'原始像素 X={float(px):g} / Y={float(py):g} µm/像素（{source}）'
-    stride = info.get('stride_n') if info.get('sample_method_key') == 'stride' else None
+    stride = None
+    if info.get('sample_method_key') == 'stride':
+        stride = info.get('analysis_stride_n') or info.get('stride_n')
     if stride:
         text += f' | 抽样 N={int(stride)}，点间距 X={float(px)*int(stride):g} / Y={float(py)*int(stride):g} µm'
     elif info.get('sampled'):

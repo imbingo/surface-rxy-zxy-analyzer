@@ -37,7 +37,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-adjustment", action="store_true", help="隔离设置运行装调页面自检后退出")
     parser.add_argument("--check-composite", action="store_true", help="隔离设置验证组合任务、子进程与取消后退出")
     parser.add_argument("--check-workspace", action="store_true", help="隔离设置验证派生列、ROI 色标和报告后退出")
-    parser.add_argument("--check-module-extension", metavar="DIR",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--safe-mode', action='store_true', help='本次跳过外部模块与格式扩展')
+    modes.add_argument('--dev-plugin', metavar='DIR', help='加载可信开发模块目录')
+    modes.add_argument('--check-format-extension', metavar='DIR', help='静态检查格式扩展')
+    modes.add_argument("--check-module-extension", metavar="DIR",
                         help="验证并自检可选模块扩展后退出")
     parser.add_argument("--input", help="启动 GUI 后自动载入文件，或作为无界面分析输入")
     parser.add_argument("--recipe", help="无界面执行已导出的单层、膜厚或平行度 Recipe")
@@ -83,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _run_check_module_extension(extension_dir: str, output_json: str | None) -> int:
     from .module_extensions import (
-        API_VERSION, CAPABILITIES, ModuleExtensionRegistry, validate_module_object,
+        API_VERSION, ModuleHost, ModuleExtensionRegistry, validate_module_object,
     )
 
     extension_path = Path(extension_dir).expanduser().resolve()
@@ -104,11 +108,10 @@ def _run_check_module_extension(extension_dir: str, output_json: str | None) -> 
         })
         if entry.get('status') != 'ready':
             raise ValueError(entry.get('status', '扩展清单无效'))
-        host = type('HeadlessModuleHost', (), {
-            'api_version': API_VERSION,
-            'capabilities': CAPABILITIES,
-            'app_version': APP_VERSION,
-        })()
+        if entry['id'] not in ('vig-image', 'generic-plane-fit'):
+            from .plugin_checks import check_imports
+            check_imports(extension_path)
+        host = ModuleHost(None, entry['id'])
         module = registry.load(entry, host)
         if module is None:
             raise ValueError(entry.get('status', '扩展加载失败'))
@@ -237,6 +240,8 @@ def _run_gui(input_path: str | None) -> int:
     from PyQt6.QtWidgets import QApplication, QMessageBox, QSplashScreen
 
     app = QApplication(sys.argv)
+    from .plugin_install import startup
+    startup()
     resource_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
     icon_path = resource_root / "assets" / "SurfaceRxyZxyAnalyzer.png"
     icon = QIcon(str(icon_path)) if icon_path.exists() else QIcon()
@@ -268,24 +273,33 @@ def _run_gui(input_path: str | None) -> int:
         splash.showMessage(
             message, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
             QColor("#526575"))
-        app.processEvents()
+        splash.repaint()
 
+    from .startup_trace import StartupTrace
+    startup = StartupTrace(stage)
     try:
-        stage("正在加载分析模块...")
+        startup.mark("正在加载分析模块...")
         from .app import SurfaceAnalyzerPro
 
-        stage("正在初始化绘图与分析工作区...")
-        window = SurfaceAnalyzerPro()
-        stage("正在恢复导入策略与界面设置...")
+        startup.mark("正在初始化绘图与分析工作区...")
+        window = SurfaceAnalyzerPro(startup_progress=startup.mark)
+        startup.mark("正在恢复导入策略与界面设置...")
+        startup.mark('显示主窗口与首帧绘图')
         window.show()
         if input_path:
             QTimer.singleShot(0, lambda: window.open_workspace_file(input_path))
         splash.finish(window)
         window.statusBar().showMessage(f"{APP_VERSION} 已就绪", 4000)
-        return app.exec()
+        QTimer.singleShot(500, startup.close)
+        try:
+            return app.exec()
+        finally:
+            startup.close()
     except Exception as exc:
+        startup.close(error=exc)
         splash.close()
-        log_dir = Path.home() / "AppData" / "Local" / "SurfaceRxyZxyAnalyzer" / "logs"
+        from .startup_trace import default_log_dir
+        log_dir = default_log_dir()
         try:
             log_dir.mkdir(parents=True, exist_ok=True)
             (log_dir / "startup_error.log").write_text(
@@ -353,6 +367,30 @@ def main(argv: list[str] | None = None) -> int:
             print('[error] 需要同时指定 --headless --recipe', file=sys.stderr)
             return EXIT_ARGUMENT
         return _run_recipe(args)
+    if args.check_format_extension:
+        from .format_extensions import FormatRegistry
+        from .plugin_checks import check_imports
+        path = Path(args.check_format_extension).resolve()
+        try:
+            entry = next((e for e in FormatRegistry(path.parent).entries()
+                          if e['path'].resolve() == path), None)
+            if not entry or entry['status'] != 'ready':
+                raise ValueError(entry['status'] if entry else '未找到格式扩展清单')
+            check_imports(path)
+            payload = dict(ok=True, id=entry['id'], static_only=True)
+        except Exception as exc:
+            payload = dict(ok=False, error=str(exc))
+        text = json.dumps(payload, ensure_ascii=False)
+        if args.output_json:
+            output = Path(args.output_json)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(text, encoding='utf8')
+        else:
+            print(text)
+        return EXIT_OK if payload['ok'] else EXIT_ANALYSIS
+    if args.safe_mode:
+        import os
+        os.environ['SURFACE_SAFE_MODE'] = '1'
     activate()
     if args.composite_worker:
         from .composite_runner import child_main
@@ -390,4 +428,10 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_OK
     if args.headless:
         return _run_headless(args)
+    import os
+    if args.dev_plugin:
+        result = _run_check_module_extension(args.dev_plugin, args.output_json)
+        if result:
+            return result
+        os.environ['SURFACE_DEV_MODULE'] = str(Path(args.dev_plugin).resolve())
     return _run_gui(args.input)

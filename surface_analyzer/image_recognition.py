@@ -50,7 +50,7 @@ def native_image(overlay,cancel=None,deadline=None):
         import zipfile
         with zipfile.ZipFile(path) as archive:
             member=archive.getinfo(overlay.notes)
-            if member.file_size>MAX_PIXELS*3:raise ValueError('PLUX 光学层超过像素上限')
+            from .readers.plux import validate_shape, blocks
             import xml.etree.ElementTree as ET
             index=next((e for e in archive.infolist() if e.filename.replace('\\','/').removeprefix('./').casefold()=='index.xml'),None)
             if index is None or index.file_size>8*1024*1024:raise ValueError('PLUX 光学标头无效')
@@ -58,8 +58,40 @@ def native_image(overlay,cancel=None,deadline=None):
             if b'<!DOCTYPE' in xml.upper() or b'<!ENTITY' in xml.upper():raise ValueError('PLUX 不支持外部实体')
             root=ET.fromstring(xml)
             for e in root.iter():e.tag=e.tag.split('}')[-1]
-            g=root.find('GENERAL');w=int(g.findtext('IMAGE_SIZE_X'));h=int(g.findtext('IMAGE_SIZE_Y'))
-            if not 0<h*w<=MAX_PIXELS or member.file_size!=h*w*3:raise ValueError('PLUX 原始光学层尺寸不符')
+            g=root.find('GENERAL')
+            if g is None:
+                raise ValueError('PLUX 缺少 GENERAL 元数据')
+            w=int(g.findtext('IMAGE_SIZE_X') or '0')
+            h=int(g.findtext('IMAGE_SIZE_Y') or '0')
+            validate_shape(w,h)
+            if member.file_size!=h*w*3:raise ValueError('PLUX 原始光学层尺寸不符')
+            if h*w > MAX_PIXELS:
+                class NativeRGB:
+                    shape = (h,w,3)
+
+                    def __getitem__(self, key):
+                        if not isinstance(key, tuple) or len(key) != 2 or not all(
+                                isinstance(k, slice) and k.step in (None, 1) for k in key):
+                            raise IndexError('PLUX 原图仅支持二维单位步长切片')
+                        first, last, _ = key[0].indices(h)
+                        left, right, _ = key[1].indices(w)
+                        rows, cols = max(0, last-first), max(0, right-left)
+                        if rows * cols > MAX_PATCH:
+                            raise ValueError('请缩小 PLUX 搜索框')
+                        patch = np.empty((rows, cols, 3), np.uint8)
+                        if not patch.size:
+                            return patch
+                        def check():
+                            _check(cancel,deadline,'分块读取 PLUX 原图搜索框')
+                        for start, block in blocks(archive,member,w,h,3,check):
+                            lo,hi = max(start,first),min(start+len(block),last)
+                            if hi>lo:
+                                patch[lo-first:hi-first] = block[lo-start:hi-start,left:right]
+                            if hi>=last:
+                                break
+                        return patch
+                yield NativeRGB()
+                return
             raw=bytearray(member.file_size);offset=0
             with archive.open(member) as f:
                 while offset<len(raw):

@@ -202,6 +202,9 @@ class ROIToolsMixin:
         buttons.accepted.connect(accept);dialog.exec()
 
     def open_rz_dialog(self):
+        from .matrix_panel import blocked
+        if blocked(self):
+            return
         if self.df_raw is None or self._roi_task_busy():self._show_status('请先载入数据并等待当前任务结束。',5000);return
         existing=getattr(self,'_rz_dialog',None)
         if existing is not None:existing.raise_();return

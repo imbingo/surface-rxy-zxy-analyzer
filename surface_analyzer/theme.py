@@ -151,6 +151,7 @@ QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox {{ background: {FIELD}; border-co
 QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{ background: {PANEL}; color: {DISABLED}; }}
 QPushButton:disabled {{ color: {DISABLED}; border-color: {DIVIDER}; }}
 QTabBar::tab:selected {{ background: {SELECTED}; color: {TEXT}; }}
+#fitColorTabs::tab:selected {{ background: {SELECTED}; color: {TEXT}; }}
 #workflowTabBar::tab:selected {{ background: transparent; color: {TEXT}; border-bottom: 2px solid {PRIMARY}; }}
 #accentBtn, #exportMenu {{ background: {PRIMARY}; color: {PRIMARY_TEXT}; border: none; }}
 #accentBtn:hover, #exportMenu:hover {{ background: #ffffff; color: {PRIMARY_TEXT}; }}
@@ -420,13 +421,25 @@ class ThemeManager(QObject):
         self.windows = weakref.WeakSet()
         self._light_palette = light_palette(app.palette())
         self._light_app_qss = app.styleSheet()
-        self._indicator_dir = tempfile.TemporaryDirectory(prefix='surface-indicators-')
-        self._indicator_qss = {mode: indicator_stylesheet(self._indicator_dir.name, mode)
-                               for mode in ('light', 'dark')}
+        self._indicator_dir = None
+        self._indicator_qss = {}
         self._busy = False
         hints = QGuiApplication.styleHints()
         if hasattr(hints, "colorSchemeChanged"):
             hints.colorSchemeChanged.connect(self._on_system_scheme)
+
+    def _get_indicator_qss(self, mode):
+        if self._indicator_dir is not None and not Path(self._indicator_dir.name).is_dir():
+            self._indicator_dir = None
+            self._indicator_qss.clear()
+        if mode not in self._indicator_qss:
+            try:
+                if self._indicator_dir is None:
+                    self._indicator_dir = tempfile.TemporaryDirectory(prefix='surface-indicators-')
+                self._indicator_qss[mode] = indicator_stylesheet(self._indicator_dir.name, mode)
+            except OSError:
+                self._indicator_qss[mode] = ""
+        return self._indicator_qss[mode]
 
     def _on_system_scheme(self, *_):
         if self.preference == "system":
@@ -438,9 +451,25 @@ class ThemeManager(QObject):
         scheme = hints.colorScheme() if hasattr(hints, "colorScheme") else None
         return "dark" if scheme == Qt.ColorScheme.Dark else "light"
 
-    def register(self, window):
+    def register(self, window, *, apply=True):
         self.windows.add(window)
-        self._sync(window)
+        if apply:
+            self._sync(window)
+
+    def prepare_app_style(self, preference):
+        """Apply application palette and stylesheet before building child widgets."""
+        preference = preference if preference in THEME_MODES else "light"
+        mode = self.system_mode() if preference == "system" else preference
+        target_qss = (self._light_app_qss + (DARK_APP_QSS if mode == "dark" else LIGHT_POPUP_QSS)
+                      + self._get_indicator_qss(mode))
+        self._busy = True
+        try:
+            self.app.setPalette(dark_palette(self._light_palette) if mode == "dark" else self._light_palette)
+            if self.app.styleSheet() != target_qss:
+                self.app.setStyleSheet(target_qss)
+        finally:
+            self._busy = False
+        return mode
 
     def set_preference(self, preference):
         global _mode
@@ -453,9 +482,17 @@ class ThemeManager(QObject):
             self.app.installEventFilter(self)
         else:
             self.app.removeEventFilter(self)
-        self.app.setPalette(dark_palette(self._light_palette) if mode == "dark" else self._light_palette)
-        self.app.setStyleSheet(self._light_app_qss + (DARK_APP_QSS if mode == "dark" else LIGHT_POPUP_QSS)
-                              + self._indicator_qss[mode])
+        # Global repolish emits StyleChange for each child. Do not rewrite
+        # child styles from the filter while Qt is still applying the parent.
+        target_qss = (self._light_app_qss + (DARK_APP_QSS if mode == "dark" else LIGHT_POPUP_QSS)
+                      + self._get_indicator_qss(mode))
+        self._busy = True
+        try:
+            self.app.setPalette(dark_palette(self._light_palette) if mode == "dark" else self._light_palette)
+            if self.app.styleSheet() != target_qss:
+                self.app.setStyleSheet(target_qss)
+        finally:
+            self._busy = False
         widgets = self.app.allWidgets()
         for widget in widgets:
             self._sync(widget)

@@ -8,6 +8,9 @@ from ..analysis_core import AnalysisCore
 
 class AnalysisMixin(AnalysisCore):
     def _current_xyz_selection_record(self, *, allow_height_matrix=False, allow_processed=False, min_points=3):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            raise ValueError(NOTICE)
         if self._task_thread is not None or self._pending_sigma_reanalysis:
             raise ValueError('请等待主控后台处理结束后再写入。')
         info = self.import_info

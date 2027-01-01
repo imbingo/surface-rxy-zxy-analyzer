@@ -182,14 +182,20 @@ class ReportingMixin:
             lines.append(sigma_line)
         spatial = info.get('spatial_gaussian') or {}
         if spatial:
+            from ..spatial_evaluation import FACTOR
             lines.append(
                 f"空间高斯低通: σ={float(spatial.get('sigma_mm', 0.0)):.4g} mm | "
+                f"等效截止波长={float(spatial.get('sigma_mm', 0.0))/FACTOR:.6g} mm | "
                 f"作用半径={float(spatial.get('support_radius_mm', 0.0)):.4g} mm | "
                 f"{spatial.get('method', '--')} | 不补孔 | "
                 f"Z变化RMS={float(spatial.get('rms_change_um', 0.0)):.3f} µm")
         return lines
 
     def export_report_image(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         """导出当前测量的报告图（与批量处理同款：主页面全部信息 + 四视图）。
         使用简短默认文件名，完整来源保留在报告内容中。"""
         if not self._current_result_exportable():
@@ -221,6 +227,9 @@ class ReportingMixin:
             QMessageBox.critical(self, "导出失败", str(e))
 
     def _render_current_single_report(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            raise ValueError(NOTICE)
         self._ensure_all_high_order_models()
         tx, ty, tz = self.get_final_transformed_data(self.df_raw)
         raw_tz = tz
@@ -260,6 +269,9 @@ class ReportingMixin:
         return fig
 
     def save_file(self):
+        from ..matrix_panel import blocked
+        if blocked(self):
+            return
         if self.df_raw is None or self.active_idx is None: return
         if not self._current_result_exportable():
             return

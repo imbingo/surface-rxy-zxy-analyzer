@@ -97,6 +97,7 @@ def test_read_group_resolves_temp_root_and_captures_edits(main_window, tmp_path,
     w._workspace_files = [WorkspaceFile(link_dir / rel_member, None, fingerprint(entries[0].path))]
     w._workspace_active = 0
     w.transform_pipeline = ['ROT180']
+    monkeypatch.setattr('tempfile.gettempdir', lambda: str(link_dir))
     w._capture_workspace_file()
     assert w._workspace_files[0].recipe is not None
     assert w._workspace_files[0].recipe['transform_pipeline'] == ['ROT180']
@@ -117,6 +118,8 @@ def test_render_workspace_attachments_isolates_per_entry_state(main_window, tmp_
     custom_recipe['single_metrics'] = deepcopy(w._single_metric_config())
     custom_recipe['single_metrics']['visible'] = ['mean_z', 'std3', 'rx', 'ry']
     custom_recipe['single_metrics']['limits']['pv'] = 0.123
+    # Report attachments use the host's current profile across files.
+    w.set_single_metric_config({'visible':['pv','rms'], 'limits':{'pv':0.456}})
 
     entries = [
         WorkspaceFile(f1.resolve(), custom_recipe, fingerprint(f1)),
@@ -127,10 +130,11 @@ def test_render_workspace_attachments_isolates_per_entry_state(main_window, tmp_
     updated, _ = w._render_workspace_attachments(
         entries, out_dir, reports=False, summary=True, report_progress=lambda *_: None)
     assert updated[0].recipe['display']['color_scale_mode'] == 'global'
-    assert updated[0].recipe['single_metrics']['visible'] == ['mean_z', 'rx', 'ry', 'std3']
-    assert updated[0].recipe['single_metrics']['limits']['pv'] == pytest.approx(0.123)
     assert updated[1].recipe['display']['color_scale_mode'] == 'auto'
-    assert updated[1].recipe['single_metrics']['limits']['pv'] is None
+    for entry in updated:
+        assert entry.recipe['single_metrics']['visible'] == ['pv', 'rms']
+        assert entry.recipe['single_metrics']['limits']['pv'] == pytest.approx(0.456)
+    assert custom_recipe['single_metrics']['limits']['pv'] == pytest.approx(0.123)
 
 
 def test_spatial_gaussian_over_250k_defers_cleanly_during_active_task(main_window):
@@ -346,3 +350,27 @@ def test_generic_plane_fit_163_ux_and_isolation_fixes(tmp_path, monkeypatch):
         w.deleteLater()
         app.processEvents()
 
+
+
+def test_preverified_commit_no_ui_resolve(main_window, tmp_path, monkeypatch):
+    import threading
+    app, w = main_window
+    for invalid in ('~', '~/', '~' + chr(92), ' ~notarealaccount/test.csv'):
+        assert w._sanitize_recent_path(invalid) is None
+        assert not w.open_workspace_file(invalid)
+        assert not w.load_path(invalid)
+    path = (tmp_path / 'probe.csv').resolve()
+    path.write_text('X,Y,Z\n0,0,1\n0,1,2\n1,0,2\n1,1,3\n')
+    fp = fingerprint(path)
+    calls = []
+    for name in ('resolve', 'stat', 'is_file', 'exists'):
+        original = getattr(Path, name)
+        def guard(self, *args, _fn=original, **kwargs):
+            if self == path and threading.current_thread() is threading.main_thread():
+                calls.append(_fn.__name__)
+            return _fn(self, *args, **kwargs)
+        monkeypatch.setattr(Path, name, guard)
+    assert w.open_workspace_file(path, _preverified_fingerprint=fp)
+    _wait(app, w)
+    assert w.df_raw is not None
+    assert not calls

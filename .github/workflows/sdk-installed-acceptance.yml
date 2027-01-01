@@ -1,0 +1,77 @@
+name: Installed SDK acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Windows release run with candidate artifact
+        required: true
+        default: '53060877101'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install PyQt6 numpy openpyxl matplotlib
+      - name: Build SDK delivery and prepare external workspace
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run watch '${{ inputs.build_run }}' --repo $env:GITHUB_REPOSITORY --interval 30 --exit-status
+          if ($LASTEXITCODE) { throw 'Release acceptance failed' }
+          gh run download '${{ inputs.build_run }}' --repo $env:GITHUB_REPOSITORY --name candidate --dir "$env:RUNNER_TEMP/candidate"
+          if ($LASTEXITCODE) { throw 'Candidate unavailable' }
+          python sdk/build.py
+          $qa = "$env:RUNNER_TEMP/sdk-independent"
+          New-Item -ItemType Directory -Force $qa | Out-Null
+          Copy-Item Surface-Plugin-SDK.zip $qa
+          python scripts/sdk_exe_probe.py "$qa/development"
+          $setup = @(Get-ChildItem "$env:RUNNER_TEMP/candidate" -Recurse -Filter 'SurfaceRxyZxyAnalyzer_Setup_*.exe')
+          if ($setup.Count -ne 1) { throw 'Expected one installer' }
+          $install = "$qa/app"
+          $p=Start-Process $setup[0].FullName -ArgumentList @('/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS',"/DIR=`"$install`"") -PassThru -Wait
+          if ($p.ExitCode) { throw 'Installation failed' }
+          "QA_ROOT=$qa" >> $env:GITHUB_ENV
+          "QA_EXE=$install/SurfaceRxyZxyAnalyzer.exe" >> $env:GITHUB_ENV
+      - name: Independent SDK and installed EXE at 125 and 150 percent
+        shell: pwsh
+        run: |
+          Set-Location $env:QA_ROOT
+          $env:PYTHONPATH=''
+          $env:SURFACE_ANALYZER_PROFILE_ROOT="$env:QA_ROOT/profile"
+          Expand-Archive Surface-Plugin-SDK.zip sdk
+          python -I sdk/tool.py new sample-plugin
+          if ($LASTEXITCODE) { throw 'Create failed' }
+          python -I sdk/tool.py smoke sample-plugin
+          if ($LASTEXITCODE) { throw 'Mock failed' }
+          python -I sdk/tool.py pack sample-plugin
+          if ($LASTEXITCODE) { throw 'Pack failed' }
+          python -I sdk/tool.py smoke sdk/examples/quadratic-modes
+          if ($LASTEXITCODE) { throw 'Example failed' }
+          foreach ($scale in @('1.25','1.5')) {
+            $env:QT_SCALE_FACTOR=$scale
+            $env:QT_QPA_PLATFORM='windows'
+            $folder="$env:QA_ROOT/dpi-$scale"
+            New-Item -ItemType Directory -Force $folder | Out-Null
+            Set-Location $folder
+            $plugin="$env:QA_ROOT/development/exe-probe"
+            $p=Start-Process $env:QA_EXE -ArgumentList @('--dev-plugin',"`"$plugin`"",'--output-json',"`"$folder/check.json`"") -PassThru
+            if (!$p.WaitForExit(180000)) { Stop-Process -Id $p.Id; throw 'EXE probe timed out' }
+            $report=Get-Content probe.json -Raw | ConvertFrom-Json
+            if (!$report.ok -or [math]::Abs($report.ratio-[double]$scale) -gt 0.01) { throw 'Frozen probe or DPI mismatch' }
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SDK-installed-acceptance
+          path: |
+            ${{ env.QA_ROOT }}/dpi-*/*.png
+            ${{ env.QA_ROOT }}/dpi-*/*.json
+            ${{ env.QA_ROOT }}/*.zip

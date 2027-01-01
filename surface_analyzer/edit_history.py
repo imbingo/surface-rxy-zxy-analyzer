@@ -29,7 +29,7 @@ def history_input_boundary(function):
             window._history_loading-=1
             if not window._history_loading and window.df_raw is not before:
                 window._history_df_id=None
-                window._history_sync(record=False)
+                window._history_sync(record=False, input_stamp=kwargs.get('_history_stamp'))
     return wrapped
 
 
@@ -75,7 +75,7 @@ class ProcessingHistoryMixin:
             '处理历史最多每文件 32 步，共享 64 MiB 预算；超限淘汰最早历史。\n'
             '历史仅在本次会话保留；重新载入 Recipe、重置工作区会清空当前历史。')
 
-    def _history_sync(self,record=True):
+    def _history_sync(self,record=True, *, input_stamp=None):
         if (getattr(self,'_history_restoring',False) or self.df_raw is None
                 or getattr(self,'_automation_mode',False) or getattr(self,'_history_loading',0)):return
         current=state(self)
@@ -83,10 +83,13 @@ class ProcessingHistoryMixin:
         if getattr(self,'_history_df_id',None)!=id(self.df_raw):
             recipe=self._workspace_file_recipe()
             path=self.import_info.get('source_path')
-            try:
-                stat=Path(path).stat() if path else None
-                stamp=(stat.st_size,stat.st_mtime_ns) if stat else None
-            except OSError:stamp=None
+            stamp = input_stamp
+            if stamp is None and path:
+                try:
+                    stat = Path(path).stat()
+                    stamp = (stat.st_size, stat.st_mtime_ns)
+                except OSError:
+                    pass
             inputs={k:recipe.get(k) for k in ('input','units','column_mapping','large_file','derived_columns','worksheet')}
             signature=hashlib.sha256()
             for chunk in json.JSONEncoder(sort_keys=True,default=str).iterencode(inputs):
@@ -213,6 +216,11 @@ class ProcessingKeys(QObject):
         QApplication.instance().installEventFilter(self)
 
     def eventFilter(self,obj,event):
+        if ((event.type() == QEvent.Type.KeyRelease and event.key() == Qt.Key.Key_Control)
+                or (event.type() == QEvent.Type.WindowDeactivate and obj is self.window)):
+            if not self.window.btn_point_query.isChecked():
+                self.window._clear_projection_hover(draw=True)
+            return False
         if event.type() not in (QEvent.Type.KeyPress,QEvent.Type.ShortcutOverride):return False
         w=self.window;app=QApplication.instance()
         if app.activeWindow() is not w:return False

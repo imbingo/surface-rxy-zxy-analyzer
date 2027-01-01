@@ -994,6 +994,10 @@ class ROIMixin(ManualRegions):
             self.update_plots_only()
 
     def set_delete_selection_mode(self, show_message=True):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         self.selection_mode = 'delete'
         if hasattr(self, 'btn_smart_gate'):
             self.btn_smart_gate.blockSignals(True)
@@ -1847,6 +1851,13 @@ class ROIMixin(ManualRegions):
             action.setToolTip("清空全部 ROI，恢复全范围分析")
         if not selected and self.manual_delete_operations:
             menu.addAction("撤销删点", self.undo_manual_deletion)
+        if not selected and getattr(self, '_point_selection_ready', False):
+            for module in getattr(self, '_extension_modules', ()):
+                if module.key == 'generic-plane-fit' and hasattr(module, 'send_current'):
+                    send = menu.addMenu('发送当前有效点到通用三维拟合')
+                    for kind in ('平面', '直线', '圆', '球', '点（已有坐标）', '测点集'):
+                        send.addAction(kind, lambda checked=False, k=kind, m=module: m.send_current(k))
+                    break
         return menu
 
     def _show_selection_context_menu(self):
@@ -1926,6 +1937,10 @@ class ROIMixin(ManualRegions):
             self.selectors.append(sel)
 
     def apply_manual_deletion(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         if self.temp_selected_mask is None or self.temp_selected_mask.sum() == 0: return
         if (self.manual_mask & ~self.temp_selected_mask).sum() < 1:
             QMessageBox.warning(self, "无法删除", "删除后将没有有效测点，已取消本次删除。")

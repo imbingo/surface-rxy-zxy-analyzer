@@ -20,8 +20,8 @@ def coordinates(dataset):
         row,col,w,h=(int(c[k]) for k in ('RowStart','ColumnStart','Width','Height'))
     except (KeyError,ValueError,IndexError,TypeError) as exc:
         raise ValueError('DATX 缺少有效的像素坐标属性') from exc
-    if dataset.ndim!=2 or dataset.shape!=(h,w) or min(h,w)<1 or h*w>64_000_000:
-        raise ValueError('DATX 矩阵尺寸与坐标属性不一致或超过 6400 万像素')
+    if dataset.ndim!=2 or dataset.shape!=(h,w) or min(h,w)<1:
+        raise ValueError('DATX 矩阵尺寸与坐标属性不一致')
     return row,col,w,h
 
 
@@ -80,6 +80,9 @@ def read(path,context):
         elif unit in ('Meters','Microns','Millimeters'):
             factor={'Meters':1000.,'Microns':.001,'Millimeters':1.}[unit]
         else:raise ValueError('DATX 高度单位尚未支持：'+unit)
+        from .plux import validate_shape, check_budget
+        validate_shape(w,h)
+        check_budget(w,h,w*h,8)
         z=np.empty((h,w),dtype=np.float64)
         rows=max(1,min(256,1_000_000//w))
         for start in range(0,h,rows):
@@ -102,6 +105,7 @@ def read(path,context):
             d=candidates[0]
             try:
                 ir,ic,iw,ih=coordinates(d)
+                validate_shape(iw,ih)
                 if str(scalar(d.attrs['Unit']))!='Counts':raise ValueError('强度单位不是 Counts')
                 invalid=float(scalar(d.attrs['No Data']))
                 stride=max(1,int(np.ceil(max(ih,iw)/2048)))
@@ -116,7 +120,7 @@ def read(path,context):
                 source=d.name
             except (KeyError,ValueError,OSError) as exc:notes.append('强度图未载入：'+str(exc))
         elif candidates:notes.append('存在多张同组强度图，未自动猜选')
-        return dict(kind='height_matrix',units='mm',z=z,pitch_x_mm=pitch,pitch_y_mm=pitch,
+        return dict(kind='height_matrix',layer_id=surface.name.rsplit('/',1)[-1],units='mm',z=z,pitch_x_mm=pitch,pitch_y_mm=pitch,
             origin_xy_mm=[col*pitch,row*pitch],optical_image=image,optical_extent=extent,
             optical_image_source=source,metadata=metadata,
             notes='DATX 原始像素坐标；Fringes 不再除 ASC 相位编码分辨率。'+'；'.join(notes))

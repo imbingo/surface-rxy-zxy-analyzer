@@ -41,6 +41,10 @@ from ..judgment import judgment_summary
 
 class ParallelismMixin:
     def _current_parallel_record(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         if getattr(self,'_task_thread',None) is not None or getattr(self,'_pending_sigma_reanalysis',False):
             QMessageBox.warning(self,'单层处理尚未完成','请等待滤波或后台任务完成后再写入平行度数据槽。')
             return None

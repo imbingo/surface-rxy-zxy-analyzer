@@ -9,7 +9,7 @@ from .analysis_core import AnalysisCore
 from .polynomial import evaluate_polynomial_surface, fit_polynomial_surface
 
 SINGLE_ITEMS = (
-    ('mean_z', 'Mean Z', 'mm'), ('pv', 'PV', 'µm'),
+    ('mean_z', 'Mean Z', 'mm'), ('pv', 'PV', 'µm'), ('rms','RMS','µm'),
     ('ttv', 'TTV·Z极差', 'µm'), ('rx', '|Rx|', 'µrad'),
     ('ry', '|Ry|', 'µrad'), ('std3', '3σ', 'µm'),
 )

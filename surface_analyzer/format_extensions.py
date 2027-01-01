@@ -27,9 +27,10 @@ def extension_root():
 
 def _version(value):
     parts = str(value).lstrip('Vv').split('.')
-    if len(parts) != 3 or not all(p.isdigit() for p in parts):
-        raise ValueError('扩展版本必须为 x.y.z')
-    return tuple(map(int, parts))
+    if len(parts) not in (3, 4) or not all(p.isdigit() for p in parts):
+        raise ValueError('版本号必须为 x.y.z 或 x.y.z.n')
+    nums = tuple(map(int, parts))
+    return nums if len(nums) == 4 else (*nums, 0)
 
 
 @dataclass
@@ -82,8 +83,11 @@ class FormatRegistry:
     def __init__(self, root=None, app_version=APP_VERSION):
         self.root = Path(root) if root is not None else extension_root()
         self.app_version = app_version
+        self.default_root = root is None
 
     def entries(self):
+        if self.default_root and os.getenv('SURFACE_SAFE_MODE') == '1':
+            return []
         entries = []
         for path in sorted(self.root.glob('*/extension.json')):
             item = {'id': path.parent.name, 'name': path.parent.name,
@@ -108,6 +112,8 @@ class FormatRegistry:
                 module_path = (path.parent / manifest['entrypoint']).resolve()
                 if not module_path.is_relative_to(path.parent.resolve()) or module_path.suffix != '.py' or not module_path.is_file():
                     raise ValueError('扩展入口路径无效')
+                if {'path', 'status', 'module_path'}.intersection(manifest):
+                    raise ValueError('扩展清单包含内部字段')
                 item.update(manifest)
                 item['module_path'] = module_path
                 if (path.parent / 'disabled').exists():
@@ -133,7 +139,15 @@ class FormatRegistry:
         spec = importlib.util.spec_from_file_location(
             '_surface_format_' + entry['id'].replace('-', '_'), entry['module_path'])
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        from .plugin_install import finish
+        try:
+            spec.loader.exec_module(module)
+            if not callable(getattr(module, 'read', None)):
+                raise ValueError('格式扩展缺少 read')
+        except Exception:
+            finish(entry['path'], False)
+            raise
+        finish(entry['path'], True)
         result = validate_result(module.read(Path(path), context))
         context.check_cancel()
         return result

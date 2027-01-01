@@ -1,0 +1,26 @@
+{
+  "type": "module",
+  "id": "quadratic-modes",
+  "name": "二阶面型模态分析",
+  "version": "1.0.0",
+  "api_version": 1,
+  "minimum_app_version": "5.2.0.2",
+  "entrypoint": "__init__.py",
+  "author": "Surface SDK",
+  "description": "分析 Bow、Saddle 和二阶新增解释率，追加样品并导出",
+  "required_capabilities": [
+    "polynomial_fit_v1",
+    "processed_layer_v1"
+  ],
+  "dependencies": [
+    "PyQt6",
+    "openpyxl"
+  ],
+  "lazy_load": true,
+  "category": "面型分析",
+  "keywords": [
+    "XYZ",
+    "Bow"
+  ],
+  "icon": "icon.png"
+}

@@ -36,7 +36,8 @@ class XYRasterController(QObject):
         self.poll = QTimer(self)
         self.poll.setInterval(25)
         self.poll.timeout.connect(self.finish)
-        self.ax.figure.canvas.mpl_connect('resize_event', self.request)
+        self._closed = False
+        self._resize_id = self.ax.figure.canvas.mpl_connect('resize_event', self.request)
         self.callbacks = []
 
     def reset(self):
@@ -73,6 +74,8 @@ class XYRasterController(QObject):
         self.request()
 
     def request(self, *args):
+        if self._closed:
+            return
         if self.source is None or self.applying:
             return
         self.generation += 1
@@ -99,6 +102,8 @@ class XYRasterController(QObject):
                 self.owner.canvas.focused_view == 'XY', tuple(self.z_limits), self.cmap)
 
     def start(self):
+        if self._closed:
+            return
         if self.source is None:
             return
         if self.future is not None:
@@ -117,6 +122,8 @@ class XYRasterController(QObject):
         self.poll.start()
 
     def finish(self):
+        if self._closed:
+            return
         if self.future is None or not self.future.done():
             return
         future, self.future = self.future, None
@@ -207,6 +214,15 @@ class XYRasterController(QObject):
         self.applying = False
 
     def shutdown(self):
+        if self._closed:
+            return
+        self._closed = True
+        self.ax.figure.canvas.mpl_disconnect(self._resize_id)
         self.reset()
         self.poll.stop()
+        future, self.future = self.future, None
         self.executor.shutdown(wait=False, cancel_futures=True)
+        if future is not None:
+            from concurrent.futures import wait
+            if not future.cancelled():
+                wait([future], timeout=0.25)

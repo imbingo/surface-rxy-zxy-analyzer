@@ -30,3 +30,5 @@
 例如用户说“Zygo 能显示但加不了平面”。先在 `mixins/data_io.py` 查输入语义、点距和映射，再跟到 `module_extensions.py` 的快照接口、`mixins/analysis.py` 的准入条件和 `generic_fit/module.py` 的 `add_current`。比较写入前后 XYZ 数组，不能只看按钮可用。
 
 扩展开发先查[格式扩展接口](FORMAT_EXTENSION_API.md)和[模块扩展接口](MODULE_EXTENSION_API.md)。通用三维拟合从 V5.1.9 起内置，优先查 `generic_fit/`。构建、选择测试和验收命令统一维护在[维护与发布](MAINTENANCE.md)。
+
+[空间滤波评估](SPATIAL_EVALUATION.md)使用 `surface_analyzer/spatial_dialog.py` 和 `surface_analyzer/spatial_evaluation.py`，回归见 `tests/test_spatial_evaluation.py`。

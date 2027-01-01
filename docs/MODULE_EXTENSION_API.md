@@ -120,3 +120,80 @@ apply. Source and applied offsets are included in result provenance.
 The linked in-memory snapshots are for interactive use until composite Recipe
 can replay their alignment. Earlier hosts without the snapshot API continue
 to support individually written slots.
+
+## Plugin SDK draft 1 · AG review 8258490604
+
+Implemented in source, Windows EXE validation pending. Gate calls on
+`polynomial_fit_v1`. Use `host.TaskCancelled` for cooperative cancellation.
+`host.fit_polynomial(x, y, z, order)` accepts equal-length finite 1-D arrays
+in mm in one current frame. Use the same active points for orders 1–3.
+Insufficient, rank-deficient or unstable input raises ValueError.
+The returned dict includes powers (i,j) and coefficients for
+u=(X-x_center)/x_scale and v=(Y-y_center)/y_scale in matching order.
+physical_coefficients[(i,j)] multiplies X^i Y^j, centered_coefficients[(i,j)]
+multiplies (X-x_center)^i (Y-y_center)^j. Both yield Z in mm. Multiply
+quadratic terms by 1000 for µm/mm². Prefer host.evaluate_polynomial(model,x,y)
+on paired vectors to avoid cancellation. Residual is observed minus predicted
+Z, residual_rms_um and residual_pv_um are vertical, not plane-normal.
+r_squared uses variation about the mean. Incremental quadratic explanation
+uses 1-SSE2/SSE1 with identical points and is undefined near zero SSE1.
+
+### Frozen requirements for subsequent slices (not implemented here)
+
+* Standard plugins use relative imports and approved runtime packages only.
+  AST checks for both extension types, --dev-plugin and JSON diagnostics
+  in the windowed EXE are release gates. Test with no source or PYTHONPATH.
+* Lazy modules declare lazy_load, name, category, keywords and a contained
+  PNG/SVG icon. Discovery reads metadata only. Route all entry points via
+  ensure_module_loaded(id). Legacy packages remain eager. Reserve single,
+  gap, parallel, generic-plane-fit and aliases thickness and parallelism.
+* New archives specify type module or format. Keep builtin, installer,
+  manual and zip ownership separate. Hash inventories verify integrity only.
+  Stage outside discovery on the same volume, journal, switch before loading
+  at restart, retain backup until first successful activation, restore on
+  failure. Require --safe-mode and crash marker recovery. No sandbox claims.
+
+### Round 2 preview
+The CLI checker now passes ModuleHost without a live window. Factories may
+bind methods and call the numerical API but must defer UI and data access.
+processed_layer_v1 adds processed_layer_snapshot() using the current layer's
+active indices and analysis Z, returning read-only XYZ in mm. Compact native
+matrices remain unsupported. Models include sse_mm2 and point_count and
+read-only normalized coefficients. See sdk/API_REFERENCE.md and run
+python sdk/build.py to assemble the offline tools including the static checker.
+The check is a compatibility lint, never a security boundary.
+
+### Round 3 preview
+ModuleHost.data_revision is a session-local (data, analysis) tuple, also captured
+by processed_layer_snapshot. Reject stale callbacks on the UI thread.
+See sdk/QUICK_START.md for CLI modes. Modules with lazy_load=true require
+category, keywords and a relative PNG/SVG icon. module_picker.py searches
+metadata and pins IDs. ensure_module_loaded(key) resolves the live tab on
+first activation. Legacy modules still load at startup. The static import
+check is not a sandbox. Run tests/test_sdk_contract.py with extension tests.
+
+### Round 4 preview
+The GUI stages trusted single-root ZIP packages with checksums.json (SHA-256
+of every other file keyed by package-relative name), explicit module or
+format type, <=512 entries, <=32 MiB total expanded, <=200:1 per entry.
+Dependencies are top-level import names. Close all instances before restart.
+External installers and manual directories are not ZIP-managed.
+plugin_install.py keeps the per-package transaction under the profile,
+outside discovery. The GUI switches directories before building the main
+window. A module commits after UI construction, a reader after import and
+checking its read callable. A reader data error does not roll back code.
+Lazy or disabled updates retain the backup until activated. Ordinary module
+load failures restore the settings namespace and prior directory. Reopen
+the application to refresh the registry. A GUI module crash marker offers
+a safe startup on the next launch. Settings backup is in memory only and
+cannot undo a process crash or arbitrary plugin file writes. Concurrent
+process changes, power-loss recovery and Windows file locks need real-host
+validation. Run tests/test_plugin_install.py plus SDK, theme and extension
+tests. Shipped SDK icons use PNG to avoid depending on an SVG image plugin.
+
+### Round 5 · pending activation
+Disabled and unopened extensions may be removed before first activation.
+A newer update can also be queued. At restart the queued payload is verified
+before replacing the candidate. A failed new version restores the last
+successfully activated version, if one exists. Archive extraction checks both
+declared sizes and actual bytes in 64 KiB chunks. See tests/test_plugin_install.py.

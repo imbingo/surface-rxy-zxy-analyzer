@@ -10,34 +10,46 @@ from ..judgment import (
     normalize_judgment_spec,
 )
 
-JUDGMENT_SETTINGS_KEY = "judgment/spec"
+JUDGMENT_SETTINGS_KEY = "judgment/profile_v1"
 
 
 class JudgmentMixin:
+    def _saved_limits(self):
+        try:
+            profile = json.loads(self.settings.value(JUDGMENT_SETTINGS_KEY, '{}'))
+            return profile if isinstance(profile, dict) else {}
+        except (TypeError, ValueError, AttributeError):
+            return {}
+
+    def _save_limits(self):
+        profile = dict(judgment=self._judgment_spec(), single=self._single_metric_config())
+        self.settings.setValue(JUDGMENT_SETTINGS_KEY, json.dumps(profile))
+        self.settings.sync()
+
     def _judgment_spec(self):
         spec = getattr(self, 'judgment_spec', None)
         if spec is None:
-            # Startup is deliberately blank, regardless of the previous session.
-            spec = normalize_judgment_spec({})
+            spec = normalize_judgment_spec(self._saved_limits().get('judgment'))
             self.judgment_spec = spec
         return spec
 
     def set_judgment_spec(self, spec, persist=True, update_single=True):
         self.judgment_spec = normalize_judgment_spec(spec)
-        if persist and getattr(self, 'settings', None) is not None:
-            self.settings.setValue(JUDGMENT_SETTINGS_KEY, json.dumps(self.judgment_spec))
         if update_single:
             from ..display_metrics import normalize_single_config
             self.single_metric_config = normalize_single_config({'limits': self.judgment_spec})
             self._layout_single_metric_cards()
+        if persist and getattr(self, 'settings', None) is not None:
+            self._save_limits()
         self._refresh_all_judgments()
 
     def open_judgment_spec_dialog(self):
         scope = 'single' if self.tabs.currentIndex() == 0 else 'other'
         dialog = JudgmentSpecDialog(self, self._judgment_spec(), self._single_metric_config(), initial_scope=scope)
         if dialog.exec():
-            self.set_judgment_spec(dialog.spec(), update_single=False)
+            self.set_judgment_spec(dialog.spec(), persist=False, update_single=False)
             self.set_single_metric_config(dialog.single_config())
+            self._save_limits()
             if hasattr(self, '_show_status'):
                 self._show_status("判定规格已更新。", 4000)
 
@@ -95,7 +107,7 @@ class JudgmentMixin:
 
     def _judgment_metric_labels(self, module):
         if module == 'single':
-            names = {'rx': 'lbl_rx', 'ry': 'lbl_ry', 'pv': 'lbl_pv', 'ttv': 'lbl_ttv', 'std3': 'lbl_std3', 'mean_z': 'lbl_z'}
+            names = {'rx': 'lbl_rx', 'ry': 'lbl_ry', 'pv': 'lbl_pv', 'rms':'lbl_rms', 'ttv': 'lbl_ttv', 'std3': 'lbl_std3', 'mean_z': 'lbl_z'}
         elif module == 'parallel':
             names = {'parallel': 'lbl_par_angle'}
         else:
@@ -147,7 +159,12 @@ class JudgmentMixin:
     def _single_metric_config(self):
         from ..display_metrics import normalize_single_config
         if not hasattr(self, 'single_metric_config'):
-            self.single_metric_config = normalize_single_config({'visible':['mean_z','pv','ttv','rx','ry']})
+            default = {'visible':['mean_z','pv','rms','ttv','rx','ry']}
+            saved = self._saved_limits().get('single')
+            try:
+                self.single_metric_config = normalize_single_config(saved if isinstance(saved, dict) else default)
+            except ValueError:
+                self.single_metric_config = normalize_single_config(default)
         return self.single_metric_config
 
     def set_single_metric_config(self, config):
@@ -198,7 +215,7 @@ class JudgmentMixin:
         order = int(mode.rsplit('_', 1)[1]) if mode != 'raw' else None
         model = self.high_order_models.get(order) if order else None
         if order and model is None:
-            for label in (self.lbl_z,self.lbl_pv,self.lbl_ttv,self.lbl_rx,self.lbl_ry,self.lbl_std3):label.setText('--')
+            for label in (self.lbl_z,self.lbl_pv,self.lbl_rms,self.lbl_ttv,self.lbl_rx,self.lbl_ry,self.lbl_std3):label.setText('--')
             self._refresh_judgment('single', {})
             return
         values = display_metrics(*self._high_order_inputs, mode, model)
@@ -209,7 +226,7 @@ class JudgmentMixin:
             '平面法向 PV (µm)' if mode == 'raw' else '显示残差 PV (µm)')
         self._single_cards['pv'].setToolTip('原始模式：现有最佳拟合平面法向残差极差。' if mode == 'raw' else '当前显示残差 Z 的极差，不再次去平面。')
         approx = '≈' if quality['estimated'] else ''
-        for key, name in [('mean_z','lbl_z'),('pv','lbl_pv'),('ttv','lbl_ttv'),('rx','lbl_rx'),('ry','lbl_ry'),('std3','lbl_std3')]:
+        for key, name in [('mean_z','lbl_z'),('pv','lbl_pv'),('rms','lbl_rms'),('ttv','lbl_ttv'),('rx','lbl_rx'),('ry','lbl_ry'),('std3','lbl_std3')]:
             label = getattr(self, name)
             label.setText(f"{approx}{values[key]:.6g}")
             label.setToolTip(f"显示面型 {mode}；{key} = {values[key]:.12g}；3σ 使用总体标准差 ddof=0。")

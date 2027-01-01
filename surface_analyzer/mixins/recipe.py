@@ -53,6 +53,10 @@ class RecipeMixin:
         self.btn_import_recipe.setToolTip(f'参数来源：{name}\n点击选择 Recipe 直接应用。')
 
     def save_recipe_to_library(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         from PyQt6.QtWidgets import QInputDialog
         name, ok = QInputDialog.getText(self, '保存当前参数到 Recipe 库',
                                        'Recipe 名称（同名会保留为新文件）：',
@@ -70,6 +74,10 @@ class RecipeMixin:
             QMessageBox.critical(self, 'Recipe 保存失败', str(exc))
 
     def load_library_recipe(self, path):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         from ..recipe_library import read_recipe
         if getattr(self, '_task_thread', None) is not None:
             return False
@@ -142,6 +150,7 @@ class RecipeMixin:
                                    worker='feature_workflow', idle_timeout=120)
             progress(98, '加载本次拟合结果')
             payload = load_snapshot(output)
+            payload['angle_mode'] = data.get('angle_mode', '投影倾角')
             payload['angle_unit'] = data['angle_unit']
             return result, payload
         def accept(value):
@@ -212,6 +221,8 @@ class RecipeMixin:
                 'stride_n': int(self.large_text_stride_n),
                 'threshold_mb': int(self.large_text_threshold_mb),
                 'import_limit': int(self.large_text_import_limit),
+                'matrix_mode': getattr(self,'matrix_mode','legacy'),
+                'matrix_axes': getattr(self,'matrix_axes',False),
                 'matrix_analysis_threshold': int(getattr(self, 'matrix_analysis_threshold', 400000)),
                 'display_limit': int(self.display_point_limit),
                 'sampling_pitch_x_um': float(self.height_matrix_pitch_x_um),
@@ -239,6 +250,10 @@ class RecipeMixin:
         return False
 
     def export_recipe(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         path, _ = QFileDialog.getSaveFileName(
             self, "导出Recipe", dialog_initial_path('export', "Surface_Rxy_ZXY.recipe.json"),
             "Recipe JSON (*.json);;All Files (*)")
@@ -257,6 +272,10 @@ class RecipeMixin:
             QMessageBox.critical(self, "Recipe导出失败", str(e))
 
     def import_recipe(self):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         path, _ = QFileDialog.getOpenFileName(
             self, "导入Recipe", dialog_initial_path('import'),
             "Recipe JSON (*.json);;All Files (*)")
@@ -337,6 +356,8 @@ class RecipeMixin:
             lf.get('threshold_mb'), self.large_text_threshold_mb, 1, 4096)
         self.large_text_import_limit = bounded_int(
             lf.get('import_limit'), self.large_text_import_limit, 10000, 5000000)
+        self.matrix_mode = lf.get('matrix_mode','legacy')
+        self.matrix_axes = bool(lf.get('matrix_axes',False))
         self.matrix_analysis_threshold = bounded_int(
             lf.get('matrix_analysis_threshold'),
             getattr(self, 'matrix_analysis_threshold', 400000), 10000, 10000000)
@@ -374,6 +395,10 @@ class RecipeMixin:
         self.large_file_mode = self._matching_bigfile_mode()
 
     def apply_recipe(self, recipe, path_hint='', remap_current_data=True, show_message=True, *, file_workspace=False, restore_cached=False):
+        if getattr(self,'matrix_panel',None) is not None and self.df_raw is None:
+            from ..matrix_panel import NOTICE
+            self._show_status(NOTICE,8000)
+            return None
         """将Recipe写入UI；若尚未载入数据，列映射名称会暂存，下一次载入文件后自动匹配。"""
         if recipe.get('recipe_type') == 'SurfaceAnalyzerFeatureWorkflowRecipe':
             raise ValueError('三维拟合流程请在 Recipe 管理中双击运行，不能作为单层参数应用。')
@@ -434,8 +459,8 @@ class RecipeMixin:
         if not file_workspace and hasattr(self, 'spin_tol'):
             self.spin_tol.setValue(float(gap.get('tolerance_mm', self.spin_tol.value())))
         if not file_workspace and isinstance(recipe.get('judgment'), dict) and hasattr(self, 'set_judgment_spec'):
-            self.set_judgment_spec(recipe['judgment'])
-        if 'single_metrics' in recipe:
+            self.set_judgment_spec(recipe['judgment'], persist=False)
+        if not file_workspace and 'single_metrics' in recipe:
             self.set_single_metric_config(recipe['single_metrics'])
         if remap_current_data and self.absolute_raw_df is not None:
             self.apply_mapping(preserve_analysis_settings=True)
@@ -520,6 +545,9 @@ class RecipeMixin:
         if legacy_smart_count:
             msg += (f" 含 {legacy_smart_count} 个旧版智能ROI，已按 legacy 算法重放以保持历史点数；"
                     "删除后重新抓面才会使用V3粗到细连续曲面算法。")
+        if not file_workspace and not getattr(self, '_automation_mode', False) and (
+                'single_metrics' in recipe or 'judgment' in recipe):
+            self._save_limits()
         self.statusBar().showMessage(msg, 8000)
         if show_message:
             QMessageBox.information(self, "Recipe导入完成", msg)

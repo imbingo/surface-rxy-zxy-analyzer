@@ -21,3 +21,52 @@
 ## 新增记录模板
 
 每条写明版本或提交、最短复现步骤、预期与实际、证据、根因或待验证假设、修复范围、回归文件及剩余风险。不要写入客户数据或内网地址。
+
+
+## 启动阶段停留在“初始化绘图与分析工作区”
+
+该提示原先覆盖整个窗口构建、内置及外部模块构建、主题应用和画布初始化。这些步骤同步执行；原实现缺少阶段耗时，未返回的调用不会产生 startup_error.log，因此仅凭提示不能定位实际阻塞函数。
+
+本轮在隔离环境检查了干净配置、安装 VIG 和保留深色及失效布局配置的启动，未复现持续卡死。已确认主题重复应用及平行度空白画布同步绘制会增加主线程工作量，调整为主题统一应用一次及排队重绘。尚不能据此确认用户电脑持续卡死的完整根因。
+
+启动增加细分提示及诊断日志，保存于 %LOCALAPPDATA%/SurfaceRxyZxyAnalyzer/logs/startup-进程号.log。日志记录版本、源码提交、阶段及耗时；同一步超过 15 秒自动重复记录所有线程的 Python 堆栈。READY 表示已进入事件循环并完成启动计时回调。FAILED 记录启动异常。日志失败不阻止正常启动，不强制终止卡住进程，不修改用户测量文件或已有设置。
+
+回归入口 tests/test_startup_diagnostics.py，覆盖阶段与异常日志、模拟阻塞堆栈、真实窗口首帧响应及扩展与旧配置。源代码启动和打包后的启动分别验证，不能用干净环境通过替代用户环境的根因确认。
+
+
+主题回归还检查到全局 setStyleSheet 会同步触发大量 StyleChange，原过滤器可能在全局重设期间对子控件再次执行 setStyleSheet。现对全局调色板及样式应用加过滤器重入保护，内容相同的全局样式不再重新设置。
+
+**已确认的 Windows 实机根因与 V5.2.0.1 修复**：
+1. 实机 `startup-*.log` 确认在 `构建分析界面` 阶段阻塞 84.875s，堆栈指向 `app.py` 的 `_refresh_recent_files_menu()` 对历史 `recent_files` 同步调用 `Path(p).is_file()`；当其中包含断连的 SMB 共享盘或离线映射盘时触发系统长时间超时。现已移除启动期与菜单构建期的所有文件系统访问，并对异常历史记录做纯字符串过滤；点击最近文件改为在后台线程完成路径解析与可访问性探测（支持取消、超时、不污染工作区状态及一键移除失效记录）。
+2. 审查发现 `faulthandler.dump_traceback_later(repeat=True)` 在活跃 Python 导入期间触发超时存在 CPython 3.12 无锁遍历帧栈导致的 `SIGSEGV` 风险；现改为基于 `Condition` + `monotonic()` 阶段计时的后台守护线程在锁外通过 `sys._current_frames()` + `traceback.walk_stack()` 安全抓栈（不触发 `linecache` 磁盘读取、不阻塞 `mark()`/`close()`），仅在尚未启用时接管 `faulthandler.enable()`，并保护活跃进程日志不被轮转清理。技术限制：该 Python 监控线程需获取 GIL，无法捕获长期不释放 GIL 的原生 C/C++ 卡死。
+3. 优化启动与升级稳定性：将应用级 `app.setStyleSheet` 提前至构建子控件前、合并主窗口重复 `setStyleSheet`、移除 `GapMatchCanvas` / `ParallelismCanvas` 隐藏态同步 `draw()` 与 `get_renderer()`（首次显示时补算并重绘）、安装脚本 `SurfaceRxyZxyAnalyzer.iss` 改为事务式 `_internal` → `_internal.prev` 备份切换与失败回滚、`main.py` 按 `min(4, cpu_count)` 设置 `OPENBLAS_NUM_THREADS` 默认上限。
+4. 版本号规范：正式版保留三位版本号（`Vx.y.z`，`channel=stable`），四位版本号（如 `V5.2.0.1`，`channel=trial`）用于测试试用构建，正式更新渠道拒绝四位试用版本。回归见 `tests/test_startup_diagnostics.py` 与 `tests/test_update_check.py`。
+
+
+
+## PR #28 矩阵导入回归（源码）
+
+- 导入带前置说明和坐标标签的基恩士高度矩阵时，全量读取路径漏传候选布局数，行数一致时也缺少跳行提示。由 text_grid 传入候选数，在 ordinary 保留跳行提示，行数不符时优先显示偏差。回归见 tests/test_v4_api.py 的 test_keyence_style_height_matrix_skips_metadata_and_coordinate_labels。
+- 带引号 CSV 的流式抽样测试曾依赖旧默认模式。tests/test_v460.py 的 test_quoted_matrix_keeps_streaming_stride_sampling 现显式选择 sample，默认仍全量导入。
+
+## 判定规格记忆与投影查点（源码）
+
+- 在文件 A 修改单层规格再切到已查看的 B，旧文件配方曾覆盖当前上限。现在工作区切换、缓存恢复和工作区报告均使用当前规格。确认判定对话框后，单层显示选择和各模块上限一起保存在当前用户配置中，留空和零分别保存。主动加载含规格的单层 Recipe 会更新记忆。旧版 judgment/spec 缺少独立单层设置，首次升级需重新确认。回归见 test_file_workspace.py 和 test_v507.py。
+- 快捷键后切换焦点，绘图库可能仍记录 Ctrl。临时查点改为按 Qt 鼠标事件判断，仅单独按住 Ctrl 且没有按下鼠标键时触发。松开 Ctrl 或窗口失焦清除临时提示。手动开启的点查询仍可按 Esc 关闭。回归见 test_point_query_layout.py。
+
+## 空间滤波评估 · PR #28 第一轮复核
+
+- 三图平移后，网格外的负坐标曾读到对侧高度。现按实际网格的左闭右开范围检查坐标和索引，空值及越界显示“网格范围外”。
+- 不支持的预设或自定义波长曾覆盖当前摘要并跳回原始行。跳过详情现单列，计算失败时保留已选档位和应用状态。
+- 主控副本仍在计算时关闭父窗口，曾绕过副本后台线程的退出流程。现在副本沿用父窗口配置，父窗口等副本取消并完成关闭后再退出。
+- 旧矩阵缺少 source_grid 时，全幅曾随 ROI 缩小。现按原始行列和轴间距还原，缺少标定且仅有局部点时停止评估。
+- 抽样文件回读在后台校验文件状态并沿用高度层。色阶只取有限值。应用普通主控沿用 update_analysis 的历史记录，Ctrl+Z 一步撤销。
+- 回归见 tests/test_spatial_evaluation.py，覆盖真实副本后台任务关闭、文件变化、撤销重做、全幅尺寸和预览交互。
+
+## V5.2.0.2 Windows 全量回归
+
+960×600 下通用三维拟合结果页的五个操作按钮挤在一行会产生横向滚动。将转换和送回主控放在第一行，网格插值、多面运算、基准传递放在第二行。回归见 test_generic_feature_workspace.py 的 test_visibility_targets_frame_draft_and_measurement_reset。历史测试同时明确指定单遍抽样模式、七项指标布局和跨文件报告沿用主控判定规格的行为。
+
+## 抽样 PLUX 中心归零后的精确 ROI
+
+旧版将中心归零与其他姿态一起拦截，框选后仍提示全量导入。现在按主控抽样点集的包围盒确定原点，再用归零后的坐标筛选原始矩阵。不能用原始全幅中心替代，步距可能跳过边缘。150 万有效点限制仍按选区内原始有效点计算。状态栏优先使用实际分析步距。回归见 test_spatial_evaluation.py 的 test_plux_preview_and_apply。

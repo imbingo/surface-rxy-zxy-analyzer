@@ -53,9 +53,14 @@ class ImportHardCapTests(unittest.TestCase):
         self.window.pitch_source = 'manual'
         self.window.height_matrix_z_unit = 'mm'
         self.window.matrix_analysis_threshold = 500_000
+        self.window.matrix_mode = 'sample'
         frame = self.window._read_table(path)
         self._assert_cap(frame)
         self.assertEqual(self.window.import_info['topology_method'], 'sampled_matrix8')
+        self.window.matrix_mode = 'auto'
+        full = self.window._read_table(path)
+        self.assertEqual(len(full),100000)
+        self.assertFalse(self.window.import_info['sampled'])
 
     def test_zygo_100k_uses_record_trigger_without_mb_trigger(self):
         width, height = 1000, 100

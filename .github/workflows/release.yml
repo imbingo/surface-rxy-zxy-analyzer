@@ -49,7 +49,8 @@ jobs:
       - name: Read product version
         run: |
           $version = python -c "from surface_analyzer import APP_VERSION; print(APP_VERSION)"
-          if ($LASTEXITCODE -or $version -notmatch '^V\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          $pattern = if ('${{ inputs.publish }}' -eq 'true') { '^V\d+\.\d+\.\d+$' } else { '^V\d+\.\d+\.\d+(?:\.\d+)?$' }
+          if ($LASTEXITCODE -or $version -notmatch $pattern) { throw "Invalid version: $version" }
           "PRODUCT_VERSION=$version" >> $env:GITHUB_ENV
       - name: Capture actual application
         run: |

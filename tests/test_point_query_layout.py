@@ -56,3 +56,29 @@ class PointQueryLayoutTests(unittest.TestCase):
             window._projection_hover_last_motion = 0
             window.on_projection_hover(event)
         draw.assert_not_called()
+
+    def test_stale_control_after_shortcut_and_release(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        window = SurfaceAnalyzerPro()
+        self.addCleanup(window.close)
+        values = np.array([.5])
+        window._configure_projection_hover(values, values, values, values, [0], [0], 'Z')
+        axis = window.canvas.ax_xy
+        axis.figure.canvas.draw()
+        x, y = axis.transData.transform((.5, .5))
+        mouse = SimpleNamespace(modifiers=lambda: Qt.KeyboardModifier.ControlModifier,
+                                buttons=lambda: Qt.MouseButton.NoButton)
+        event = SimpleNamespace(inaxes=axis, x=x, y=y, key='control', guiEvent=mouse)
+        label = window._projection_hover['XY']['annotation']
+        window.on_projection_hover(event)
+        self.assertTrue(label.get_visible())
+        QTest.keyRelease(window, Qt.Key.Key_Control)
+        self.assertFalse(label.get_visible())
+        mouse.modifiers = lambda: Qt.KeyboardModifier.NoModifier
+        window._projection_hover_last_motion = 0
+        window.on_projection_hover(event)
+        self.assertFalse(label.get_visible())
+        window.btn_point_query.setChecked(True)
+        window.on_projection_hover(event)
+        self.assertTrue(label.get_visible())

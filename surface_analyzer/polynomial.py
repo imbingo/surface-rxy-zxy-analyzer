@@ -105,6 +105,8 @@ def fit_polynomial_surface(x, y, z, order: int, *, check_stability=False,
         'y_center': y_center,
         'x_scale': x_scale,
         'y_scale': y_scale,
+        'sse_mm2': ss_res,
+        'point_count': len(z),
         'rank': int(rank),
         'condition': condition,
         'condition_limit': condition_limit,
@@ -114,3 +116,19 @@ def fit_polynomial_surface(x, y, z, order: int, *, check_stability=False,
         'residual_pv_um': float(np.ptp(residual) * 1000.0),
         'residual_rms_um': float(np.sqrt(np.mean(residual ** 2)) * 1000.0),
     }
+
+
+def physical_coefficients(model, *, centered=False):
+    """Return mm polynomial terms keyed by the exponents of X and Y."""
+    from math import comb, fsum
+
+    dx = 0.0 if centered else -model['x_center']
+    dy = 0.0 if centered else -model['y_center']
+    terms = {power: [] for power in model['powers']}
+    for (i, j), value in zip(model['powers'], model['coefficients']):
+        scale = model['x_scale'] ** i * model['y_scale'] ** j
+        for p in range(i + 1):
+            for q in range(j + 1):
+                terms[p, q].append(float(value) / scale * comb(i, p) * comb(j, q)
+                                   * dx ** (i - p) * dy ** (j - q))
+    return {power: fsum(values) for power, values in terms.items()}

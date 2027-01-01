@@ -70,10 +70,12 @@ def test_workspace_switch_replace_archive_import_and_clear(tmp_path, monkeypatch
         window.update_analysis()
         wait_for_window(app, window)
         retained = window.active_idx.copy()
+        window.set_single_metric_config({'visible':['rms'], 'limits':{'rms':0}})
 
         window._switch_workspace_item(window._workspace_list.item(1))
         wait_for_window(app, window)
         assert window.cb_z_unit.currentText() == 'µm'
+        assert window._single_metric_config()['limits']['rms'] == 0
         assert window.transform_pipeline == []
         window.parallel_base = window._current_parallel_record()
 

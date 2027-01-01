@@ -108,6 +108,7 @@ class V455MatrixAndTraceabilityTests(unittest.TestCase):
         self.assertEqual(len(frame), 16)
 
     def test_large_matrix_triggers_by_file_size_or_valid_point_count(self):
+        self.window.matrix_mode = 'sample'
         text = "\n".join("\t".join(str(row * 10 + col) for col in range(10))
                          for row in range(10)) + "\n"
         _, frame = self._read_text_matrix(
@@ -135,6 +136,7 @@ class V455MatrixAndTraceabilityTests(unittest.TestCase):
         self.assertEqual(len(frame), 9)
 
     def test_excel_large_matrix_samples_before_full_xyz_expansion(self):
+        self.window.matrix_mode = 'sample'
         raw = pd.DataFrame(np.arange(400, dtype=float).reshape(20, 20))
         self.window.matrix_analysis_threshold = 50
         self.window.large_text_import_limit = 36
@@ -147,6 +149,7 @@ class V455MatrixAndTraceabilityTests(unittest.TestCase):
         self.assertEqual(self.window.import_info["source_matrix_positions"], 400)
 
     def test_sampling_preserves_original_matrix_topology(self):
+        self.window.matrix_mode = 'sample'
         text = "\n".join("\t".join(str(row * 12 + col) for col in range(12))
                          for row in range(12)) + "\n"
         _, frame = self._read_text_matrix(

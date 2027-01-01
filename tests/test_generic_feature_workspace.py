@@ -8,7 +8,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import numpy as np
 import pytest
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtWidgets import QApplication
 from surface_analyzer.app import SurfaceAnalyzerPro
 
@@ -107,7 +107,7 @@ def test_multiple_features_two_mirrors_units_exports_and_invalidation(workspace,
     select(module,{'Surface C','Surface D'})
     module.workflow.setCurrentIndex(2)
     capture(app,window,'angles-urad.png')
-    module.workflow.setCurrentIndex(3)
+    module.workflow.setCurrentIndex(2)
     module.convert.click()
     wait(app,window)
     assert set(module.converted)=={'Surface C','Surface D'}
@@ -136,12 +136,12 @@ def test_multiple_features_two_mirrors_units_exports_and_invalidation(workspace,
         module.export_result()
         wait(app,window)
     saved=json.loads(json_path.read_text(encoding='utf-8'))
-    assert len(saved['features'])==5 and saved['frame']['sources']==['Intersection','Mirror A']
+    assert set(saved['features'])=={'Surface C','Surface D'} and saved['frame']['sources']==['Intersection','Mirror A']
     for view in range(5):
         module.view.setCurrentIndex(view)
         app.processEvents()
     module.axes[0].setCurrentText('-Z')
-    assert module.frame is None and not module.converted
+    assert module.frame and module.converted and module.draft_frame
 
 
 def test_processed_selection_sphere_circle_and_failed_feature_preservation(workspace,tmp_path):
@@ -182,7 +182,7 @@ def test_processed_selection_sphere_circle_and_failed_feature_preservation(works
     (0, {'A'}),
     (1, {'A'}),
     (2, {'A', 'B'}),
-    (3, {'A', 'B', 'AB'}),
+    (2, {'A', 'B', 'AB'}),
 ])
 def test_remove_selected_refreshes_references_before_render(workspace, tmp_path, step, removed):
     app, window, module = workspace
@@ -201,7 +201,7 @@ def test_remove_selected_refreshes_references_before_render(workspace, tmp_path,
     module.apply.click()
     assert module.frame
     select(module, {'B'})
-    module.workflow.setCurrentIndex(3)
+    module.workflow.setCurrentIndex(2)
     module.convert.click()
     wait(app,window)
     assert module.converted
@@ -211,21 +211,23 @@ def test_remove_selected_refreshes_references_before_render(workspace, tmp_path,
     module.remove_selected()
     app.processEvents()
     assert set(module.records)=={'A','B','AB'}-removed
-    assert module.table.rowCount()==len(module.records)+len(module.frames)
-    assert module.frame is None and not module.converted
+    assert module.table.rowCount()==len(module.records)
+    assert module.frame and set(module.converted)==({"B"}-removed)
     assert not module.selected()
     assert module.workflow.currentIndex()==step
     for combo in (*module.sources,module.origin,*module.operands):
-        assert not removed.intersection(combo.itemData(i) for i in range(combo.count()))
+        for i in range(combo.count()):
+            if combo.itemData(i) in removed:
+                assert "来源已移除" in combo.itemText(i)
     if 'AB' not in removed:
         np.testing.assert_array_equal(module.records['AB']['geometry'].direction,line)
-    # The real button path must safely handle an empty selection and remove the remainder.
-    module.remove.click()
+    # The delete shortcut must safely handle an empty selection and remove the remainder.
+    module.delete_key.activated.emit()
     module.table.selectAll()
-    module.remove.click()
+    module.delete_key.activated.emit()
     app.processEvents()
     assert not module.records and module.table.rowCount()==0
-    assert not module.preview.isEnabled() and not module.report.isEnabled()
+    assert not module.preview.isEnabled() and not module.export_actions()[2][2]
     add_points(app,window,module,tmp_path,'A',xyz)
     assert set(module.records)=={'A'}
 
@@ -254,7 +256,7 @@ def test_residual_colorbar_per_feature_quality_line_and_report(workspace,tmp_pat
         feature=payload['record']['geometry']
         reference=(payload['points']-feature.point)@feature.direction
         np.testing.assert_allclose(payload['values'],reference*1000)
-    assert module.results.columnCount()==9
+    assert module.results.columnCount()==12
     assert float(module.results.item(0,4).text())==pytest.approx(module.records['镜面 A']['quality']['pv_mm']*1000,rel=1e-5)
     capture(app,window,'residual-multiple.png')
     select(module,{'镜面 A'})
@@ -272,6 +274,8 @@ def test_residual_colorbar_per_feature_quality_line_and_report(workspace,tmp_pat
     assert module.records['直线']['quality']['rms_mm']>0
     assert module.records['直线']['quality']['minimum_mm']>=0
     assert module.records['直线']['quality']['input_count']==200
+    for row in range(module.table.rowCount()-1):
+        module.table.item(row,0).setCheckState(Qt.CheckState.Unchecked)
     assert module.colorbar.ax.get_ylabel()=='正交距离 (µm)'
     capture(app,window,'line-quality.png')
     # Outlier rejection changes the saved points and its quality denominator together.
@@ -297,7 +301,7 @@ def test_residual_colorbar_per_feature_quality_line_and_report(workspace,tmp_pat
         control.setValue(value)
     module.apply.click()
     select(module,{'剔除面'})
-    module.workflow.setCurrentIndex(3)
+    module.workflow.setCurrentIndex(2)
     module.convert.click()
     wait(app,window)
     select(module,{'剔除面','直线'})
@@ -313,6 +317,7 @@ def test_residual_colorbar_per_feature_quality_line_and_report(workspace,tmp_pat
         wait(app,window)
     text=report.read_text(encoding='utf-8')
     assert '残差 PV' in text and '质量警告' in text and '拟合前点数：144' in text and '拟合后点数：143' in text
+    select(module,{'直线'})
     saved=tmp_path/'quality.json'
     with patch.object(type(module.host),'save_path',return_value=str(saved)):
         module.export_result()
@@ -320,8 +325,10 @@ def test_residual_colorbar_per_feature_quality_line_and_report(workspace,tmp_pat
     data=json.loads(saved.read_text(encoding='utf-8'))
     assert data['features']['直线']['quality']['definition']=='到拟合直线的非负三维正交距离'
     # Empty selections and deletion must also remove the colorbar safely.
+    for i in range(module.table.rowCount()):
+        module.table.item(i,0).setCheckState(Qt.CheckState.Checked)
     select(module,set(module.records))
-    module.remove.click()
+    module.delete_key.activated.emit()
     assert not module.records and module.colorbar is None
 
 
@@ -444,7 +451,7 @@ def test_manual_point_dialog_and_excel_single_point(workspace,tmp_path):
             assert dialog.grab().save(str(Path(destination)/'coordinate-point-dialog.png'))
         dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
     QTimer.singleShot(100,fill)
-    module.input_point.click()
+    module.kind.setCurrentText('理论点（手动输入）');module.add.click()
     np.testing.assert_allclose(module.records['手输球心']['geometry'].point,[1.25,-2.5,3.75])
     path=tmp_path/'single.xlsx'
     pd.DataFrame({'X (mm)':[3.],'Y (mm)':[4.],'Z (mm)':[5.]}).to_excel(path,index=False)
@@ -482,14 +489,14 @@ def test_frame_origin_and_axes_visible_at_large_offsets_and_after_conversion(wor
     for field,value in zip(module.origin_inputs,[9000.,18000.,27000.]): field.setValue(value)
     module.axes[0].setCurrentText('+X');module.axes[1].setCurrentText('+Y')
     module.apply.click();assert module.frame is not None
-    for step in [1,3]:
+    for step in [1,2]:
         module.workflow.setCurrentIndex(step)
         display=module._frame_display
         assert display is not None
-        expected_origin=np.zeros(3) if step==3 else module.frame['origin']
-        expected_basis=np.eye(3) if step==3 else module.frame['basis']
+        expected_origin=np.zeros(3)
+        expected_basis=np.eye(3)
         np.testing.assert_allclose(display['origin'],expected_origin)
-        np.testing.assert_allclose(display['basis'],expected_basis)
+        np.testing.assert_allclose(display['basis'],expected_basis,atol=1e-12)
         assert display['length']>1
         labels={t.get_text() for t in module.ax.texts}
         assert {'O′','X′','Y′','Z′'} <= labels
@@ -503,7 +510,7 @@ def test_frame_origin_and_axes_visible_at_large_offsets_and_after_conversion(wor
         module.view.setCurrentIndex(0)
         capture(app,window,'coordinate-frame-'+str(step)+'.png')
     module.axes[0].setCurrentText('-X')
-    assert module.frame is None and module._frame_display is None
+    assert module.frame and module._frame_display and module.draft_frame
 
 
 def test_saved_frame_rows_apply_switch_conversion_and_export(workspace,tmp_path):
@@ -516,14 +523,14 @@ def test_saved_frame_rows_apply_switch_conversion_and_export(workspace,tmp_path)
         for field,value in zip(module.origin_inputs,[x,0.,0.]): field.setValue(value)
         module.frame_name.setText(name);module.apply.click()
     assert set(module.frames)=={'坐标A','坐标B'}
-    assert module.table.rowCount()==3
+    assert module.table.rowCount()==1
     for combo in (*module.sources,module.origin,*module.operands):
         assert not set(module.frames).intersection(combo.itemData(i) for i in range(combo.count()))
     for name,expected in [('坐标A',20.),('坐标B',10.),('坐标A',20.)]:
         select(module,{name,'测点'})
-        assert module.selected()==['测点'] and module.selected_frames()==[name]
-        module.apply_saved.click()
-        assert module.frame['name']==name and name in module.active_frame_label.text()
+        module.switch_frame(module.frame_picker.findData(name))
+        assert module.selected()==['测点']
+        assert module.frame['name']==name and name in module.frame_picker.currentText()
         if '测点' not in module.converted:
             module.convert_selected();wait(app,window)
         np.testing.assert_allclose(module.converted['测点']['points'],[[expected,2,3]])
@@ -536,10 +543,11 @@ def test_saved_frame_rows_apply_switch_conversion_and_export(workspace,tmp_path)
     payload=json.loads(path.read_text(encoding='utf-8'))
     assert set(payload['saved_frames'])=={'坐标A','坐标B'}
     assert payload['frame']['name']=='坐标A'
-    select(module,{'坐标B'});module.remove.click()
+    module.switch_frame(module.frame_picker.findData('坐标B'));module.delete_frame()
+    module.switch_frame(module.frame_picker.findData('坐标A'))
     assert module.frame['name']=='坐标A' and set(module.frames)=={'坐标A'}
     assert module.converted['测点']['frame']['name']=='坐标A'
-    select(module,{'坐标A'});module.remove.click()
+    module.delete_frame()
     assert module.frame is None and not module.converted and not module.frames
     assert set(module.records)=={'测点'}
 
@@ -548,19 +556,23 @@ def test_saved_frame_survives_removed_source_and_same_name_update(workspace,tmp_
     app,window,module=workspace
     module.add_coordinate_point('球心',[10.,20.,30.])
     module.origin.setCurrentText('球心');module.frame_name.setText('球心建系');module.apply.click()
-    select(module,{'球心'});module.remove.click()
+    select(module,{'球心'});module.delete_key.activated.emit()
     assert not module.records and set(module.frames)=={'球心建系'}
-    select(module,{'球心建系'});module.apply_saved.click()
+    module.switch_frame(module.frame_picker.findData('球心建系'))
     np.testing.assert_allclose(module.frame['origin'],[10,20,30])
     assert module.origin.currentData()=='球心'
     module.apply.click()
     assert '原点来源已移除' in module.note.text()
-    module.origin.setCurrentText('机器原点');module.apply.click()
-    assert len(module.frames)==1
+    from PyQt6.QtWidgets import QMessageBox
+    module.origin.setCurrentText('机器原点')
+    with patch.object(QMessageBox, 'exec'), patch.object(QMessageBox, 'clickedButton', lambda box:box.defaultButton()):
+        module.apply.click()
+    assert len(module.frames)==2
+    np.testing.assert_allclose(module.frames['球心建系']['origin'], [10,20,30])
     np.testing.assert_allclose(module.frame['origin'],np.zeros(3))
-    assert module.export_actions()[0][2]
+    assert not module.export_actions()[0][2]
     with pytest.raises(ValueError): module.add_coordinate_point('球心建系',[0,0,0])
-    module.table.selectAll();module.remove.click();module.remove.click()
+    module.delete_frame()
     assert module.table.rowCount()==0 and module._frame_display is None
 
 
@@ -672,3 +684,145 @@ def test_old_trial_cannot_override_vig(tmp_path, monkeypatch):
     assert entry['path'] == root/'vig-image' and entry['status'] == 'ready'
     (root/'vig-image'/'extension.json').unlink()
     assert not me.ModuleExtensionRegistry().entries()
+
+
+def test_visibility_targets_frame_draft_and_measurement_reset(workspace):
+    from PyQt6.QtTest import QTest
+    app, window, module = workspace
+    window.module_buttons[-1].click()
+    window.setMinimumSize(900, 480)  # simulate host geometry on a 960 x 600 logical screen
+    window.resize(960, 600)
+    for i in range(3):
+        module.add_coordinate_point(f'P{i}', [i, i*i, 1.])
+    module.apply.click()
+    frame = module.frame
+    module.table.selectAll()
+    hidden = module.table.item(1, 0)
+    hidden.setCheckState(Qt.CheckState.Unchecked)
+    assert set(module.selected()) == {'P0', 'P2'}
+    module.table.clearSelection()
+    module.table.setFocus()
+    QTest.keyClick(module.table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    assert set(module.selected()) == {'P0', 'P2'}
+    hidden.setCheckState(Qt.CheckState.Checked)
+    assert set(module.workflow_recipe()['targets']) == {'P0', 'P2'}
+    module.workflow.setCurrentIndex(1)
+    module.origin.setCurrentText('P1')
+    assert module.draft_frame and module.frame is frame
+    module.discard.click()
+    assert module.draft_frame is None
+    module.workflow.setCurrentIndex(2)
+    module.convert.click()
+    wait(app, window)
+    assert set(module.converted) == {'P0', 'P2'}
+    module.table.clearSelection()
+    assert not any(enabled for _, _, enabled in module.export_actions())
+    with pytest.raises(ValueError, match='选择'):
+        module.workflow_recipe()
+    module.machine.click()
+    assert not module.frame and not module.converted
+    module.view.setCurrentIndex(5)
+    layers = module.layers
+    assert module.step_area.isHidden()
+    assert module.color_title.isHidden()
+    layers.section.setCurrentIndex(6)
+    for reset in ('button', 'reentry'):
+        layers.gain.setCurrentIndex(2)
+        layers.gap.setValue(5)
+        layers.color.setCurrentIndex(0)
+        layers.height_mode.setCurrentIndex(1)
+        if reset == 'button':
+            layers.reset_measurement()
+        else:
+            module.view.setCurrentIndex(0)
+            module.view.setCurrentIndex(5)
+        assert layers.gain.currentIndex() == layers.gap.value() == layers.height_mode.currentIndex() == 0
+        assert layers.color.currentText() == '坐标高度' and not layers.settings
+    module.construct_kind.setCurrentText("三点平面")
+    for tab in range(3):
+        module.workflow.setCurrentIndex(tab)
+        app.processEvents()
+        assert module.step_area.isVisible()
+        assert module.step_area.horizontalScrollBar().maximum() == 0
+    assert module.color_title.isVisible()
+    buttons = (module.convert, module.preview, module.grid_button, module.math_button, module.transfer_button)
+    centers = [button.geometry().center().y() for button in buttons]
+    assert max(centers) - min(centers) <= 1
+    assert all(button.toolTip() for button in buttons)
+    assert module.step_area.height() < 185
+    assert window.height() == 600
+    assert module.step_area.geometry().bottom() < module.view.geometry().top()
+
+
+def test_send_from_main_twice_keeps_host_and_generates_names(workspace, tmp_path):
+    app, window, module = workspace
+    file = tmp_path/'样件01.csv'
+    np.savetxt(file, [[0,0,0],[0,1,0],[1,0,1],[1,1,1]], delimiter=',',
+               header='X (mm),Y (mm),Z (mm)', comments='')
+    window.module_buttons[0].click()
+    assert window.load_path(file)
+    wait(app, window)
+    for name in ('样件01', '样件01_2'):
+        menu = window._build_selection_context_menu()
+        send = next(action.menu() for action in menu.actions() if '通用三维拟合' in action.text())
+        next(action for action in send.actions() if action.text() == '平面').trigger()
+        wait(app, window)
+        assert window.tabs.currentIndex() == 0
+        assert name in module.records, module.note.text()
+        assert module.frame is None
+        assert 'RMS' in module.quick_quality.text()
+    assert '样件01' in module.summary.text()
+
+
+def test_row_management_and_late_layer_draw(workspace):
+    from PyQt6.QtWidgets import QMenu, QInputDialog, QLabel, QMessageBox
+    from PyQt6.QtTest import QTest
+    from surface_analyzer.generic_fit.workflow import apply_frame
+    app, window, m = workspace
+    window.module_buttons[-1].click()
+    window.setMinimumSize(900, 480)
+    window.resize(960, 600)
+    for i in range(3):
+        m.add_coordinate_point(f'P{i}', [i, 0., 0.])
+    m.origin.setCurrentText('P1')
+    m.apply.click()
+    m.table.selectAll()
+    m.convert.click()
+    wait(app, window)
+    m.table.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
+    pos = m.table.visualItemRect(m.table.item(1, 0)).center()
+    QTest.mouseClick(m.table.viewport(), Qt.MouseButton.RightButton, pos=pos)
+    with patch.object(QMenu, 'exec', lambda menu, *_: menu.actions()[0]), \
+            patch.object(QInputDialog, 'getText', return_value=('参考点', True)):
+        m.feature_menu(pos)
+    assert m.hidden == {'参考点'}
+    assert m.frame['definition']['origin_key'] == '参考点'
+    assert set(m.selected()) == {'P0', 'P2'}
+    assert set(m.converted) == {'P0', '参考点', 'P2'}
+    assert set(m.workflow_recipe()['targets']) == {'P0', 'P2'}
+    with patch.object(QMenu, 'exec', lambda menu, *_: menu.actions()[1]):
+        m.feature_menu(pos)
+    assert not m.hidden and '参考点' not in m.records and '参考点' not in m.converted
+    assert set(m.selected()) == {'P0', 'P2'}
+    m.add_coordinate_point('参考点', [0, 0, 0])
+    assert m.selected() == ['参考点']
+    with patch.object(QMessageBox, 'exec'), patch.object(QMessageBox, 'clickedButton', lambda box: box.defaultButton()):
+        m.apply.click()
+        m.apply.click()
+    assert m.frame['name'] == '工件坐标系 2'
+    with patch.object(QMessageBox, 'exec', side_effect=AssertionError), pytest.raises(ValueError, match='已存在'):
+        apply_frame(m, m.frame)
+    m.view.setCurrentIndex(5)
+    assert m.layers.scale.isVisible()
+    for index in (0, 1):
+        m.view.setCurrentIndex(index)
+        m.layers.draw()
+        assert not m.layers.scale.isVisible()
+    m.view.setCurrentIndex(0)
+    m.workflow.setCurrentIndex(2)
+    app.processEvents()
+    title = window.findChild(QLabel, 'appTitle')
+    badge = window.findChild(QLabel, 'verPill')
+    assert title.width() >= title.fontMetrics().horizontalAdvance(title.text())
+    assert title.geometry().right() < badge.geometry().left()
+    assert all(axis.labelpad >= 0 for axis in (m.ax.xaxis, m.ax.yaxis, m.ax.zaxis))
