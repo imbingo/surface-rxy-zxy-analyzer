@@ -2579,7 +2579,7 @@ class DataIOMixin(MatrixReaderMixin, PointReaderMixin, InstrumentTextReaderMixin
                                          combo.currentText())
             label_state = {name: getattr(self, name).text() for name in
                            ('lbl_source', 'lbl_eqn', 'lbl_z', 'lbl_pv', 'lbl_ttv',
-                            'lbl_rx', 'lbl_ry', 'lbl_rms', 'lbl_std3', 'lbl_filter_info')
+                            'lbl_rx', 'lbl_ry', 'lbl_rms', 'lbl_p97', 'lbl_std3', 'lbl_filter_info')
                            if hasattr(self, name)}
             previous_recipe = self.pending_recipe
             previous_xy_mode = self.canvas.xy_mode.currentIndex()

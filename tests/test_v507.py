@@ -226,9 +226,9 @@ class MainAcceptance(Base):
         for card in w._single_cards.values():
             row,col,_,_=w._metric_grid.getItemPosition(w._metric_grid.indexOf(card))
             rows[row]=rows.get(row,0)+1
-        self.assertEqual(list(rows.values()),[4,3])
+        self.assertEqual(list(rows.values()),[4,4])
         verdict=w._judgment_widgets['single'][0]
-        self.assertEqual(w._metric_grid.getItemPosition(w._metric_grid.indexOf(verdict)),(0,12,2,1))
+        self.assertEqual(w._metric_grid.getItemPosition(w._metric_grid.indexOf(verdict)),(0,4,2,1))
 
     def test_gap_snapshot_main_report_survives_new_single_data(self):
         from surface_analyzer.mixins.gap import GapAnalysisMixin

@@ -46,7 +46,7 @@ def test_results_ui(workspace,tmp_path,monkeypatch):
         add_points(app,window,m,tmp_path,name,surface(step),'测点集')
     m.workflow.setCurrentIndex(2)
     monkeypatch.setattr(QDialog,'exec',lambda self:1)
-    for names,button in [(['A','B'],m.math_button),(['A','B','C'],m.transfer_button)]:
+    for names,button in [(['A','B'],m.math_button),(['A','B','C'],m.math_button)]:
         select(m,names)
         assert button.isEnabled()
         button.click()
@@ -56,7 +56,7 @@ def test_results_ui(workspace,tmp_path,monkeypatch):
         assert rec['operation']['sources']==names
     m.preview.click()
     wait(app,window)
-    assert len(window.df_raw)==25
+    assert len(window.df_raw)==81
 
 
 def test_boundaries_and_rejection():

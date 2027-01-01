@@ -152,11 +152,6 @@ class MultiSurface(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        def row():
-            bar = QHBoxLayout()
-            layout.addLayout(bar)
-            return bar
-
         def choice(bar, title, options, slot):
             field = combo()
             field.addItems(options)
@@ -179,7 +174,10 @@ class MultiSurface(QWidget):
             bar.addWidget(field)
             return field
 
-        bar = row()
+        self.groups = QHBoxLayout()
+        layout.addLayout(self.groups)
+        bar = QHBoxLayout()
+        self.groups.addLayout(bar)
         self.color = choice(bar, '着色', ['去倾斜残差', '特征颜色', '坐标高度'], self.draw)
         self.scope = choice(bar, '', ['统一色标', '独立色标'], self.draw)
         self.scope.setToolTip('独立模式下选择图层即可查看和调整该层色标，颜色不能跨层直接比较。')
@@ -216,13 +214,18 @@ class MultiSurface(QWidget):
             button = QPushButton(title)
             button.clicked.connect(slot)
             popup.addWidget(button)
-        bar = core
-        self.section = choice(bar, '', ['关闭', 'XZ 剖面 · Y', 'YZ 剖面 · X',
+        core.addStretch()
+        bar = QHBoxLayout()
+        bar.setSpacing(4)
+        self.groups.addLayout(bar)
+        self.section = choice(bar, '剖面 / 投影', ['关闭', 'XZ 剖面 · Y', 'YZ 剖面 · X',
                                             'XZ 投影', 'YZ 投影', 'XZ + YZ 投影', '四视图'], self.draw)
         self.height_mode = choice(bar, '', ['实际高度', '去倾斜残差', '跟随 3D'], self.draw)
         self.height_mode.setToolTip('实际高度含图层 Z 设置。跟随 3D 额外应用起伏放大和展开。')
         self.coord = number(bar, '', -1e6, 1e6, ' mm', self.draw)
         bar.addWidget(more)
+        bar.addStretch()
+        self.coordinate_label.setObjectName('mutedNote')
         for control in (self.color, self.section, self.gain, self.height_mode):
             control.setMinimumContentsLength(6 if control is not self.gain else 4)
             control.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -238,6 +241,13 @@ class MultiSurface(QWidget):
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
         self.ax = None
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self,'groups'):
+            direction = QHBoxLayout.Direction
+            self.groups.setDirection(direction.TopToBottom if self.width()<700 else direction.LeftToRight)
+            self.groups.setStretch(1,1 if self.width()>=700 else 0)
 
     def show_settings(self, anchor):
         self.popup.adjustSize()
@@ -423,8 +433,14 @@ class MultiSurface(QWidget):
             for dim in dimensions:
                 rect = ([.09+.48*dim, .12, .37, .23 if four else .17]
                         if len(dimensions) == 2 else [.11, .12, .82, .17])
+                if four and self.canvas.height() < 330:
+                    rect = [.125+.47*dim, .165, .33, .18]
                 axis = projections[dim] = self.fig.add_axes(rect)
                 axis.set(xlabel='XY'[dim]+' (mm)', ylabel=['Z (mm)', '残差 (µm)', '显示 Z (mm)'][self.height_mode.currentIndex()])
+                if four:
+                    axis.xaxis.label.set_size(8)
+                    axis.yaxis.label.set_size(8)
+                    axis.xaxis.labelpad = axis.yaxis.labelpad = 1
                 axis.grid(alpha=.2)
                 axis.tick_params(labelsize=8)
         if four:

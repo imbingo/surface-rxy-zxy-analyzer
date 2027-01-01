@@ -216,7 +216,7 @@ class FileWorkspaceMixin:
         '_last_deletion_replay', 'smart_roi_performance')
     _WORKSPACE_LABELS = (
         'lbl_source', 'lbl_eqn', 'lbl_z', 'lbl_pv', 'lbl_ttv', 'lbl_rx', 'lbl_ry',
-        'lbl_std3', 'lbl_rms', 'lbl_filter_info')
+        'lbl_p97', 'lbl_std3', 'lbl_rms', 'lbl_filter_info')
 
     def _snapshot_workspace_file(self, recipe, entry):
         state = {name: getattr(self, name, None) for name in self._WORKSPACE_DATA_FIELDS}

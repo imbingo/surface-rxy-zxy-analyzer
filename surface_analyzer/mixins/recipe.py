@@ -236,7 +236,8 @@ class RecipeMixin:
             },
             'gap': {'tolerance_mm': float(self.spin_tol.value()) if hasattr(self, 'spin_tol') else 0.05},
             'single_metrics': copy.deepcopy(self._single_metric_config()),
-            'judgment': dict(self._judgment_spec()) if hasattr(self, '_judgment_spec') else {},
+            'judgment': {k:v for k,v in self._judgment_spec().items()
+                         if k != 'p97_half' or v is not None} if hasattr(self, '_judgment_spec') else {},
         }
 
     @staticmethod

@@ -7,6 +7,7 @@ JUDGMENT_ITEMS = (
     ('ry', '|Ry|', 'µrad', 'surface'),
     ('pv', '平面残差 PV', 'µm', 'surface'),
     ('ttv', 'TTV·Z极差', 'µm', 'surface'),
+    ('p97_half', 'VIG · P97/2', 'µm', 'vig'),
     ('parallel', '平行度·合成夹角', 'µrad', 'parallel'),
 )
 ABSOLUTE_KEYS = {'rx', 'ry'}
@@ -38,7 +39,9 @@ def judge_measurements(values, spec, scope, keys=None):
     selected_keys = None if keys is None else set(keys)
     items = []
     for key, label, unit, item_scope in JUDGMENT_ITEMS:
-        if (item_scope != scope or spec[key] is None
+        applies = item_scope == scope or (item_scope == 'vig' and scope == 'surface'
+                                          and selected_keys is not None and key in selected_keys)
+        if (not applies or spec[key] is None
                 or (selected_keys is not None and key not in selected_keys)):
             continue
         value = _finite(values.get(key))

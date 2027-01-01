@@ -902,7 +902,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.pin_line = PinFrame()
         self.pin_line.setFrameShape(PinFrame.Shape.HLine)
         self.pin_line.setFixedHeight(1)
-        self.all_modules.setFixedSize(64, 36)
+        self.all_modules.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        bind_icon(self.all_modules, lambda: workspace_icon('grid', '#606974'))
+        self.all_modules.setFixedSize(64, 64)
         self.all_modules.clicked.connect(lambda: choose_module(self))
         self.module_rail_layout.insertWidget(1+len(self.module_buttons), self.all_modules)
         self._load_module_extensions()
@@ -1642,6 +1644,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.lbl_rx = AdaptiveMetricLabel("--")
         self.lbl_ry = AdaptiveMetricLabel("--")
         self.lbl_rms = AdaptiveMetricLabel("--")
+        self.lbl_p97 = AdaptiveMetricLabel("--")
         self.lbl_std3 = AdaptiveMetricLabel("--")
         self._metric_cards = [self._make_metric_card("Mean Z (mm)", self.lbl_z)]
         pv_card = self._make_metric_card("平面残差 PV (µm)", self.lbl_pv, accent=True)
@@ -1652,12 +1655,13 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             self._make_metric_card("Rx (µrad)", self.lbl_rx),
             self._make_metric_card("Ry (µrad)", self.lbl_ry),
             self._make_metric_card('3σ (µm)', self.lbl_std3),
+            self._make_metric_card('P97/2 (µm)', self.lbl_p97),
             self._make_judgment_card('single')]
         for i, card in enumerate(self._metric_cards):
             cards.addWidget(card,0,i)
         self._metric_grid = cards
         self._results_strip = strip
-        self._single_cards = dict(zip(('mean_z','pv','rms','ttv','rx','ry','std3'), self._metric_cards[:-1]))
+        self._single_cards = dict(zip(('mean_z','pv','rms','ttv','rx','ry','std3','p97_half'), self._metric_cards[:-1]))
         self._layout_single_metric_cards()
         strip.installEventFilter(self)
         metric_surface = QFrame()
@@ -1689,6 +1693,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
     def _clear_result_labels(self):
         self._single_display_metrics = None
         self.lbl_rms.setText("--")
+        self.lbl_p97.setText("--")
         self.lbl_std3.setText("--")
         self.lbl_std3.setToolTip("")
         if not hasattr(self, 'lbl_eqn'):
@@ -2030,7 +2035,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             "高阶模型仅用于识别异常点。三阶模型自由度更高，可能将部分缓慢变化解释为真实趋势；"
             "建议仅在已知存在三阶低频形貌时使用。")
         fl.addWidget(self.cb_sigma_residual, 3, 1, 1, 3)
-        self.lbl_gaussian_sigma = QLabel("空间σ (mm):")
+        self.lbl_gaussian_sigma = QLabel("截止波长 λc")
         self.lbl_gaussian_sigma.setToolTip(
             "高斯低通的物理空间标准差。有效作用半径约为3σ；数值越大，曲面越平滑，空间分辨率越低。")
         fl.addWidget(self.lbl_gaussian_sigma, 4, 0)
@@ -2042,7 +2047,32 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.spin_gaussian_sigma.setSuffix(" mm")
         self.spin_gaussian_sigma.setToolTip(
             "建议从采样间距的1~2倍开始。滤波不会填孔；规则矩阵使用有效掩码归一化，点云使用3σ半径邻域。")
-        fl.addWidget(self.spin_gaussian_sigma, 4, 1, 1, 3)
+        from .spatial_evaluation import FACTOR
+        from PyQt6.QtCore import QSignalBlocker
+        sigma = self.spin_gaussian_sigma
+        cutoff = self.spin_cutoff = NoWheelDoubleSpinBox()
+        cutoff.setDecimals(5)
+        cutoff.setRange(sigma.minimum()/FACTOR, sigma.maximum()/FACTOR)
+        cutoff.setSuffix(" mm")
+        cutoff.setSingleStep(.05)
+        cutoff.setKeyboardTracking(False)
+        self.sigma_note = QLabel()
+        self.sigma_note.setObjectName("mutedNote")
+        cutoff.setToolTip("截止波长处振幅保留 50%。" + sigma.toolTip())
+        self.lbl_gaussian_sigma.setToolTip(cutoff.toolTip())
+
+        def sync_cutoff():
+            with QSignalBlocker(cutoff):
+                cutoff.setValue(sigma.value()/FACTOR)
+            self.sigma_note.setText(f"空间 σ = {sigma.value():.6g} mm")
+
+        self.sync_cutoff = sync_cutoff
+        sigma.valueChanged.connect(sync_cutoff)
+        cutoff.valueChanged.connect(lambda value: sigma.setValue(value*FACTOR))
+        sync_cutoff()
+        fl.removeWidget(sigma)
+        sigma.hide()
+        fl.addWidget(self.sigma_note, 7, 0, 1, 4)
         # A single parameter pair per row keeps the narrow inspector readable.
         for row, label, control in (
                 (1, self.lbl_k, self.spin_k),
@@ -2050,7 +2080,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                 (3, self.lbl_sigma, self.spin_sigma),
                 (4, self.lbl_sigma_iter, self.spin_sigma_iter),
                 (5, self.lbl_sigma_model, self.cb_sigma_residual),
-                (6, self.lbl_gaussian_sigma, self.spin_gaussian_sigma)):
+                (6, self.lbl_gaussian_sigma, self.spin_cutoff)):
             fl.removeWidget(label)
             fl.removeWidget(control)
             fl.addWidget(label, row, 0)
@@ -2060,11 +2090,13 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.lbl_filter_info = QLabel("滤波剔除: 0 点 | 手动删除: 0 点")
         self.lbl_filter_info.setObjectName("mutedNote")
         self.lbl_filter_info.setWordWrap(True)
-        fl.addWidget(self.lbl_filter_info, 7, 0, 1, 4)
+        fl.addWidget(self.lbl_filter_info, 8, 0, 1, 4)
         from .spatial_dialog import open_evaluation
         self.btn_evaluate_filter = QPushButton("空间滤波评估…")
+        self.btn_evaluate_filter.setStyleSheet("padding: 3px 8px;")
+        self.btn_evaluate_filter.setMinimumHeight(self.btn_evaluate_filter.fontMetrics().height()+12)
         self.btn_evaluate_filter.clicked.connect(lambda: open_evaluation(self))
-        fl.addWidget(self.btn_evaluate_filter, 8, 0, 1, 4)
+        fl.addWidget(self.btn_evaluate_filter, 9, 0, 1, 4)
         self.cb_filter.currentIndexChanged.connect(self._on_filter_mode_changed)
         self.spin_k.valueChanged.connect(self._on_filter_param_changed)
         self.spin_thresh.valueChanged.connect(self._on_filter_param_changed)
@@ -2656,6 +2688,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             button.setFixedHeight(size)
             button.setVisible(visible)
             active_hidden |= not visible and i == self.tabs.currentIndex()
+        self.all_modules.setIconSize(icon_size)
         self.all_modules.setText('● 全部' if active_hidden else '全部模块')
         layout.activate()
 
@@ -3205,7 +3238,8 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                   self.lbl_sigma_model, self.cb_sigma_residual):
             w.setEnabled(sigma_on)
             w.setVisible(sigma_on)
-        for w in (self.lbl_gaussian_sigma, self.spin_gaussian_sigma):
+        self.sync_cutoff()
+        for w in (self.lbl_gaussian_sigma, self.spin_cutoff, self.sigma_note):
             w.setEnabled(gaussian_on)
             w.setVisible(gaussian_on)
 
@@ -3636,7 +3670,8 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                        self.canvas.ax3d.azim),
             }
         saved_scene_zoom = (getattr(self, '_last_3d_fitted_zoom', None)
-                            if preserve_view else None)
+                            if preserve_view and getattr(self, '_fit_canvas_size', None) ==
+                            self.canvas.ax3d.figure.canvas.get_width_height() else None)
         roi_active = self._roi_is_active()
         xy_plot_idx = (np.flatnonzero(self.manual_mask) if self.manual_mask is not None
                        else self.active_idx)
@@ -3959,6 +3994,10 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.canvas.ax3d.view_init(elev=elev, azim=azim)
 
     def _fit_main_3d_scene(self):
+        size = self.canvas.ax3d.figure.canvas.get_width_height()
+        if min(size) < 64:
+            return
+        self._fit_canvas_size = size
         _, self._last_3d_fitted_zoom = fit_surface_box_to_canvas(
             self.canvas.ax3d, *self._last_3d_fit_data,
             max_zoom=MAIN_3D_SCENE_ZOOM, min_z_ratio=0.18,

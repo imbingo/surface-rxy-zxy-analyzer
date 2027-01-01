@@ -135,7 +135,7 @@ def _layer(path, recipe, cancel):
         z = AnalysisCore.spatial_gaussian_filter(
             x, y, z, sigma_mm=f['gaussian_sigma_mm'], cancel_event=cancel)
     check_task_control(cancel)
-    metrics = AnalysisCore.compute_plane_metrics(x, y, z)
+    metrics = display_metrics(x, y, z)
     shown = metrics if mode == 'raw' else display_metrics(x, y, z, mode)
     summary = dict(name=path.name, input_points=len(data), finite_points=len(finite),
                    roi_points=roi_count, fitted_points=len(idx),
@@ -184,7 +184,7 @@ def run_recipe(recipe, files, *, cancel_event=None, progress=None):
     report(62, '合并结果')
     summary = dict(version=APP_VERSION, module=module, layers=summaries,
                    units=dict(x='mm', y='mm', z='mm', mean_z='mm', pv='µm', rms='µm',
-                              std3='µm', ttv='µm', rx='µrad', ry='µrad',
+                              std3='µm', p97_half='µm', ttv='µm', rx='µrad', ry='µrad',
                               drx='µrad', dry='µrad', angle='µrad', step_height='mm'))
     spec = recipe.get('calculation', {}).get('judgment', {})
     if module == 'single':

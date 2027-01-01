@@ -3,6 +3,31 @@ import numpy as np
 from .pose_operations import evaluate_pose
 
 
+def central97_half_um(blocks, n):
+    """Exact linear percentiles via four 16-bit passes over finite Z in mm."""
+    positions = np.array([.015,.985])*(n-1)
+    ranks = np.column_stack((np.floor(positions),np.ceil(positions))).astype(np.int64).ravel()
+    prefixes = np.zeros(4,dtype=np.uint64)
+    sign = np.uint64(1<<63)
+    for shift in (48,32,16,0):
+        hist = {key:np.zeros(65536,dtype=np.int64) for key in np.unique(prefixes)}
+        for z in blocks():
+            bits = np.asarray(z,dtype=np.float64).view(np.uint64)
+            keys = np.where(bits & sign, ~bits, bits ^ sign)
+            for prefix, counts in hist.items():
+                subset = keys if shift==48 else keys[(keys >> (shift+16))==prefix]
+                counts += np.bincount(((subset >> shift)&65535).astype(np.int64),minlength=65536)
+        for i,prefix in enumerate(prefixes):
+            sums = hist[prefix].cumsum()
+            bucket = int(sums.searchsorted(ranks[i],side='right'))
+            if bucket:
+                ranks[i] -= sums[bucket-1]
+            prefixes[i] = (int(prefix)<<16) | bucket
+    values = np.where(prefixes & sign,prefixes ^ sign,~prefixes).view(np.float64).reshape(2,2)
+    lo,hi = values[:,0]+(positions%1)*(values[:,1]-values[:,0])
+    return float((hi-lo)*500)
+
+
 class NativeMatrixSource:
     def __init__(self, raw, dx, dy, check=lambda: None, *, origin=(0.,0.), scale=.001):
         if not all(np.isfinite([dx, dy, scale, *origin])) or not dx or not dy or scale<=0:
@@ -60,7 +85,7 @@ class NativeMatrixSource:
             Z=self.raw[rows,cols].astype(float)*(1. if source_units else self.z_scale_to_mm),
             _matrix_row=rows, _matrix_col=cols, _topology_row=rows, _topology_col=cols))
 
-    def measure(self, pipeline, roi, report):
+    def measure(self, pipeline, roi, report, *, p97=False):
         m, sign = self.pose(pipeline)
         l, r, b, t = self.window(m, roi)
         if r <= l or t <= b:
@@ -132,7 +157,10 @@ class NativeMatrixSource:
                     if key not in peaks or direction*(values[j]-peaks[key][0]) > 0:
                         peaks[key] = (values[j], x[j], y[j], rows[j], cols[j])
         c = mean[2]-a*mean[0]-beta*mean[1]
-        return dict(a=a,b=beta,c=c,coeffs=np.array([a,beta,c]),envelopes=envelopes,n=n, mean_z=mean[2], rx=np.arctan(beta)*1e6, ry=-np.arctan(a)*1e6,
+        extra = {}
+        if p97:
+            extra['p97_half'] = central97_half_um(lambda: (v[2] for v in chunks('计算全量 P97/2')),n)
+        return dict(**extra,a=a,b=beta,c=c,coeffs=np.array([a,beta,c]),envelopes=envelopes,n=n, mean_z=mean[2], rx=np.arctan(beta)*1e6, ry=-np.arctan(a)*1e6,
                     pv=1000*(peaks['Dmax'][0]-peaks['Dmin'][0]),
                     ttv=1000*(peaks['Zmax'][0]-peaks['Zmin'][0]),
                     rms=1000*np.sqrt(ss/n), std3=3000*np.sqrt(max(0.,gram[2,2])/n), peaks=peaks)

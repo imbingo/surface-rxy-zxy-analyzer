@@ -11,7 +11,7 @@ from .polynomial import evaluate_polynomial_surface, fit_polynomial_surface
 SINGLE_ITEMS = (
     ('mean_z', 'Mean Z', 'mm'), ('pv', 'PV', 'µm'), ('rms','RMS','µm'),
     ('ttv', 'TTV·Z极差', 'µm'), ('rx', '|Rx|', 'µrad'),
-    ('ry', '|Ry|', 'µrad'), ('std3', '3σ', 'µm'),
+    ('ry', '|Ry|', 'µrad'), ('std3', '3σ', 'µm'), ('p97_half', 'P97/2', 'µm'),
 )
 
 
@@ -45,6 +45,8 @@ def display_metrics(x, y, z_mm, mode='raw', model=None):
         metrics['pv'] = float(np.ptp(z) * 1000.)
         metrics['rms'] = float(np.sqrt(np.mean(z**2)) * 1000.)
     metrics['std3'] = float(3 * np.std(z, ddof=0) * 1000.)
+    low, high = np.percentile(z, [1.5, 98.5])
+    metrics['p97_half'] = float((high-low)*500.)
     metrics['display_mode'] = mode
     return metrics
 

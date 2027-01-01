@@ -390,6 +390,7 @@ def open_evaluation(host):
         with Q.QSignalBlocker(target.spin_gaussian_sigma), Q.QSignalBlocker(target.cb_filter):
             if dialog.selected:
                 target.spin_gaussian_sigma.setValue(dialog.selected*FACTOR)
+                target.sync_cutoff()
             target.cb_filter.setCurrentIndex(4 if dialog.selected else 0)
         target._on_filter_mode_changed()
 

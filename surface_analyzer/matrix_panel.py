@@ -79,8 +79,8 @@ class MatrixPanel(W.QWidget):
         self.generation = 0
         layout = W.QVBoxLayout(self)
         layout.setContentsMargins(0,0,0,0)
-        bar = W.QHBoxLayout()
-        layout.addLayout(bar)
+        self.tools = W.QHBoxLayout()
+        layout.addLayout(self.tools)
         self.angle = NoWheelDoubleSpinBox()
         self.angle.setRange(-360,360)
         self.angle.setDecimals(5)
@@ -95,9 +95,15 @@ class MatrixPanel(W.QWidget):
         self.overlay.toggled.connect(lambda:self.paint_map())
         from .spatial_dialog import open_evaluation
         evaluate = W.QPushButton("空间滤波评估…")
+        evaluate.setStyleSheet("padding: 3px 8px;")
+        evaluate.setMinimumSize(evaluate.sizeHint())
         evaluate.clicked.connect(lambda: open_evaluation(host))
-        for item in (self.angle,self.zero,self.flip,self.apply,self.overlay,evaluate):
-            bar.addWidget(item)
+        for group in ((self.angle,self.zero,self.flip),(self.apply,self.overlay,evaluate)):
+            bar = W.QHBoxLayout()
+            for item in group:
+                bar.addWidget(item)
+            bar.addStretch()
+            self.tools.addLayout(bar)
         self.canvas = FigureCanvasQTAgg(Figure(layout='constrained'))
         layout.addWidget(self.canvas,1)
         fig = self.canvas.figure
@@ -115,6 +121,13 @@ class MatrixPanel(W.QWidget):
         for control in [host.workflow_tabs.tabBar(),host.btn_export_report,host.btn_import_recipe,
                         host.btn_export_workspace,host.btn_apply_map,host.btn_batch,host.btn_data_preview]:
             control.installEventFilter(self)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        direction = W.QBoxLayout.Direction
+        if hasattr(self,'tools'):
+            width = sum(self.tools.itemAt(i).minimumSize().width() for i in range(self.tools.count()))
+            self.tools.setDirection(direction.TopToBottom if self.width()<width+16 else direction.LeftToRight)
 
     def query(self,event):
         if event.inaxes is not self.ax or event.button!=3 or self.plane is None:
@@ -189,8 +202,9 @@ class MatrixPanel(W.QWidget):
                 self.summary.setText(message)
                 self.status()
 
+        p97 = 'p97_half' in host._single_metric_config()['visible']
         def work(progress,cancel):
-            return plane.measure(pipeline,roi,ReadContext(progress,cancel).report)
+            return plane.measure(pipeline,roi,ReadContext(progress,cancel).report,p97=p97)
 
         def done(out):
             if not current():
@@ -200,6 +214,8 @@ class MatrixPanel(W.QWidget):
             a,b,c = host.current_coeffs
             host.lbl_eqn.setText(f'Z = {a:.4f}·X + {b:.4f}·Y + {c:.4f}')
             host.last_metrics = {k:out[k] for k in ('a','b','c','mean_z','pv','ttv','rms','rx','ry','std3')}
+            if 'p97_half' in out:
+                host.last_metrics['p97_half'] = out['p97_half']
             host._single_display_metrics = host.last_metrics
             for field,label in host._judgment_metric_labels('single').items():
                 if field in out:

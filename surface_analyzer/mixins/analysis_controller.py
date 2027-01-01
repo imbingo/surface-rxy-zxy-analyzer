@@ -482,7 +482,7 @@ class AnalysisController(AnalysisMixin):
                 self._clear_result_labels()
                 self.lbl_eqn.setText("高度面拟合不可用")
                 self.lbl_eqn.setToolTip(str(exc))
-                for label in (self.lbl_z, self.lbl_pv, self.lbl_ttv, self.lbl_rx, self.lbl_ry, self.lbl_rms, self.lbl_std3):
+                for label in (self.lbl_z, self.lbl_pv, self.lbl_ttv, self.lbl_rx, self.lbl_ry, self.lbl_rms, self.lbl_p97, self.lbl_std3):
                     label.setText("不可用")
                     label.setToolTip(str(exc))
                 self._update_surface_display_metrics()

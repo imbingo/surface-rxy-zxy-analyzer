@@ -703,8 +703,17 @@ def test_visibility_targets_frame_draft_and_measurement_reset(workspace):
     module.table.clearSelection()
     module.table.setFocus()
     QTest.keyClick(module.table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
-    assert set(module.selected()) == {'P0', 'P2'}
-    hidden.setCheckState(Qt.CheckState.Checked)
+    assert set(module.selected()) == {'P0','P1','P2'}
+    def click(row, modifiers):
+        pos = module.table.visualItemRect(module.table.item(row, 1)).center()
+        QTest.mouseClick(module.table.viewport(), Qt.MouseButton.LeftButton, modifiers, pos)
+    click(0, Qt.KeyboardModifier.ControlModifier)
+    assert set(module.selected()) == {'P1','P2'}
+    click(2, Qt.KeyboardModifier.ShiftModifier)
+    assert not module.selected()
+    click(2, Qt.KeyboardModifier.ShiftModifier)
+    click(1, Qt.KeyboardModifier.ControlModifier)
+    click(0, Qt.KeyboardModifier.NoModifier)
     assert set(module.workflow_recipe()['targets']) == {'P0', 'P2'}
     module.workflow.setCurrentIndex(1)
     module.origin.setCurrentText('P1')
@@ -745,7 +754,7 @@ def test_visibility_targets_frame_draft_and_measurement_reset(workspace):
         assert module.step_area.isVisible()
         assert module.step_area.horizontalScrollBar().maximum() == 0
     assert module.color_title.isVisible()
-    buttons = (module.convert, module.preview, module.grid_button, module.math_button, module.transfer_button)
+    buttons = (module.convert, module.preview, module.grid_button, module.math_button)
     centers = [button.geometry().center().y() for button in buttons]
     assert max(centers) - min(centers) <= 1
     assert all(button.toolTip() for button in buttons)

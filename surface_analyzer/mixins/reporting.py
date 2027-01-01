@@ -1068,6 +1068,8 @@ class ReportingMixin:
             f"3σ(总体 ddof=0) = {metrics['std3']:.3f} µm\n"
             f"指标显示口径: {display_surface_mode}\n"
         )
+        if 'p97_half' in metrics and 'p97_half' in self._single_metric_config()['visible']:
+            results_text += f"P97/2 = {metrics['p97_half']:.3f} µm\n"
         judgment = judgment_summary(self.current_judgment('single', metrics))
         if judgment:
             results_text += f"\n\n{judgment}"

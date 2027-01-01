@@ -43,7 +43,7 @@ class JudgmentSpecDialog(QDialog):
                 edit.setEnabled(check.isChecked()); check.toggled.connect(edit.setEnabled)
                 single_grid.addWidget(check, row, 0); single_grid.addWidget(edit, row, 1)
                 self._single_rows[key] = (check, edit)
-            single_grid.addWidget(QLabel('3σ 使用总体标准差 ddof=0；全部单层指标跟随显示面型。'), len(SINGLE_ITEMS)+1, 0, 1, 2)
+            single_grid.addWidget(QLabel('跟随显示面型。3σ 使用总体标准差。P97/2 = (P98.5 − P1.5) / 2。'), len(SINGLE_ITEMS)+1, 0, 1, 2)
             tabs.addTab(page, '单层指标与规格')
             other = QWidget(); other_layout = QVBoxLayout(other)
             tabs.addTab(other, '膜厚 / 平行度 / 扩展规格')

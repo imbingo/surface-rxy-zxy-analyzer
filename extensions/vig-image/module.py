@@ -219,8 +219,8 @@ class VigImageModule:
             self.metric_labels[key] = label
         self.judgment_card = self.host.make_judgment_card(
             self.key,
-            {'rx': self.metric_labels['rx'], 'ry': self.metric_labels['ry']},
-            ('rx', 'ry'),
+            {'rx': self.metric_labels['rx'], 'ry': self.metric_labels['ry'], 'p97_half': self.metric_labels['p97_half']},
+            ('rx', 'ry', 'p97_half'),
         )
         grid.addWidget(self.judgment_card, 1, 3)
         self.metric_labels['z'].setToolTip('报告 Z 与 image 同向，为有效点 image 均值，等于拟合截距的相反数。')
@@ -528,7 +528,7 @@ class VigImageModule:
         for key in ('rms', 'std3', 'p97_half'):
             self.metric_labels[key].setText(f"{plane[key] * 1e6:.5g}")
         judgment_values = {
-            'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6,
+            'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6, 'p97_half': plane['p97_half'] * 1e6,
         }
         quality = payload.get('metric_quality') or {}
         if quality.get('estimated'):
@@ -699,7 +699,7 @@ class VigImageModule:
         payload = self.result
         plane = payload['plane']
         judgment = self.host.current_judgment(
-            self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6})
+            self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6, 'p97_half': plane['p97_half'] * 1e6})
         return [
             f"# Surface Analyzer {APP_VERSION}",
             f"# 导出时间: {datetime.now().isoformat(timespec='seconds')}",
@@ -722,10 +722,10 @@ class VigImageModule:
             f"# Z: {-plane['z'] * 1e6:.12g} µm (image)",
             f"# RMS: {plane['rms'] * 1e6:.9g} µm；3σ: {plane['std3'] * 1e6:.9g} µm；"
             f"P97/2: {plane['p97_half'] * 1e6:.9g} µm",
-            f"# 判定: {self.host.judgment_summary(self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6})}",
+            f"# 判定: {self.host.judgment_summary(self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6, 'p97_half': plane['p97_half'] * 1e6})}",
             f"# 导出坐标原点: {self.host.export_origin_offset(payload['x'], payload['y'])[2]}",
             *[f"# {line}" for line in self.host.judgment_lines(
-                self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6})],
+                self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6, 'p97_half': plane['p97_half'] * 1e6})],
         ]
 
     def export_vig_csv(self):
@@ -762,9 +762,9 @@ class VigImageModule:
         dx, dy, origin_line = self.host.export_origin_offset(
             payload['x'], payload['y'])
         judgment = self.host.judgment_lines(
-            self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6})
+            self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6, 'p97_half': plane['p97_half'] * 1e6})
         judgment_summary = self.host.judgment_summary(
-            self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6})
+            self.key, {'rx': plane['rx'] * 1e6, 'ry': plane['ry'] * 1e6, 'p97_half': plane['p97_half'] * 1e6})
         figure = Figure(
             figsize=(17, 10.5), facecolor='white', constrained_layout=True)
         FigureCanvasAgg(figure)

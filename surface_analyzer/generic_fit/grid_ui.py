@@ -6,7 +6,7 @@ import numpy as np
 from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QCheckBox
 from surface_analyzer.workers import TaskCancelled
 from .alignment import Feature
-from .grid import MAX_INPUT, MAX_NODES, METHODS, layout, interpolate, combine, transfer
+from .grid import MAX_INPUT, MAX_NODES, METHODS, layout, interpolate, combine
 
 
 def source(module):
@@ -122,7 +122,12 @@ def start_grid(module, name, rec, frame, points, options):
             filter={}, roi={}, transform_pipeline=(), manual_deletion={'deleted_point_indices':np.array([],int)},
             point_indices=np.flatnonzero(status))
         scope = f"插值估算 · {meta['method']} · {frame['name']} · 有效 {len(local):,}/{z.size:,} · 实测重合 {np.count_nonzero(status==1):,}"
-        return dict(snapshot=snapshot, geometry=feature, surface=prepare(xyz,check), scope=scope,
+        check()
+        progress(94, '构建多面形貌预览')
+        surface = prepare(xyz,check)
+        check()
+        progress(99, '更新网格特征')
+        return dict(snapshot=snapshot, geometry=feature, surface=surface, scope=scope,
                     grid=(meta,z,status), quality=None, fit=None)
 
     def accept(record):
@@ -172,25 +177,24 @@ def export_grid(module):
     module.host.run_task('导出网格', work, lambda _: module.message('已导出矩阵及网格元数据。'), on_error=module.message)
 
 
-def open_math(module, golden):
+def open_math(module):
     from .module import NoWheelComboBox
     names = module.selected()
-    if len(names) not in ((3,) if golden else (2,3)):
+    if len(names) not in (2,3):
         return module.message('请选中运算所需的原始测量面。')
     records = [module.records[n] for n in names]
     if any(not r.get('snapshot') or r['geometry'].kind not in ('平面','测点集')
            or 'grid' in r or 'operation' in r for r in records):
         return module.message('请选择原始平面或测点集。')
     frame = frame_info(module)
-    title = '基准传递' if golden else '多面运算'
+    title = '多面运算'
     dialog = QDialog(module.math_button)
     dialog.setWindowTitle(title+' · '+frame['name'])
     form = QFormLayout(dialog)
     equation = NoWheelComboBox()
-    equation.addItems(['A + 平面拟合(C − B局部)'] if golden else
-                      ['A + B − C'] if len(names)==3 else ['A − B','A + B'])
+    equation.addItems(['A + B − C'] if len(names)==3 else ['A − B','A + B'])
     form.addRow('计算方式', equation)
-    roles = ['A 物料','B 密集 Golden','C 三坐标 Golden / IF'] if golden else ['A 目标面','B','C']
+    roles = ['A 目标面','B','C']
     picks = []
     for i, name in enumerate(names):
         combo = NoWheelComboBox()
@@ -198,15 +202,10 @@ def open_math(module, golden):
         combo.setCurrentIndex(i)
         form.addRow(roles[i],combo)
         picks.append(combo)
-    radius = QLineEdit('1')
     method = NoWheelComboBox()
     method.addItems(METHODS)
-    if golden:
-        form.addRow('局部半径 (mm)', radius)
-        form.addRow(QLabel('仅适用同一 Golden 表面、共用测量基准、无变形。\nIF 为平面，仅做小角度 Z 补偿。仅保留有效配对凸包内的 A 点。'))
-    else:
-        form.addRow('非重合点插值',method)
-        form.addRow(QLabel('沿用 A 的 XY，仅保留共同有效范围。\n三次和 TPS 可能过冲，最近邻呈阶梯。'))
+    form.addRow('非重合点插值',method)
+    form.addRow(QLabel('沿用 A 的 XY，仅保留共同有效范围。三次和 TPS 可能过冲。'))
     form.addRow(QLabel('请核对顺序、单位和 XY / Rz 对准。孔洞及台阶请先分区。'))
     if any(r['snapshot']['import_info'].get('sampled') for r in records):
         form.addRow(QLabel('含抽样数据，仅使用写入的保留点。'))
@@ -227,19 +226,17 @@ def open_math(module, golden):
         order = [p.currentIndex() for p in picks]
         if len(set(order))!=len(names):
             return module.message('每个角色须选择不同的面。')
-        scale = float(radius.text()) if golden else None
         run_math(module, [names[i] for i in order], [records[i] for i in order],
-                 frame, equation.currentText(), method.currentText(), scale)
+                 frame, equation.currentText(), method.currentText())
     except ValueError as exc:
-        module.message('请检查半径和输入：'+str(exc))
+        module.message('请检查输入：'+str(exc))
     finally:
         dialog.deleteLater()
 
 
-def run_math(module, names, records, frame, formula, method, radius):
+def run_math(module, names, records, frame, formula, method):
     from .multisurface import prepare
-    golden = radius is not None
-    title = '基准传递' if golden else '多面运算'
+    title = '多面运算'
 
     def current():
         return (set(module.selected()) == set(names) and frame_info(module)==frame and
@@ -262,16 +259,10 @@ def run_math(module, names, records, frame, formula, method, radius):
         meta = dict(formula=formula, sources=names, frame=frame, unit='mm',
                     sampled=[bool(r['snapshot']['import_info'].get('sampled')) for r in records],
                     counts=list(map(len,surfaces)))
-        if golden:
-            local, ids, stats = transfer(*surfaces, radius, check, progress)
-            meta.update(stats)
-            summary = ('配对 {valid_pairs}/{total_pairs} · RMS {rms_um:.4g} µm · '
-                       '留一 RMS {loo_rms_um:.4g} µm').format(**stats)
-        else:
-            local, ids = combine(*surfaces, subtract=formula=='A − B', method=method,
-                                 check=check, progress=progress)
-            meta.update(method=method)
-            summary = method
+        local, ids = combine(*surfaces, subtract=formula=='A − B', method=method,
+                             check=check, progress=progress)
+        meta.update(method=method)
+        summary = method
         check()
         xyz = local @ np.asarray(frame['basis']) + frame['origin']
         meta['valid'] = len(ids)

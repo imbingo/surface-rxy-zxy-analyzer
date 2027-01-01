@@ -67,6 +67,7 @@ def interpolate(points, spacing, bounds=None, boxes=(), check=lambda: None,
         w, h = len(targets), 1
     if method == METHODS[2] and (len(points)>1500 or w*h*len(points)>150_000_000):
         raise ValueError('TPS 计算量过大，请缩小区域或增大间距。')
+    progress(3, '检查重复测点')
     tree = cKDTree(xy)
     tol = max(1e-10, 16*np.spacing(max(1., abs(xy).max())))
     near = tree.query(xy, k=2)[0][:, 1] <= tol
@@ -83,7 +84,9 @@ def interpolate(points, spacing, bounds=None, boxes=(), check=lambda: None,
     except QhullError as exc:
         raise ValueError('三角剖分失败，请检查 XY 分布。') from exc
     check()
-    reject = blocked(xy[mesh.simplices], boxes, check)
+    progress(16, '准备'+method+'插值模型')
+    reject = blocked(xy[mesh.simplices], boxes, check) if boxes else np.zeros(len(mesh.simplices),bool)
+    check()
     if method == METHODS[1]:
         from scipy.interpolate import CloughTocher2DInterpolator
         model = CloughTocher2DInterpolator(mesh, points[:, 2])
