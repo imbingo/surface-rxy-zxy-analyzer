@@ -12,7 +12,7 @@ permissions:
 jobs:
   installed:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,6 +24,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          gh run watch '${{ inputs.build_run }}' --repo $env:GITHUB_REPOSITORY --interval 30 --exit-status
+          if ($LASTEXITCODE) { throw 'Release acceptance failed' }
           gh run download '${{ inputs.build_run }}' --repo $env:GITHUB_REPOSITORY --name candidate --dir "$env:RUNNER_TEMP/candidate"
           if ($LASTEXITCODE) { throw 'Candidate unavailable' }
           python sdk/build.py
