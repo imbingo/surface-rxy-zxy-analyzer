@@ -7,6 +7,13 @@ from .alignment import Feature
 MAX_NODES = 1_000_000
 
 
+def eligible(r):
+    s = r.get('snapshot')
+    return bool(s and 'xyz' in s and r['geometry'].kind in ('平面','测点集')
+                and not {'operation','grid'}.intersection(r)
+                and r.get('rigid_alignment',{}).get('quantity_kind','absolute_surface')=='absolute_surface')
+
+
 def match_exact(target, source, audit=None):
     """Accept only unambiguous matches within roundoff, in both directions."""
     from scipy.spatial import cKDTree
@@ -68,8 +75,7 @@ def open_math(module):
     if len(names) not in (2,3):
         return module.message('请选中运算所需的原始测量面。')
     records = [module.records[n] for n in names]
-    if any(not r.get('snapshot') or r['geometry'].kind not in ('平面','测点集')
-           or 'grid' in r or 'operation' in r for r in records):
+    if not all(map(eligible,records)):
         return module.message('请选择原始平面或测点集。')
     frame = frame_info(module)
     title = '多面运算'
@@ -141,6 +147,8 @@ def open_math(module):
 def run_math(module, names, records, frame, formula, cross):
     from .multisurface import prepare
     title = '多面运算'
+    if not all(map(eligible,records)):
+        return module.message('请选择绝对测量面。')
 
     def current():
         return (set(module.selected()) == set(names) and frame_info(module)==frame and

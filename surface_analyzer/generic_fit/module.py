@@ -527,6 +527,18 @@ class GenericPlaneFitModule:
         self.math_button.setToolTip('选择 2 至 3 个原始平面或测点集。')
         self.math_button.clicked.connect(lambda: open_math(self))
         row.addWidget(self.math_button)
+        from .rigid_dialog import open_rigid
+        self.rigid_button = QPushButton('刚体对齐…')
+        self.rigid_button.setToolTip('勾选两个平面或测点集，固定 A 并调整 B。')
+        self.rigid_button.clicked.connect(lambda:open_rigid(self))
+        row.addWidget(self.rigid_button)
+        self.more_math = QPushButton('更多…')
+        menu = QMenu(self.more_math)
+        self.math_action = menu.addAction('多面运算…', self.math_button.click)
+        self.rigid_action = menu.addAction('刚体对齐…', self.rigid_button.click)
+        self.more_math.setMenu(menu)
+        self.more_math.hide()
+        row.addWidget(self.more_math)
         row.addStretch()
         form.addLayout(row)
         form.setContentsMargins(2, 2, 2, 2)
@@ -599,7 +611,7 @@ class GenericPlaneFitModule:
             spin.valueChanged.connect(self.invalidate_frame)
         self.host.register_task_controls((self.construct_button, self.construct_name, self.construct_kind,
             *self.operands, *self.sources, *self.axes, self.origin, *self.axis_origins, *self.origin_inputs,
-            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.math_button))
+            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.math_button, self.rigid_button))
         for combo in (*self.operands, *self.sources, *self.axis_origins, self.origin, self.frame_picker):
             combo.setMinimumContentsLength(4)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -1495,16 +1507,22 @@ class GenericPlaneFitModule:
         return dict(color=payload['color'])
 
     def _check_compact(self):
+        narrow = self.step_area.width() < 490
+        self.more_math.setVisible(narrow)
+        self.math_button.setVisible(not narrow)
+        self.rigid_button.setVisible(not narrow)
         if self.canvas.isVisible() and (self.view.window().height()<750) != getattr(self,'_compact',None):
             self.render()
 
     def _selection_actions(self, selected):
         self.convert.setEnabled(bool(self.frame and any(self.records[n]['snapshot'] is not None for n in selected)))
         single = self.records[selected[0]] if len(selected)==1 else {}
-        eligible = all(self.records[n].get('snapshot') and
-                       self.records[n]['geometry'].kind in ('平面','测点集') and
-                       not {'operation','grid'}.intersection(self.records[n]) for n in selected)
-        self.math_button.setEnabled(eligible and len(selected) in (2,3))
+        from .surface_math import eligible
+        valid = all(eligible(self.records[n]) for n in selected)
+        self.rigid_button.setEnabled(valid and len(selected)==2)
+        self.math_button.setEnabled(valid and len(selected) in (2,3))
+        self.math_action.setEnabled(self.math_button.isEnabled())
+        self.rigid_action.setEnabled(self.rigid_button.isEnabled())
         self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or single.get('operation',{}).get('quantity_kind')=='absolute_surface'))
         self.conversion_note.setText(f'已选 {len(selected)} 项 · 已转换 {sum(n in self.converted for n in selected)} 项')
 
@@ -1912,8 +1930,9 @@ class GenericPlaneFitModule:
                 progress(int(90*i/len(records)), '保存 '+name)
                 feature, fit = record['geometry'], record['fit']
                 payload['features'][name] = dict(kind=feature.kind, point_mm=feature.point,
-                    quantity_kind=record.get('operation',{}).get('quantity_kind','geometry'),
-                    generation_frame=record.get('operation',{}).get('frame'),
+                    rigid_alignment=record.get('rigid_alignment'),
+                    quantity_kind=record.get('operation',record.get('rigid_alignment',{})).get('quantity_kind','geometry'),
+                    generation_frame=record.get('operation',record.get('rigid_alignment',{})).get('frame'),
                     point_frame='machine',
                     direction=feature.direction, scope=record['scope'], snapshot=record['snapshot'],
                     operands=record.get('operands'), angles_deg=self.record_angles(record, frame, mode),
