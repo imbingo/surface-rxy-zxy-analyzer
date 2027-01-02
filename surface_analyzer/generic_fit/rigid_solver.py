@@ -8,6 +8,8 @@ NAMES = np.array(['ΔX','ΔY','ΔZ','Rx','Ry','Rz'])
 
 def normals(tree,check):
     p = tree.data
+    centered = p-p.mean(0)
+    reference = np.linalg.eigh(centered.T@centered)[1][:,0]
     out = np.zeros((2,len(p),3))
     for start in range(0,len(p),4096):
         check()
@@ -29,13 +31,13 @@ def normals(tree,check):
             # Reject discontinuous normal offsets and unsupported gaps.
             keep &= np.max(abs(local[:,:,0]),axis=1)<.2*pitch
             keep &= np.max(np.diff(d[:,:k],axis=1),axis=1)<=1.1*pitch
-            out[scale,start:start+len(q)] = v[:,:,0]*keep[:,None]
+            out[scale,start:start+len(q)] = v[:,:,0]*(keep*np.where(v[:,:,0]@reference<0,-1,1))[:,None]
     valid = abs(np.sum(out[0]*out[1],axis=1))>=np.cos(np.deg2rad(5))
     out[:,~valid] = 0
     return out
 
 
-def diagnostic(D,e,free,L,noise_um,six):
+def diagnostic(D,e,free,L,noise_um,final):
     sigma = max(1.4826*np.median(abs(e-np.median(e))),noise_um*.001)
     weights = np.minimum(1.,1.345*max(sigma,1e-12)/np.maximum(abs(e),1e-15))
     W = np.sqrt(weights)
@@ -46,17 +48,15 @@ def diagnostic(D,e,free,L,noise_um,six):
     reason = '、'.join(axes)+' 约束不足，请锁轴或使用三轴'
     if s[-1]<=0 or s[0]>1000*s[-1]:
         raise ValueError(reason)
-    if six and sigma<1e-14:
-        raise ValueError('残差接近零，请填写已知合成法向噪声后再求六轴。')
     units = np.array([1.]*3+[180/np.pi/L]*3)[free]
     se = sigma*np.linalg.norm(v/s[:,None],axis=0)*units
-    if np.any(se>np.array([.02]*3+[.03]*3)[free]):
+    if final and np.any(se>np.array([.02]*3+[.03]*3)[free]):
         raise ValueError('局部标准误超限，'+reason)
     delta = np.zeros(6)
     delta[free] = -(v.T@((u.T@(e*W))/s))*units
     return delta,dict(condition=s[0]/s[-1],weak_axes=axes.tolist(),weak_vectors=weak,
                       information=D.T@(weights[:,None]*D),sigma_mm=sigma,
-                      se=se if sigma>=1e-14 else None,free=NAMES[free].tolist())
+                      se=se if final and sigma>=1e-14 else None,free=NAMES[free].tolist())
 
 
 def propose_alignment(a,b,pose,free_axes,mode,check,pivot,cache,noise_um=0.):
@@ -86,10 +86,17 @@ def propose_alignment(a,b,pose,free_axes,mode,check,pivot,cache,noise_um=0.):
         check()
         R = rotation(current)
         moved = move(b,current,pivot)
-        dist,i = ta.query(moved)
-        check()
-        # Reverse lookup in B's original tree, without rebuilding it.
-        back = tb.query((a-translation(current,pivot))@R)[1]
+        if mode==3 and not final:
+            # Rebuild projected B after each tilt. Z is initially unconstrained.
+            if 'projected_a' not in cache:
+                cache['projected_a'] = cKDTree(a[:,:2])
+            dist,i = cache['projected_a'].query(moved[:,:2])
+            check()
+            back = cKDTree(moved[:,:2]).query(a[:,:2])[1]
+        else:
+            dist,i = ta.query(moved)
+            check()
+            back = tb.query((a-translation(current,pivot))@R)[1]
         check()
         j = np.flatnonzero((back[i]==np.arange(len(b))) & (dist<=gate))
         i = i[j]
@@ -110,22 +117,31 @@ def propose_alignment(a,b,pose,free_axes,mode,check,pivot,cache,noise_um=0.):
             check()
             e = np.sum(normal*(moved[j]-a[i]),axis=1)
             D = np.column_stack([normal]+[np.sum(normal*((b[j]-pivot)@dr.T),axis=1) for dr in derivatives])
-            results.append(diagnostic(D,e,free,L,noise_um,mode==6))
+            results.append(diagnostic(D,e,free,L,noise_um,final))
         delta,diag = results[0]
-        if np.any(abs(delta-results[1][0])>np.array([.02]*3+[.03]*3)):
+        # Compare coarse steps relatively; final agreement is strictly absolute.
+        limit = np.array([.02]*3+[.03]*3)
+        if not final:
+            limit += .03*np.minimum(abs(delta),abs(results[1][0]))
+        if np.any(abs(delta-results[1][0])>limit):
             raise ValueError('双尺度法向求解不一致，请锁轴。')
         if final:
             return current,dict(iterations=iteration,matched=len(i),radius_mm=L,gate_mm=gate,
                                 scales=[r[1] for r in results],converged=True,start=pose)
-        candidate = current+delta
-        if abs(candidate[4])>=85:
+        if abs(current[4]+delta[4])>=85:
             raise ValueError('迭代接近万向锁，保留原姿态。')
         n = na[0,i]
         def cost(points):
             r = abs(np.sum(n*(points-a[i]),axis=1))
             c = max(1e-12,1.345*diag['sigma_mm'])
             return np.mean(np.where(r<c,r*r,2*c*r-c*c))
-        if cost(move(b[j],candidate,pivot))>cost(moved[j])+1e-22:
+        previous = cost(moved[j])
+        for retry in range(9):
+            check()
+            candidate = current+delta/(2**retry)
+            if cost(move(b[j],candidate,pivot))<=previous+1e-22:
+                break
+        else:
             raise ValueError('配准目标恶化，保留原姿态。')
         current = candidate
         final = np.max(abs(delta))<1e-7

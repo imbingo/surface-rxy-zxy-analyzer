@@ -4,6 +4,7 @@ from threading import Event
 import numpy as np
 from PyQt6 import QtWidgets as W, QtCore as C
 from matplotlib.figure import Figure
+from surface_analyzer.widgets import NoWheelDoubleSpinBox
 from surface_analyzer.theme import ThemedFigureCanvas
 from .rigid import move, rotation, translation, repivot, level, plane, compare
 from .rigid_solver import propose_alignment, NAMES
@@ -80,10 +81,11 @@ class Dialog(W.QDialog):
         scroll.setWidgetResizable(True)
         controls = W.QWidget()
         scroll.setWidget(controls)
-        body.addWidget(scroll,5)
+        body.addWidget(scroll,6)
         left = W.QVBoxLayout(controls)
         def row(*items):
             layout = W.QHBoxLayout()
+            layout.setSpacing(5)
             for w in items:
                 layout.addWidget(w)
             left.addLayout(layout)
@@ -109,12 +111,13 @@ class Dialog(W.QDialog):
             name.setToolTip('双击此轴归零')
             name.reset.connect(lambda i=i:self.change(i,0))
             lock = W.QCheckBox('锁')
-            field = W.QDoubleSpinBox()
+            field = NoWheelDoubleSpinBox()
             field.setDecimals(9)
             field.setRange(-1e10,1e10)
             field.setKeyboardTracking(False)
             field.setSuffix(' mm' if i<3 else '°')
-            field.setFixedWidth(156)
+            field.setMinimumWidth(170)
+            field.setSizePolicy(W.QSizePolicy.Policy.Minimum,W.QSizePolicy.Policy.Fixed)
             slider = W.QSlider(C.Qt.Orientation.Horizontal)
             slider.setRange(-10000,10000)
             slider.setMinimumWidth(65)
@@ -133,14 +136,14 @@ class Dialog(W.QDialog):
         row(button('包络中心对齐',self.align_center),self.level_btn)
         self.six = W.QCheckBox('开放六轴')
         self.six.toggled.connect(self.changed)
-        self.noise = W.QDoubleSpinBox()
+        self.noise = NoWheelDoubleSpinBox()
         self.noise.setDecimals(5)
         self.noise.setSuffix(' µm')
         self.noise.setSpecialValueText('未知')
         self.noise.valueChanged.connect(self.changed)
         row(self.six,W.QLabel('合成法向噪声'),self.noise,button('局部求解',lambda:self.calculate('solve')))
         self.six.setToolTip('默认仅 ΔZ、Rx、Ry，勾选后开放全部未锁定轴')
-        self.tol = W.QDoubleSpinBox()
+        self.tol = NoWheelDoubleSpinBox()
         self.tol.setDecimals(7)
         self.tol.setRange(0,1e8)
         self.tol.setSpecialValueText('严格')
@@ -148,8 +151,9 @@ class Dialog(W.QDialog):
         self.suggest = button('建议',lambda:self.tol.setValue(self.suggestion))
         row(W.QLabel('XY 容差 (µm)'),self.tol,self.suggest)
         left.addStretch()
+        scroll.setMinimumWidth(controls.minimumSizeHint().width()+scroll.verticalScrollBar().sizeHint().width()+6)
         right = W.QVBoxLayout()
-        body.addLayout(right,6)
+        body.addLayout(right,5)
         self.plot = ThemedFigureCanvas(Figure())
         self.plot.setMinimumSize(160,120)
         self.plot.setSizePolicy(W.QSizePolicy.Policy.Ignored,W.QSizePolicy.Policy.Ignored)
@@ -162,7 +166,10 @@ class Dialog(W.QDialog):
         self.confirm = W.QCheckBox('已核对坐标、单位及 Z 朝向')
         self.save = button('新建绝对面',self.accept)
         self.save.setObjectName('accentBtn')
-        for w in (self.confirm,button('取消',self.reject),self.save):
+        bottom.addWidget(self.confirm)
+        bottom.addStretch()
+        for w in (button('取消',self.reject),self.save):
+            w.setSizePolicy(W.QSizePolicy.Policy.Fixed,W.QSizePolicy.Policy.Fixed)
             bottom.addWidget(w)
         outer.addLayout(bottom)
         self.confirm.toggled.connect(self.enable)
@@ -177,7 +184,7 @@ class Dialog(W.QDialog):
         self.cache = {}
 
     def enable(self):
-        self.save.setEnabled(self.report is not None and self.confirm.isChecked())
+        self.save.setEnabled(self.future is None and self.report is not None and self.confirm.isChecked())
 
     def locked(self):
         return np.array([x.isChecked() for x in self.locks])
@@ -238,6 +245,7 @@ class Dialog(W.QDialog):
 
     def changed(self,*_,keep=False):
         self.stop.set()
+        self.error = None
         self.report = None
         self.enable()
         self.suggest.setEnabled(False)
@@ -271,8 +279,9 @@ class Dialog(W.QDialog):
             return
         self.stop.set()
         self.stop = stop = Event()
-        self.report = None
-        self.enable()
+        if action=='measure':
+            self.report = None
+        self.save.setEnabled(False)
         self.suggest.setEnabled(False)
         self.info.setPlainText('正在计算…')
         a,b = [self.points[i] for i in self.order]
@@ -289,6 +298,7 @@ class Dialog(W.QDialog):
             if action=='solve':
                 return propose_alignment(a,b,pose,~locks,mode,check,pivot,cache,noise)
             return compare(a,b,move(b,pose,pivot),tol,check,cache)
+        self.action = action
         self.future = self.executor.submit(work)
 
     def receive(self):
@@ -298,8 +308,14 @@ class Dialog(W.QDialog):
         try:
             result = future.result()
         except Exception as exc:
-            self.info.setPlainText(str(exc))
-            return
+            if self.action=='measure':
+                self.info.setPlainText(str(exc))
+                return
+            self.error = str(exc)
+            if self.report is None:
+                self.calculate()
+                return
+            result = self.report
         if isinstance(result,tuple):
             self.apply(*result)
             return
@@ -310,9 +326,14 @@ class Dialog(W.QDialog):
         text = '绕中心位移 d 见左侧 · 等效 t (mm) '+str(translation(self.pose,self.pivot).round(6))
         if self.diag:
             d = self.diag['scales'][0]
-            text += f"\nκ {d['condition']:.3g} · 弱轴 "+'/'.join(d['weak_axes'])+' · 局部 SE (mm/°) '+('不可估' if d['se'] is None else str(d['se']))
+            text += f"\nκ {d['condition']:.3g} · 弱轴 "+'/'.join(d['weak_axes'])+' · 局部 SE (mm/°) '+(
+                '残差低于数值底，SE 不适用' if d['se'] is None else
+                '、'.join(f'{name} {value:.4g}' for name,value in zip(d['free'],d['se'])))
         if self.report['after'].get('n',0)==0:
             text += '\n无可评价配对。可检查姿态和 XY 容差，保存仅生成移动后的面。'
+        if self.error:
+            text = self.error+'\n'+text
+            self.error = None
         self.info.setPlainText(text+'\n'+describe(result))
         self.enable()
 

@@ -44,8 +44,12 @@ def test_gate(noise,kind):
     def solve(mode):
         return propose_alignment(a,a+[0,0,.01],np.zeros(6),np.ones(6,bool),mode,check,np.zeros(3),cache,noise)[0]
     np.testing.assert_allclose(solve(3),[0,0,-.01,0,0,0],atol=1e-9)
-    if kind=='strong' or (noise==.1 and kind=='200'):
+    if kind in ('strong','200'):
         np.testing.assert_allclose(solve(6),[0,0,-.01,0,0,0],atol=1e-8)
+        if kind=='200':
+            noise=3.
+            with pytest.raises(ValueError,match='标准误'):
+                solve(6)
     else:
         with pytest.raises(ValueError,match='约束不足|标准误'):
             solve(6)
@@ -117,6 +121,23 @@ def test_dialog_and_record(workspace,tmp_path,monkeypatch):
             if d.save.isEnabled():
                 break
         assert d.save.isEnabled() and d.report['after']['rms_um']<1e-7
+        from PyQt6.QtWidgets import QScrollArea
+        assert d.findChild(QScrollArea).horizontalScrollBar().maximum()==0
+        assert all(w.width()>=w.minimumSizeHint().width() for w in d.locks+d.inputs)
+        from surface_analyzer.generic_fit import rigid_dialog
+        def fail(*args):
+            raise ValueError('模拟求解失败')
+        monkeypatch.setattr(rigid_dialog,'propose_alignment',fail)
+        monkeypatch.setattr(rigid_dialog,'level',fail)
+        previous=d.report
+        for action in ('solve','level'):
+            d.calculate(action)
+            for _ in range(100):
+                QTest.qWait(15)
+                if d.save.isEnabled():
+                    break
+            assert d.report is previous and d.save.isEnabled()
+            assert '模拟求解失败' in d.info.toPlainText() and 'RMS' in d.info.toPlainText()
         return 1
     monkeypatch.setattr(Dialog,'exec',run)
     from surface_analyzer.generic_fit.rigid_dialog import open_rigid
@@ -130,3 +151,53 @@ def test_dialog_and_record(workspace,tmp_path,monkeypatch):
     assert 'operation' not in record
     result,ids,_=combine([m.records['A']['snapshot']['xyz'],xyz],'A − B')
     assert len(ids)==len(a) and np.max(abs(result[:,2]))<1e-9
+    assert m.preview.isEnabled()
+    m.preview.click()
+    wait(app,window)
+    assert len(window.df_raw)==len(a)
+    assert 'rigid_alignment' in window.import_info['memory_provenance']
+
+
+@pytest.mark.parametrize('case',['dense','exact','moderate','weak','holes','plane'])
+def test_alignment_start(case):
+    rng=np.random.default_rng(7)
+    b=cloud()
+    x,y=b[:,:2].T
+    pose=np.array([.3,-.2,.5,3.,-2.,4.])
+    mode=6
+    noise=.0001
+    if case=='dense':
+        b=cloud(.05)
+        b[:,2]=.002*np.sin(b[:,0]*3)*np.cos(b[:,1]*3)
+        mode=3
+        pose=np.array([0.,0.,-.3,0.,0.,0.])
+        noise=0.
+    elif case=='exact':
+        noise=0.
+        pose=np.array([.05,-.04,.02,.1,-.1,.2])
+    elif case=='weak':
+        b[:,2]/=20
+        pose=np.array([.1,-.1,.02,.05,-.05,.1])
+    elif case=='holes':
+        b[:,2]=.5*(x>0)+.2*np.sin(y/10)
+        for u,v in [(-20,-20),(20,20),(-20,20),(20,-20),(0,0)]:
+            b=b[(b[:,0]-u)**2+(b[:,1]-v)**2>=25]
+        noise=.0002
+        pose=np.array([.1,-.1,.05,.1,-.1,.2])
+    elif case=='plane':
+        b[:,2]=0
+        noise=.001
+        pose=np.array([0.,0.,.01,0.,0.,0.])
+    a=move(b,pose,np.zeros(3))
+    for p in (a,b):
+        p[:,2]+=rng.normal(0,noise,len(p))
+    def solve(m):
+        return propose_alignment(a,b,np.zeros(6),np.ones(6,bool),m,check,np.zeros(3),{})
+    if case=='plane':
+        with pytest.raises(ValueError,match='约束不足'):
+            solve(6)
+        mode=3
+    found,info=solve(mode)
+    np.testing.assert_allclose(found,pose,atol=.02 if noise else 1e-8)
+    if not noise:
+        assert info['scales'][0]['se'] is None

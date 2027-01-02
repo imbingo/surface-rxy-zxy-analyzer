@@ -611,7 +611,7 @@ class GenericPlaneFitModule:
             spin.valueChanged.connect(self.invalidate_frame)
         self.host.register_task_controls((self.construct_button, self.construct_name, self.construct_kind,
             *self.operands, *self.sources, *self.axes, self.origin, *self.axis_origins, *self.origin_inputs,
-            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.math_button, self.rigid_button))
+            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.math_button, self.rigid_button, self.more_math))
         for combo in (*self.operands, *self.sources, *self.axis_origins, self.origin, self.frame_picker):
             combo.setMinimumContentsLength(4)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -1523,7 +1523,9 @@ class GenericPlaneFitModule:
         self.math_button.setEnabled(valid and len(selected) in (2,3))
         self.math_action.setEnabled(self.math_button.isEnabled())
         self.rigid_action.setEnabled(self.rigid_button.isEnabled())
-        self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or single.get('operation',{}).get('quantity_kind')=='absolute_surface'))
+        kind = single.get('operation',single.get('rigid_alignment',{})).get('quantity_kind')
+        self.preview.setEnabled(len(selected)==1 and kind!='scalar_delta' and
+                                (selected[0] in self.converted or kind=='absolute_surface'))
         self.conversion_note.setText(f'已选 {len(selected)} 项 · 已转换 {sum(n in self.converted for n in selected)} 项')
 
     def render(self):
@@ -1794,16 +1796,19 @@ class GenericPlaneFitModule:
 
     def preview_current(self):
         selected = self.selected()
-        if len(selected)==1 and 'operation' in self.records[selected[0]]:
+        if len(selected)==1 and {'operation','rigid_alignment'}.intersection(self.records[selected[0]]):
             record = self.records[selected[0]]
-            if record['operation'].get('quantity_kind')=='scalar_delta':
+            key = 'operation' if 'operation' in record else 'rigid_alignment'
+            if record[key].get('quantity_kind')!='absolute_surface':
                 return self.message('标量差值仅在生成系查看，不能作为绝对高度送回主控。')
             xyz = record['snapshot']['xyz']
             if self.frame:
                 xyz = (xyz-self.frame['origin']) @ self.frame['basis'].T
             self.host.load_result_copy(*xyz.T, name=selected[0],
-                quality=dict(estimated=True, label='多面计算估算'),
-                metadata=dict(result_type=record['scope'], operation=record['operation'],
+                quality=dict(estimated=True, sampled=bool(record['snapshot']['import_info'].get('sampled')
+                             or any(record[key].get('sampled',[]))),
+                             label='刚体对齐' if key=='rigid_alignment' else '多面计算估算'),
+                metadata=dict(result_type=record['scope'], **{key:record[key]},
                               current_frame=self.frame['name'] if self.frame else '机器坐标系'))
             return
         names = [n for n in self.selected() if n in self.converted]
