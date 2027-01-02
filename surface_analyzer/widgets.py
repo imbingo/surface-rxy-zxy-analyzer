@@ -304,6 +304,7 @@ class MultiViewCanvas(QWidget):
     """四视图改为 4 张独立卡片（2×2 网格），每张白底圆角 + 投影 + 顶部「● 标题」，
     模块感更强；标题用 Qt 渲染，蓝点与文字天然对齐。"""
     focusChanged = pyqtSignal(object)
+    gridRestored = pyqtSignal()
     colorbarClicked = pyqtSignal(object)
 
     def __init__(self, parent=None):
@@ -454,7 +455,11 @@ class MultiViewCanvas(QWidget):
         host.splitDockWidget(docks[1], docks[3], Qt.Orientation.Vertical)
         for dock in docks:
             dock.show()
-        QTimer.singleShot(0, self._balance_docks)
+        self._grid_retries = 3
+        host.layout().activate()
+        self._balance_docks()
+        self.gridRestored.emit()
+        self._grid_timer.start(30)
 
     def _balance_docks(self):
         # Equalize only a complete two-by-two grid. Leave custom splits,
@@ -469,6 +474,9 @@ class MultiViewCanvas(QWidget):
             right = sorted(docks[2:], key=lambda d: d.y())
             if (left[0].x() != left[1].x() or right[0].x() != right[1].x()
                     or left[0].x() == right[0].x()):
+                if self._grid_retries:
+                    self._grid_retries -= 1
+                    self._grid_timer.start(30)
                 return
             docks = [left[0], right[0], left[1], right[1]]
             half_w=max(1,self.dock_host.width()//2)
@@ -476,6 +484,13 @@ class MultiViewCanvas(QWidget):
             self.dock_host.resizeDocks(docks[:2], [half_w,half_w], Qt.Orientation.Horizontal)
             self.dock_host.resizeDocks([docks[0],docks[2]], [half_h,half_h], Qt.Orientation.Vertical)
             self.dock_host.resizeDocks([docks[1],docks[3]], [half_h,half_h], Qt.Orientation.Vertical)
+            self.dock_host.layout().activate()
+            if all(max(v)-min(v)<=2 for v in ([d.width() for d in docks], [d.height() for d in docks])):
+                self._grid_timer.stop()
+                return
+            if self._grid_retries:
+                self._grid_retries -= 1
+                self._grid_timer.start(30)
 
     def set_view_visible(self, view, visible=True):
         if self.focused_view is not None:
@@ -504,7 +519,8 @@ class MultiViewCanvas(QWidget):
             self.dock_host.restoreState(self._before_focus)
         self.focused_view = view
         if view is not None:
-            self._before_focus=self.dock_host.saveState()
+            if self._before_focus is None:
+                self._before_focus=self.dock_host.saveState()
             selected=self._docks[view]
             selected.setFloating(False)
             selected.show()
@@ -512,13 +528,18 @@ class MultiViewCanvas(QWidget):
                 dock.setVisible(key == view)
         else:
             self._before_focus=None
-            self._grid_timer.start(30)
+            self._grid_timer.stop()
+            self._grid_retries = 3
+            self.dock_host.layout().activate()
+            self._balance_docks()
         for key,button in self.focus_buttons.items():
             restore=view == key
             bind_icon(button, lambda value=restore: focus_icon(value))
             button.setToolTip('还原布局（Esc）' if restore else f'放大 {key} 视图')
             button.setAccessibleName('还原布局' if restore else f'放大 {key} 视图')
         self.focusChanged.emit(view)
+        if view is None:
+            self.gridRestored.emit()
         for canvas in self._canvases:
             canvas.draw_idle()
 

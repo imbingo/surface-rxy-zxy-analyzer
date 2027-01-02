@@ -222,9 +222,9 @@ def test_remove_selected_refreshes_references_before_render(workspace, tmp_path,
     if 'AB' not in removed:
         np.testing.assert_array_equal(module.records['AB']['geometry'].direction,line)
     # The delete shortcut must safely handle an empty selection and remove the remainder.
-    module.delete_key.activated.emit()
+    module.remove_selected()
     module.table.selectAll()
-    module.delete_key.activated.emit()
+    module.remove_selected()
     app.processEvents()
     assert not module.records and module.table.rowCount()==0
     assert not module.preview.isEnabled() and not module.export_actions()[2][2]
@@ -328,7 +328,7 @@ def test_residual_colorbar_per_feature_quality_line_and_report(workspace,tmp_pat
     for i in range(module.table.rowCount()):
         module.table.item(i,0).setCheckState(Qt.CheckState.Checked)
     select(module,set(module.records))
-    module.delete_key.activated.emit()
+    module.remove_selected()
     assert not module.records and module.colorbar is None
 
 
@@ -556,7 +556,7 @@ def test_saved_frame_survives_removed_source_and_same_name_update(workspace,tmp_
     app,window,module=workspace
     module.add_coordinate_point('球心',[10.,20.,30.])
     module.origin.setCurrentText('球心');module.frame_name.setText('球心建系');module.apply.click()
-    select(module,{'球心'});module.delete_key.activated.emit()
+    select(module,{'球心'});module.remove_selected()
     assert not module.records and set(module.frames)=={'球心建系'}
     module.switch_frame(module.frame_picker.findData('球心建系'))
     np.testing.assert_allclose(module.frame['origin'],[10,20,30])
@@ -703,8 +703,17 @@ def test_visibility_targets_frame_draft_and_measurement_reset(workspace):
     module.table.clearSelection()
     module.table.setFocus()
     QTest.keyClick(module.table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
-    assert set(module.selected()) == {'P0', 'P2'}
-    hidden.setCheckState(Qt.CheckState.Checked)
+    assert set(module.selected()) == {'P0','P1','P2'}
+    def click(row, modifiers):
+        pos = module.table.visualItemRect(module.table.item(row, 1)).center()
+        QTest.mouseClick(module.table.viewport(), Qt.MouseButton.LeftButton, modifiers, pos)
+    click(0, Qt.KeyboardModifier.ControlModifier)
+    assert set(module.selected()) == {'P1','P2'}
+    click(2, Qt.KeyboardModifier.ShiftModifier)
+    assert not module.selected()
+    click(2, Qt.KeyboardModifier.ShiftModifier)
+    click(1, Qt.KeyboardModifier.ControlModifier)
+    click(0, Qt.KeyboardModifier.NoModifier)
     assert set(module.workflow_recipe()['targets']) == {'P0', 'P2'}
     module.workflow.setCurrentIndex(1)
     module.origin.setCurrentText('P1')
@@ -745,7 +754,7 @@ def test_visibility_targets_frame_draft_and_measurement_reset(workspace):
         assert module.step_area.isVisible()
         assert module.step_area.horizontalScrollBar().maximum() == 0
     assert module.color_title.isVisible()
-    buttons = (module.convert, module.preview, module.grid_button, module.math_button, module.transfer_button)
+    buttons = (module.convert, module.preview, module.math_button)
     centers = [button.geometry().center().y() for button in buttons]
     assert max(centers) - min(centers) <= 1
     assert all(button.toolTip() for button in buttons)
@@ -826,3 +835,37 @@ def test_row_management_and_late_layer_draw(workspace):
     assert title.width() >= title.fontMetrics().horizontalAdvance(title.text())
     assert title.geometry().right() < badge.geometry().left()
     assert all(axis.labelpad >= 0 for axis in (m.ax.xaxis, m.ax.yaxis, m.ax.zaxis))
+
+
+def test_wheel_camera_zoom_and_projection(workspace):
+    from types import SimpleNamespace
+    from PyQt6.QtTest import QTest
+    app, window, m = workspace
+    window.module_buttons[3].click()
+    m.add_coordinate_point('A',[1,2,3])
+    up,down = SimpleNamespace(button='up'),SimpleNamespace(button='down')
+    for width,height,initial in [(1366,768,1.),(960,600,.82)]:
+        window.resize(width,height)
+        QTest.qWait(100)
+        m.reset_view()
+        box = m.ax.get_box_aspect().copy()
+        limits = m.ax.get_w_lims()
+        m.scroll_plot(up)
+        np.testing.assert_allclose(m.ax.get_box_aspect(),box/.85)
+        np.testing.assert_allclose(m.ax.get_w_lims(),limits)
+        m.render()
+        np.testing.assert_allclose(m.ax.get_box_aspect(),box/.85)
+        for _ in range(25):
+            m.scroll_plot(up)
+        assert m._3d_zoom==8
+        for _ in range(35):
+            m.scroll_plot(down)
+        assert m._3d_zoom==.15
+        m.reset_view()
+        assert m._3d_zoom==initial
+        np.testing.assert_allclose(m.ax.get_box_aspect(),box)
+    m.view.setCurrentIndex(1)
+    span=np.ptp(m.projection.get_xlim())
+    m.scroll_plot(up)
+    np.testing.assert_allclose(np.ptp(m.projection.get_xlim()),span*.85)
+    assert m._3d_zoom==.82

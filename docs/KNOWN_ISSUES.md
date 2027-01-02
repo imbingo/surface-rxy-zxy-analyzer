@@ -70,3 +70,16 @@
 ## 抽样 PLUX 中心归零后的精确 ROI
 
 旧版将中心归零与其他姿态一起拦截，框选后仍提示全量导入。现在按主控抽样点集的包围盒确定原点，再用归零后的坐标筛选原始矩阵。不能用原始全幅中心替代，步距可能跳过边缘。150 万有效点限制仍按选区内原始有效点计算。状态栏优先使用实际分析步距。回归见 test_spatial_evaluation.py 的 test_plux_preview_and_apply。
+
+### V5.2.0.3 当前姿态归零与四视图恢复
+- 大坐标贴边 ROI 归零、绕偏心原点旋转矩阵再归零时，舍入误差可能使边缘测点落在范围外。保留平移前的坐标尺度，矩阵统计、预览与空间评估共用边界判断。复查 test_large_offset_edges 和 test_rotated_matrix_shift_edges。
+- 旧矩阵视图中的自动归零可撤回，重新应用旋转时不再隐式附加。回读期间修改删点掩膜会使旧任务结果失效。
+- 放大单视图后调整窗口、恢复四格或复位时，结果栏可能改变可用高度。重新布局后按当前画布适配相机，复查 test_zoom_without_reset。
+
+### 拟合支持域切入微孔
+
+矩阵测点只按最近像元判定时，孔内贴边位置可能命中有效像元。按原行列检查包围像元，禁止使用抽样后压缩的拓扑编号。散点三角网也需防止跨越缺角。用 test_ring_hole_local_concave 和 test_original_pixel_ids_and_source_replay 验证。
+
+### 光学搜索原图裁剪的整数类型
+
+部分 Pillow 版本会对非 Python int 的裁剪坐标调用 Decimal，导致 NumPy 整数触发 TypeError。保留原来的向下、向上取整和边界限制，仅在调用 crop 时转为内置 int。回归用例 test_native_external_pixels_not_display_thumbnail。

@@ -117,14 +117,14 @@ def _check_feature_removal():
                 raise ValueError('着色切换后绘图区域数量异常。')
         if module.colorbar is None:
             raise ValueError('拟合残差色标未显示。')
-        module.delete_key.activated.emit()
+        module.remove_selected()
         app.processEvents()
         if set(module.records) != {'B'} or not module.frame or module.frame['name'] != first_frame:
             raise ValueError('删除建系引用特征后状态未正确刷新。')
         module.table.selectRow(0)
-        module.delete_key.activated.emit()
+        module.remove_selected()
         module.table.selectAll()
-        module.delete_key.activated.emit()
+        module.remove_selected()
         app.processEvents()
         if len(module.frames) != 2:
             raise ValueError('删除测点不应清除坐标系快照。')

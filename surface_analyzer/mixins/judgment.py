@@ -37,7 +37,7 @@ class JudgmentMixin:
         self.judgment_spec = normalize_judgment_spec(spec)
         if update_single:
             from ..display_metrics import normalize_single_config
-            self.single_metric_config = normalize_single_config({'limits': self.judgment_spec})
+            self.single_metric_config = normalize_single_config({'limits': {k:v for k,v in self.judgment_spec.items() if k != 'p97_half'}})
             self._layout_single_metric_cards()
         if persist and getattr(self, 'settings', None) is not None:
             self._save_limits()
@@ -107,7 +107,7 @@ class JudgmentMixin:
 
     def _judgment_metric_labels(self, module):
         if module == 'single':
-            names = {'rx': 'lbl_rx', 'ry': 'lbl_ry', 'pv': 'lbl_pv', 'rms':'lbl_rms', 'ttv': 'lbl_ttv', 'std3': 'lbl_std3', 'mean_z': 'lbl_z'}
+            names = {'rx': 'lbl_rx', 'ry': 'lbl_ry', 'pv': 'lbl_pv', 'rms':'lbl_rms', 'ttv': 'lbl_ttv', 'p97_half': 'lbl_p97', 'std3': 'lbl_std3', 'mean_z': 'lbl_z'}
         elif module == 'parallel':
             names = {'parallel': 'lbl_par_angle'}
         else:
@@ -142,8 +142,23 @@ class JudgmentMixin:
         estimated = bool(quality_values.get('_estimated'))
         quality_warning = quality_values.get('_quality_warning', '')
         label.setText(VERDICT_TEXT[verdict] + (" · 抽样估计" if estimated else ""))
+        if module=='single' and any('待复核' in i['label'] for i in result['items']):
+            label.setText(label.text()+' · 旧规格待复核')
         label.setStyleSheet(f"color: {VERDICT_COLOR[verdict]};")
         for key, metric_label in self._judgment_metric_labels(module).items():
+            if module=='single' and hasattr(self,'_single_cards'):
+                from ..display_metrics import metric_help
+                if key=='mean_z':
+                    rule = self._single_metric_config()['mean_z_rule']
+                    caption = {'absolute':'Mean Z (mm) · 绝对值判定','upper':'Mean Z (mm) · 单边上限',
+                               'review':'Mean Z (mm) · 待复核'}[rule]
+                    self._single_cards[key].layout().itemAt(0).widget().setText(caption)
+                tip = metric_help(key,getattr(self,'display_surface_mode','raw'),
+                                  self._single_metric_config()['mean_z_rule'], self._single_metric_config()['p97_half_basis'])
+                if estimated:
+                    tip += ' 当前数据为抽样估计。'
+                self._single_cards[key].setToolTip(tip)
+                metric_label.setToolTip(tip)
             metric_label.setStyleSheet(
                 f"color: {VERDICT_COLOR['fail']};" if key in result['failed'] else "")
         lines = judgment_lines(result) or ["尚未设置判定规格"]
@@ -171,6 +186,10 @@ class JudgmentMixin:
         from ..display_metrics import normalize_single_config
         self.single_metric_config = normalize_single_config(config)
         self._layout_single_metric_cards()
+        panel = getattr(self,'matrix_panel',None)
+        if (panel is not None and 'p97_half' in self.single_metric_config['visible']
+                and panel.result is not None and 'p97_half' not in panel.result):
+            panel.begin()
         self._refresh_judgment('single')
 
     def _layout_single_metric_cards(self):
@@ -215,7 +234,7 @@ class JudgmentMixin:
         order = int(mode.rsplit('_', 1)[1]) if mode != 'raw' else None
         model = self.high_order_models.get(order) if order else None
         if order and model is None:
-            for label in (self.lbl_z,self.lbl_pv,self.lbl_rms,self.lbl_ttv,self.lbl_rx,self.lbl_ry,self.lbl_std3):label.setText('--')
+            for label in (self.lbl_z,self.lbl_pv,self.lbl_rms,self.lbl_ttv,self.lbl_rx,self.lbl_ry,self.lbl_p97,self.lbl_std3):label.setText('--')
             self._refresh_judgment('single', {})
             return
         values = display_metrics(*self._high_order_inputs, mode, model)
@@ -226,7 +245,7 @@ class JudgmentMixin:
             '平面法向 PV (µm)' if mode == 'raw' else '显示残差 PV (µm)')
         self._single_cards['pv'].setToolTip('原始模式：现有最佳拟合平面法向残差极差。' if mode == 'raw' else '当前显示残差 Z 的极差，不再次去平面。')
         approx = '≈' if quality['estimated'] else ''
-        for key, name in [('mean_z','lbl_z'),('pv','lbl_pv'),('rms','lbl_rms'),('ttv','lbl_ttv'),('rx','lbl_rx'),('ry','lbl_ry'),('std3','lbl_std3')]:
+        for key, name in [('mean_z','lbl_z'),('pv','lbl_pv'),('rms','lbl_rms'),('ttv','lbl_ttv'),('rx','lbl_rx'),('ry','lbl_ry'),('p97_half','lbl_p97'),('std3','lbl_std3')]:
             label = getattr(self, name)
             label.setText(f"{approx}{values[key]:.6g}")
             label.setToolTip(f"显示面型 {mode}；{key} = {values[key]:.12g}；3σ 使用总体标准差 ddof=0。")

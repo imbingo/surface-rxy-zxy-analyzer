@@ -20,6 +20,7 @@ from matplotlib.patches import FancyBboxPatch, Rectangle as MplRectangle, Circle
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from ..judgment import judgment_summary
+from ..display_metrics import metric_metadata
 from matplotlib.widgets import RectangleSelector
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
@@ -43,11 +44,11 @@ class ReportingMixin:
     EXPORT_ORIGIN_SETTINGS_KEY = 'export/zero_origin_active_points'
 
     def _export_origin_zero_active_points_enabled(self):
-        return bool(self.settings.value(
-            self.EXPORT_ORIGIN_SETTINGS_KEY, False, type=bool))
+        # Only the isolated legacy composite replay window may opt in.
+        return getattr(self, '_legacy_export_origin', False)
 
     def _set_export_origin_zero_active_points(self, enabled):
-        self.settings.setValue(self.EXPORT_ORIGIN_SETTINGS_KEY, bool(enabled))
+        self._legacy_export_origin = bool(enabled)
 
     def _export_origin_offset(self, fx, fy, *, use_current_scan=True):
         if not self._export_origin_zero_active_points_enabled() or len(fx) == 0:
@@ -341,6 +342,8 @@ class ReportingMixin:
                 f"# 滤波剔除点数: {self.n_filtered} | 手动删除点数: {int((~self.manual_mask).sum())} | 导出点数: {len(fz)}",
                 f"# 手动删除重放: {self._manual_deletion_summary()}",
                 f"# 当前显示模式: {getattr(self, 'display_surface_mode', 'raw')}",
+                *[f"# {key}={value}" for key,value in metric_metadata(
+                    self._single_metric_config(),getattr(self,'display_surface_mode','raw')).items()],
                 f"# 输入布局: {self.import_info.get('input_layout_mode', 'point_table')}",
                 f"# 导入方式: {self.import_info.get('strategy', '--')} | 是否抽样: {self.import_info.get('sampled', False)}",
                 f"# 结果质量: {quality['label']}",
@@ -1068,6 +1071,10 @@ class ReportingMixin:
             f"3σ(总体 ddof=0) = {metrics['std3']:.3f} µm\n"
             f"指标显示口径: {display_surface_mode}\n"
         )
+        if 'p97_half' in metrics and 'p97_half' in self._single_metric_config()['visible']:
+            results_text += f"P97/2 = {metrics['p97_half']:.3f} µm\n"
+        rules = metric_metadata(self._single_metric_config(),display_surface_mode)
+        results_text += f"\np97_half_basis={rules['p97_half_basis']}\nmean_z_rule={rules['mean_z_rule']}"
         judgment = judgment_summary(self.current_judgment('single', metrics))
         if judgment:
             results_text += f"\n\n{judgment}"

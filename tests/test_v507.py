@@ -226,9 +226,9 @@ class MainAcceptance(Base):
         for card in w._single_cards.values():
             row,col,_,_=w._metric_grid.getItemPosition(w._metric_grid.indexOf(card))
             rows[row]=rows.get(row,0)+1
-        self.assertEqual(list(rows.values()),[4,3])
+        self.assertEqual(list(rows.values()),[4,4])
         verdict=w._judgment_widgets['single'][0]
-        self.assertEqual(w._metric_grid.getItemPosition(w._metric_grid.indexOf(verdict)),(0,12,2,1))
+        self.assertEqual(w._metric_grid.getItemPosition(w._metric_grid.indexOf(verdict)),(0,4,2,1))
 
     def test_gap_snapshot_main_report_survives_new_single_data(self):
         from surface_analyzer.mixins.gap import GapAnalysisMixin
@@ -318,7 +318,8 @@ class VigAcceptance(Base):
         self.w._set_export_origin_zero_active_points(True)
         recipe=self.w._compose_recipe('vig','child',export={'csv':True,'report':True})
         self.w._set_export_origin_zero_active_points(False)
-        self.assertTrue(recipe['export']['zero_origin_active_points'])
+        self.assertNotIn('zero_origin_active_points',recipe['export'])
+        recipe['export']['zero_origin_active_points'] = True  # old composite replay
         self.assertEqual(recipe['roles']['two']['transform_pipeline'],[])
         self.assertEqual(recipe['roles']['up']['transform_pipeline'],['ROT180'])
         output=self.root/'child';output.mkdir()

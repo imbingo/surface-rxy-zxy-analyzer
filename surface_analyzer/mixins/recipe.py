@@ -167,10 +167,11 @@ class RecipeMixin:
 
     def _current_recipe_dict(self):
         """导出当前界面参数，不包含测量数据本身。"""
-        extended_geometry = any(str(a).startswith('RZ(') or a in ('FLIPZ','TURNOVER_X','TURNOVER_Y') for a in self.transform_pipeline) or any(r.get('type') in ('point','line') or r.get('angle_deg',0) for r in self.roi_shapes)
+        has_shift = any(str(a).startswith('SHIFT(') for a in self.transform_pipeline)
+        extended_geometry = has_shift or any(str(a).startswith('RZ(') or a in ('FLIPZ','TURNOVER_X','TURNOVER_Y') for a in self.transform_pipeline) or any(r.get('type') in ('point','line') or r.get('angle_deg',0) for r in self.roi_shapes)
         return {
             'recipe_type': 'SurfaceRxyZxyAnalyzerRecipe',
-            'schema_version': 13 if self._has_image_location_recipe() else 12 if extended_geometry else ((11 if getattr(self, 'worksheet_data', None) else 10) if getattr(self, 'derived_columns', []) else 9),
+            'schema_version': 14 if has_shift else 13 if self._has_image_location_recipe() else 12 if extended_geometry else ((11 if getattr(self, 'worksheet_data', None) else 10) if getattr(self, 'derived_columns', []) else 9),
             'worksheet': copy.deepcopy(getattr(self, 'worksheet_data', None)) if getattr(self, 'derived_columns', []) else None,
             'derived_columns': list(getattr(self, 'derived_columns', [])),
             'adjustment_config': self.adjustment_panel.fixture(),
@@ -236,7 +237,8 @@ class RecipeMixin:
             },
             'gap': {'tolerance_mm': float(self.spin_tol.value()) if hasattr(self, 'spin_tol') else 0.05},
             'single_metrics': copy.deepcopy(self._single_metric_config()),
-            'judgment': dict(self._judgment_spec()) if hasattr(self, '_judgment_spec') else {},
+            'judgment': {k:v for k,v in self._judgment_spec().items()
+                         if k != 'p97_half' or v is not None} if hasattr(self, '_judgment_spec') else {},
         }
 
     @staticmethod
@@ -408,9 +410,11 @@ class RecipeMixin:
             schema_version = int(recipe.get('schema_version', 1) or 1)
         except (TypeError, ValueError, OverflowError):
             schema_version = 1
-        if schema_version > 13:
+        if schema_version < 14 and any(str(a).startswith('SHIFT(') for a in recipe.get('transform_pipeline',[]) or []):
+            raise ValueError('固定平移需要 Recipe schema 14')
+        if schema_version > 14:
             raise ValueError(
-                f"该 Recipe schema {schema_version} 高于当前支持的 schema 13，"
+                f"该 Recipe schema {schema_version} 高于当前支持的 schema 14，"
                 "为避免覆盖未知字段，已停止加载。")
         if not restore_cached and not file_workspace:
             recipe=self._prepare_image_location_recipe(recipe)

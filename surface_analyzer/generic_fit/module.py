@@ -13,7 +13,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
-from PyQt6.QtCore import QItemSelectionModel, QPointF, QSignalBlocker, Qt
+from PyQt6.QtCore import QPointF, QSignalBlocker, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
     QInputDialog, QMenu, QMessageBox, QScrollArea, QAbstractItemView, QCheckBox, QComboBox, QHeaderView, QPlainTextEdit, QDoubleSpinBox, QFormLayout,
@@ -112,7 +112,101 @@ class FeatureTable(QTableWidget):
         if event.button() == Qt.MouseButton.RightButton:
             event.accept()
             return
-        super().mousePressEvent(event)
+        index = self.indexAt(event.position().toPoint())
+        if not index.isValid():
+            return
+        row = index.row()
+        item = self.item(row, 0)
+        shift = event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        ctrl = event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        rect = self.visualItemRect(item)
+        from PyQt6.QtWidgets import QStyle
+        indicator = self.style().pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth)
+        if shift or ctrl or (index.column()==0 and event.position().x()-rect.left() <= indicator+10):
+            first = getattr(self, 'anchor', row) if shift else row
+            self.toggle_range(first, row, item.checkState() != Qt.CheckState.Checked)
+        else:
+            self.show_detail(item.toolTip())
+        if not shift:
+            self.anchor = row
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+        event.accept()
+
+    def mouseMoveEvent(self, event):
+        if not event.buttons():
+            super().mouseMoveEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'fit_name'):
+            self.fit_name()
+
+
+def decode_frames(data):
+    if not isinstance(data,dict):
+        raise ValueError('缺少坐标系字典')
+    for name, frame in data.items():
+        if not name or name in ('machine','custom','per_axis') or frame['name'] != name:
+            raise ValueError('坐标系名称无效')
+        basis = np.asarray(frame['basis'],dtype=float)
+        origin = np.asarray(frame['origin'],dtype=float)
+        d = frame['definition']
+        if (not isinstance(d,dict) or not isinstance(frame['sources'],list)
+                or not all(isinstance(x,str) for x in frame['sources'])
+                or not isinstance(d['source_keys'],list)
+                or not all(isinstance(x,str) or type(x) is int and x in range(3) for x in d['source_keys'])
+                or not isinstance(d.get('axis_origins',[]),list)
+                or not all(isinstance(x,str) for x in d.get('axis_origins',[]))
+                or not isinstance(frame['axes'],list)
+                or not isinstance(d['custom_origin'],list) or not np.isfinite(basis).all()
+                or basis.shape!=(3,3) or origin.shape!=(3,) or not np.isfinite(origin).all()
+                or not np.allclose(basis @ basis.T,np.eye(3),atol=1e-8)
+                or np.linalg.det(basis)<0 or len(frame['axes'])!=2
+                or any(x not in ('+X','-X','+Y','-Y','+Z','-Z') for x in frame['axes'])
+                or len(frame['sources'])!=2 or not isinstance(frame['origin_source'],str)
+                or len(d['source_keys'])!=2 or not isinstance(d['origin_key'],str)
+                or len(d.get('axis_origins',['machine']*3))!=3
+                or len(d['custom_origin'])!=3 or not all(type(x) in (int,float) and np.isfinite(x)
+                                                         for x in d['custom_origin'])):
+            raise ValueError('坐标系参数无效')
+        frame.update(basis=basis,origin=origin)
+    return data
+
+
+class FrameForm(QWidget):
+    def __init__(self):
+        super().__init__()
+        from PyQt6.QtWidgets import QGridLayout
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(2,2,2,2)
+        self.grid.setVerticalSpacing(3)
+        self.fields = []
+        self.wide = False
+
+    def add_pair(self, title, control):
+        self.fields.append((QLabel(title), control))
+
+    def arrange(self):
+        for i,(label,control) in enumerate(self.fields):
+            r, c = divmod(i, 2 if self.wide else 1)
+            self.grid.addWidget(label,r,c*2)
+            self.grid.addWidget(control,r,c*2+1)
+        self.grid.setColumnStretch(1,1)
+        self.grid.setColumnStretch(3,int(self.wide))
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if self.wide != (self.width() >= 720):
+            self.wide = not self.wide
+            self.arrange()
+            from PyQt6.QtCore import QTimer
+            if not hasattr(self, 'reflow_timer'):
+                self.reflow_timer = QTimer(self)
+                self.reflow_timer.setSingleShot(True)
+                self.reflow_timer.timeout.connect(self.reflow)
+            self.reflow_timer.start(0)
 
 
 class StepPages(QStackedWidget):
@@ -138,6 +232,11 @@ class GenericPlaneFitModule:
         self.converted = {}
         self.frame = None
         self.frames = {}
+        if hasattr(host, 'settings_value'):
+            try:
+                self.frames = decode_frames(json.loads(host.settings_value('frames_v1','{}')))
+            except (TypeError, ValueError, KeyError, OverflowError):
+                host.status('已保存的坐标系数据无效，未载入。')
         self.frame_results = OrderedDict()
         self.hidden = set()
         self.draft_frame = None
@@ -169,7 +268,8 @@ class GenericPlaneFitModule:
         layout.setContentsMargins(6, 4, 6, 4)
         layout.setSpacing(5)
         row = QHBoxLayout()
-        row.addWidget(QLabel('当前坐标系'))
+        self.frame_title = QLabel('当前坐标系')
+        row.addWidget(self.frame_title)
         self.frame_picker = NoWheelComboBox()
         self.frame_picker.activated.connect(self.switch_frame)
         row.addStretch()
@@ -203,14 +303,46 @@ class GenericPlaneFitModule:
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().hide()
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for col in (1, 2, 3):
-            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.toggle_range = self.check_range
+        self.table.show_detail = lambda text: self.detail.setPlainText(text) if self.detail.isVisible() else self.host.status(text)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setMinimumSectionSize(44)
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        fm = header.fontMetrics()
+        defaults = [fm.horizontalAdvance(t)+14 for t in ('测点集','999,999','已拟合')]
+        read = getattr(self.host, 'settings_value', lambda key, default: default)
+        save = getattr(self.host, 'set_setting', lambda *args: None)
+        def fit_name():
+            self.table.verticalHeader().setVisible(self.table.width() >= sum(defaults)+115)
+            if not self.table.manual:
+                with QSignalBlocker(header):
+                    self.table.setColumnWidth(0, max(56, self.table.viewport().width()-sum(
+                        self.table.columnWidth(i) for i in range(1,4))))
+        def restore(widths=None):
+            with QSignalBlocker(header):
+                self.table.manual = bool(widths)
+                for i, width in enumerate(widths or defaults, 0 if widths else 1):
+                    self.table.setColumnWidth(i, width)
+                fit_name()
+        try:
+            widths = json.loads(read('columns', 'null'))
+            restore(widths if isinstance(widths,list) and len(widths)==4 and
+                    all(type(w) is int and 44<=w<=10000 for w in widths) else None)
+        except (TypeError, ValueError):
+            restore()
+        def remember(col, old, new):
+            if header.isVisible() and new > 0:
+                self.table.manual = True
+                save('columns', json.dumps([self.table.columnWidth(i) for i in range(4)]))
+        header.sectionResized.connect(remember)
+        header.sectionHandleDoubleClicked.connect(lambda _: (restore(), save('columns','null')))
+        self.table.fit_name = fit_name
+        header.setToolTip('拖动调整列宽，双击分隔线恢复默认。')
         self.table.itemSelectionChanged.connect(self.selection_changed)
         self.table.itemChanged.connect(self.visibility_changed)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.feature_menu)
-        self.table.setToolTip('勾选控制可见性；隐藏自动退选；Ctrl+A 仅选择可见项。')
+        self.table.setToolTip('勾选即显示并参与运算。Ctrl 点击切换，Shift 点击连续勾选或取消。')
         self.table.setMinimumHeight(85)
         layout.addWidget(self.table, 1)
         self.frame_picker.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -218,7 +350,7 @@ class GenericPlaneFitModule:
         from PyQt6.QtGui import QShortcut
         self.delete_key = QShortcut('Delete', self.table)
         self.delete_key.setContext(Qt.ShortcutContext.WidgetShortcut)
-        self.delete_key.activated.connect(self.remove_selected)
+        self.delete_key.activated.connect(self.confirm_delete)
         self.note = label('')
         self.note.hide()
         layout.addWidget(self.note)
@@ -295,12 +427,10 @@ class GenericPlaneFitModule:
         page = QWidget()
         outer = QHBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
-        fields = QWidget()
-        fields.setMaximumWidth(720)
+        fields = FrameForm()
+        fields.reflow = self.fit_step_height
         outer.addWidget(fields, 1)
-        outer.addStretch(0)
-        form = QFormLayout(fields)
-        form.setVerticalSpacing(2)
+        form = fields.grid
         self.sources, self.axes = [], []
         for title, default in (('主轴方向', '+Z'), ('绕主轴定向', '+X')):
             row = QWidget()
@@ -313,9 +443,9 @@ class GenericPlaneFitModule:
             self.axes.append(axis)
             line.addWidget(source, 1)
             line.addWidget(axis)
-            form.addRow(title, row)
+            fields.add_pair(title, row)
         self.origin = NoWheelComboBox()
-        form.addRow('原点位置', self.origin)
+        fields.add_pair('原点位置', self.origin)
         self.axis_origins = [NoWheelComboBox() for _ in 'XYZ']
         self.axis_origin_row = QWidget()
         axis_line = QHBoxLayout(self.axis_origin_row)
@@ -324,7 +454,7 @@ class GenericPlaneFitModule:
             axis_line.addWidget(QLabel(axis+'′ 归零'))
             axis_line.addWidget(combo, 1)
             combo.setToolTip('点/中心：该轴坐标归零；平面：原点落在该平面。三个约束须独立。')
-        form.addRow(self.axis_origin_row)
+        form.addWidget(self.axis_origin_row,4,0,1,4)
         row = QWidget()
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 0, 0, 0)
@@ -338,9 +468,10 @@ class GenericPlaneFitModule:
             line.addWidget(spin)
             self.origin_inputs.append(spin)
         self.origin_row = row
-        form.addRow(row)
+        form.addWidget(row,5,0,1,4)
         self.frame_name = QLineEdit('工件坐标系')
-        form.addRow('坐标系名称', self.frame_name)
+        fields.add_pair('坐标系名称', self.frame_name)
+        fields.arrange()
         self.apply = QPushButton('保存并应用坐标系')
         self.apply.setObjectName('accentBtn')
         self.apply.setToolTip('同名默认另存，覆盖须确认。右键当前坐标系可删除。')
@@ -348,13 +479,12 @@ class GenericPlaneFitModule:
         row = QHBoxLayout()
         self.discard = QPushButton('放弃草稿')
         self.discard.clicked.connect(lambda: self.switch_frame(self.frame_picker.currentIndex()))
-        row.addStretch()
-        row.addWidget(self.discard)
-        row.addWidget(self.apply)
-        form.addRow(row)
         self.frame_note = label('默认沿用机器 XYZ 方向和机器原点。')
         self.frame_note.setMaximumHeight(36)
-        form.addRow(self.frame_note)
+        row.addWidget(self.frame_note,1)
+        row.addWidget(self.discard)
+        row.addWidget(self.apply)
+        form.addLayout(row,6,0,1,4)
         form.setContentsMargins(2, 2, 2, 2)
         self.pages.addWidget(page)
         page = QWidget()
@@ -388,22 +518,27 @@ class GenericPlaneFitModule:
         self.convert.clicked.connect(self.convert_selected)
         row.addWidget(self.convert)
         self.preview = QPushButton('送回主控')
-        self.preview.setToolTip('选择一个已转换的特征、插值网格或运算结果，送回主控查看。')
+        self.preview.setToolTip('选择一个已转换的特征或运算结果，送回主控查看。')
         self.preview.clicked.connect(self.preview_current)
         row.addWidget(self.preview)
         row.addWidget(divider())
-        self.grid_button = QPushButton('网格插值…')
-        self.grid_button.clicked.connect(self.open_grid)
-        row.addWidget(self.grid_button)
-        from .grid_ui import open_math
+        from .surface_math import open_math
         self.math_button = QPushButton('多面运算…')
-        self.transfer_button = QPushButton('基准传递…')
-        self.grid_button.setToolTip('选择 1 个原始平面或测点集。')
-        self.math_button.setToolTip('选择 2 至 3 个原始平面或测点集。')
-        self.transfer_button.setToolTip('选择 3 个原始平面或测点集。')
-        for button, golden in ((self.math_button, False), (self.transfer_button, True)):
-            button.clicked.connect(lambda _, mode=golden: open_math(self, mode))
-            row.addWidget(button)
+        self.math_button.setToolTip('选择 2 至 3 个面，或一个绝对面和一个同向补偿量。')
+        self.math_button.clicked.connect(lambda: open_math(self))
+        row.addWidget(self.math_button)
+        from .rigid_dialog import open_rigid
+        self.rigid_button = QPushButton('刚体对齐…')
+        self.rigid_button.setToolTip('勾选两个平面或测点集，固定 A 并调整 B。')
+        self.rigid_button.clicked.connect(lambda:open_rigid(self))
+        row.addWidget(self.rigid_button)
+        self.more_math = QPushButton('更多…')
+        menu = QMenu(self.more_math)
+        self.math_action = menu.addAction('多面运算…', self.math_button.click)
+        self.rigid_action = menu.addAction('刚体对齐…', self.rigid_button.click)
+        self.more_math.setMenu(menu)
+        self.more_math.hide()
+        row.addWidget(self.more_math)
         row.addStretch()
         form.addLayout(row)
         form.setContentsMargins(2, 2, 2, 2)
@@ -447,6 +582,11 @@ class GenericPlaneFitModule:
         self.colorbar_ax.set_visible(False)
         self.colorbar = None
         self.canvas.mpl_connect('scroll_event', self.scroll_plot)
+        from PyQt6.QtCore import QTimer
+        self._compact_timer = QTimer(self.canvas)
+        self._compact_timer.setSingleShot(True)
+        self._compact_timer.timeout.connect(self._check_compact)
+        self.canvas.mpl_connect('resize_event', lambda event: self._compact_timer.start(0))
         self.canvas.setMinimumHeight(48)
         layout.addWidget(self.canvas, 1)
         self.detail = QPlainTextEdit()
@@ -471,7 +611,7 @@ class GenericPlaneFitModule:
             spin.valueChanged.connect(self.invalidate_frame)
         self.host.register_task_controls((self.construct_button, self.construct_name, self.construct_kind,
             *self.operands, *self.sources, *self.axes, self.origin, *self.axis_origins, *self.origin_inputs,
-            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.grid_button, self.math_button, self.transfer_button))
+            self.frame_name, self.apply, self.convert, self.discard, self.preview, self.math_button, self.rigid_button, self.more_math))
         for combo in (*self.operands, *self.sources, *self.axis_origins, self.origin, self.frame_picker):
             combo.setMinimumContentsLength(4)
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -490,31 +630,44 @@ class GenericPlaneFitModule:
         self.add_current()
 
     def selected(self):
-        return [item.text() for item in self.table.selectedItems()
-                if item.column() == 0 and item.text() in self.records
-                and item.text() not in self.hidden]
+        return [name for name in self.records if name not in self.hidden]
 
     def selection_changed(self):
+        names = {i.text() for i in self.table.selectedItems() if i.column() == 0}
+        self.hidden = set(self.records) - names
+        with QSignalBlocker(self.table):
+            for row in range(self.table.rowCount()):
+                item = self.table.item(row, 0)
+                item.setCheckState(Qt.CheckState.Checked if item.text() in names else Qt.CheckState.Unchecked)
+        if len(self.records) >= 20:
+            from PyQt6.QtCore import QTimer
+            if not hasattr(self, '_batch'):
+                self._batch = QTimer(self.table)
+                self._batch.setSingleShot(True)
+                self._batch.timeout.connect(self._flush_selection)
+            self._batch.start(16)
+            self._selection_actions(self.selected())
+        else:
+            self._flush_selection()
+
+    def _flush_selection(self):
         self.sync_operands()
         self.render()
 
     def visibility_changed(self, item):
         if item.column() != 0 or item.text() not in self.records:
             return
-        hidden = item.checkState() != Qt.CheckState.Checked
-        (self.hidden.add if hidden else self.hidden.discard)(item.text())
+        self.check_range(item.row(), item.row(), item.checkState() == Qt.CheckState.Checked)
+
+    def check_range(self, start, end, checked):
+        if min(start,end)<0 or max(start,end)>=self.table.rowCount():
+            return
         with QSignalBlocker(self.table):
-            for col in range(self.table.columnCount()):
-                cell = self.table.item(item.row(), col)
-                if hidden:
-                    cell.setSelected(False)
-                    cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-                else:
-                    cell.setFlags(cell.flags() | Qt.ItemFlag.ItemIsSelectable)
-            # Qt can retain a range across disabled rows after Ctrl+A.
-            flags = QItemSelectionModel.SelectionFlag
-            self.table.selectionModel().select(self.table.indexFromItem(item),
-                                               flags.Deselect | flags.Rows)
+            for row in range(min(start,end), max(start,end)+1):
+                for col in range(self.table.columnCount()):
+                    cell = self.table.item(row,col)
+                    if cell is not None:
+                        cell.setSelected(checked)
         self.selection_changed()
 
     def feature_menu(self, pos):
@@ -581,18 +734,47 @@ class GenericPlaneFitModule:
             self.layers.settings[new] = self.layers.settings.pop(old)
         self.layers.configs = {(mode, renamed(name)): cfg
                                for (mode, name), cfg in self.layers.configs.items()}
+        self.save_frames()
         self.refresh(selection=selection)
 
+    def save_frames(self):
+        if hasattr(self.host, 'set_setting'):
+            saved = {k:v for k,v in self.frames.items() if not v.get('workflow_id')}
+            self.host.set_setting('frames_v1', json.dumps(saved, ensure_ascii=False,
+                allow_nan=False, default=lambda value: value.tolist()))
+
+    def import_frames(self):
+        from PyQt6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self.frame_picker,'导入已保存的坐标系','','JSON (*.json)')
+        if not path:
+            return
+        try:
+            payload = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+            frames = decode_frames(payload['saved_frames'])
+            json.dumps(frames,allow_nan=False,default=lambda value:value.tolist())
+            if not frames or set(frames).intersection(set(self.frames) | set(self.records)):
+                raise ValueError('无坐标系或名称冲突，请先核对名称。')
+        except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+            return self.message('坐标系导入失败：'+str(exc))
+        for frame in frames.values():
+            frame.pop('workflow_id', None)
+        self.frames.update(frames)
+        self.save_frames()
+        self.refresh()
+        self.message(f'已导入 {len(frames)} 个坐标系，请在左侧选择并核对机器基准。')
+
     def frame_menu(self, pos):
+        menu = QMenu(self.frame_picker)
+        menu.addAction('导入坐标系 JSON…', self.import_frames)
         if self.frame:
-            menu = QMenu(self.frame_picker)
             menu.addAction('删除当前工件系', self.delete_frame)
-            menu.exec(self.frame_picker.mapToGlobal(pos))
+        menu.exec(self.frame_picker.mapToGlobal(pos))
 
     def delete_frame(self):
         if self.frame:
             key = self.frame['name']
             self.frames.pop(key, None)
+            self.save_frames()
             self.frame_results.pop(key, None)
             self.switch_frame(0)
 
@@ -771,6 +953,18 @@ class GenericPlaneFitModule:
             check()
             progress(10, '读取当前有效点，拟合 '+name)
             xyz = snapshot['xyz']
+            from uuid import uuid4
+            snapshot['source_id'] = uuid4().hex
+            snapshot['domain_roi'] = snapshot.get('roi',{})
+            if kind in ('平面','测点集'):
+                snapshot.update(quantity_kind='absolute_surface',unit='mm',
+                                generation_frame='machine',direction=[0.,0.,1.])
+            if 'matrix_rc' in snapshot:
+                from .support_domain import calibrate
+                try:
+                    snapshot['domain_calibration'] = calibrate(xyz,snapshot['matrix_rc'])
+                except ValueError:
+                    pass  # Measurement remains usable without a model domain.
             input_count = len(xyz)
             fit = None
             notes = []
@@ -805,6 +999,8 @@ class GenericPlaneFitModule:
                         rejected_point_indices=snapshot['point_indices'][trace['rejected_positions']].copy())
                     snapshot['xyz'] = xyz
                     snapshot['point_indices'] = snapshot['point_indices'][trace['retained_positions']]
+                    if 'matrix_rc' in snapshot:
+                        snapshot['matrix_rc'] = snapshot['matrix_rc'][trace['retained_positions']]
                     if 'reader_index_labels' in snapshot:
                         snapshot['reader_index_labels'] = snapshot['reader_index_labels'][trace['retained_positions']]
                     snapshot['import_info']['selection_processed'] = True
@@ -879,6 +1075,8 @@ class GenericPlaneFitModule:
             combo.blockSignals(True)
             combo.clear()
             for name, record in self.records.items():
+                if record.get("operation", {}).get("quantity_kind") == "scalar_delta":
+                    continue
                 if kind in ('两点连线', '三点平面', '两点中点', '三中心拟合线') and record['geometry'].kind.startswith('方向角平分'):
                     continue
                 if (kind not in ('两面交线', '两面中面（和）', '两面中面（差）') or record['geometry'].kind in ('平面', '三点平面', '两面中面（和）', '两面中面（差）')) and (not kind.startswith('方向角平分') or record['geometry'].direction is not None):
@@ -893,6 +1091,22 @@ class GenericPlaneFitModule:
             visible = i < 2 or kind in ('三点平面', '三中心拟合线')
             combo.setVisible(visible)
             self.operand_titles[i].setVisible(visible)
+
+    def confirm_delete(self):
+        targets = self.selected()
+        if not targets:
+            return
+        box = QMessageBox(self.table)
+        box.setWindowTitle('删除勾选特征')
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f'确认删除勾选的 {len(targets)} 个特征？\n' + '、'.join(targets[:6])
+                    + ('…' if len(targets)>6 else ''))
+        box.setDetailedText('\n'.join(targets))
+        box.setInformativeText('相应转换结果将移除，已建立的坐标系与构造特征保留几何快照。')
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if box.exec() == QMessageBox.StandardButton.Yes and targets == self.selected():
+            self.remove_features(targets)
 
     def remove_selected(self):
         self.remove_features(self.selected())
@@ -924,9 +1138,14 @@ class GenericPlaneFitModule:
             selection = self.selected()
         if select:
             selection = [select]
+        self.hidden = set(self.records) - set(selection)
+        if hasattr(self.table, "anchor"):
+            del self.table.anchor
         table_was_blocked = self.table.blockSignals(True)
         self.table.clearSelection()
         with QSignalBlocker(self.frame_picker):
+            self.frame_title.setText(f'坐标系 · 已存 {sum(not f.get("workflow_id") for f in self.frames.values())}')
+            self.frame_picker.setToolTip('本机保存的坐标系快照。右键导入或删除。跨文件应用前请核对机器基准。')
             self.frame_picker.clear()
             self.frame_picker.addItem('机器坐标', None)
             for key in self.frames:
@@ -936,7 +1155,7 @@ class GenericPlaneFitModule:
         self.table.setRowCount(len(self.records))
         ordered = sorted(self.records.items(), key=lambda pair: bool(pair[1].get('operands')))
         for row, (name, record) in enumerate(ordered):
-            count = len(record['snapshot']['xyz']) if record['snapshot'] else 0
+            count = len(record['snapshot'].get('anchor_xyz',record['snapshot'].get('xyz'))) if record['snapshot'] else 0
             if record.get('full_quality'):
                 count = record['full_quality']['count']
             status = '已定义' if record['geometry'].kind == '点' else ('已构造' if record['snapshot'] is None else ('已写入' if record['geometry'].kind == '测点集' else '已拟合'))
@@ -946,14 +1165,13 @@ class GenericPlaneFitModule:
                 item.setToolTip(name+' · '+group+' · '+record['scope'])
                 if col == 0:
                     item.setCheckState(Qt.CheckState.Unchecked if name in self.hidden else Qt.CheckState.Checked)
-                if name in self.hidden:
-                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                item.setToolTip(item.toolTip()+f" · {record['geometry'].kind} · {count:,} 点 · {status}" if count else item.toolTip()+" · "+status)
                 if col==0: item.setData(Qt.ItemDataRole.UserRole,'feature')
                 self.table.setItem(row, col, item)
             if name in selection:
                 for col in range(4):
                     self.table.item(row, col).setSelected(True)
-        self.table.verticalHeader().show()
+        self.table.fit_name()
         self.table.setVerticalHeaderLabels(['构造' if r.get('operands') else '测量' for _,r in ordered])
         self.table.blockSignals(table_was_blocked)
         for combo in (*self.sources, self.origin, *self.axis_origins):
@@ -970,6 +1188,8 @@ class GenericPlaneFitModule:
                 for i, axis in enumerate('XYZ'):
                     combo.addItem('机器 '+axis, i)
             for name, record in self.records.items():
+                if record.get("operation", {}).get("quantity_kind") == "scalar_delta":
+                    continue
                 if (combo is self.origin or combo in self.axis_origins) and record['geometry'].kind.startswith('方向角平分'):
                     continue
                 if combo is self.origin or combo in self.axis_origins or record['geometry'].direction is not None:
@@ -1053,6 +1273,7 @@ class GenericPlaneFitModule:
                               definition=dict(source_keys=[c.currentData() for c in self.sources],
                                   origin_key=key, axis_origins=[c.currentData() for c in self.axis_origins], custom_origin=[c.value() for c in self.origin_inputs]))
             self.frames[name]=deepcopy(self.frame)
+            self.save_frames()
             self.converted={}
             self.frame_results[name]=self.converted
             self.frame_results.move_to_end(name)
@@ -1061,7 +1282,7 @@ class GenericPlaneFitModule:
             self.frame_note.setText(self.frame['name']+'已建立。'+
                 '，'.join(a+' ← '+s for a, s in zip(self.frame['axes'], self.frame['sources']))+
                 '；原点取'+self.frame['origin_source']+'。请确认输入坐标可直接比较。')
-            self.message('坐标系已保存到左侧并应用，可查看结果或转换选中特征。')
+            self.message('已保存到本机。可在左侧坐标系下拉框切换，右键导入或删除。')
             self.refresh()
         except ValueError as exc:
             self.message(str(exc))
@@ -1069,7 +1290,7 @@ class GenericPlaneFitModule:
     def fit_step_height(self):
         index = self.pages.currentIndex()
         self.pages.currentWidget().layout().invalidate()
-        base_heights = (100, 205, 168)
+        base_heights = (100, 110, 168)
         hint = self.pages.currentWidget().sizeHint().height() + 8
         height = max(base_heights[index], hint)
         self.set_step_height(min(height + 4, 230 if index == 1 else 215))
@@ -1087,6 +1308,8 @@ class GenericPlaneFitModule:
         self.render()
 
     def convert_selected(self):
+        if any(self.records[n].get('operation',{}).get('quantity_kind')=='scalar_delta' for n in self.selected()):
+            return self.message('请取消勾选标量差值后再转换绝对测点。')
         names = [n for n in self.selected() if self.records[n]['snapshot'] is not None]
         if not self.frame or not names:
             self.message('请先建立坐标系，再从左侧选择带测点的特征。')
@@ -1179,6 +1402,16 @@ class GenericPlaneFitModule:
         points = points[::max(1, (len(points)+2499)//2500)]
         center, direction = feature.point, feature.direction
         frame = result['frame'] if result else (self.frame if converted_view else None)
+        if record.get('operation',{}).get('quantity_kind')=='scalar_delta':
+            basis = frame['basis'] if frame else np.eye(3)
+            if not np.allclose(basis[2], record['operation']['frame']['basis'][2], rtol=0, atol=1e-12):
+                return None
+            snap = record['snapshot']
+            step = max(1,(len(snap['anchor_xyz'])+2499)//2500)
+            points = (snap['anchor_xyz'][::step] - (frame['origin'] if frame else 0)) @ basis.T
+            points[:,2] = snap['scalar_mm'][::step]
+            center = points.mean(axis=0)
+            frame = None
         if frame:
             if result is None:
                 points = (points-frame['origin']) @ frame['basis'].T
@@ -1287,6 +1520,32 @@ class GenericPlaneFitModule:
             return dict(c=payload['values'], cmap=self.color_cmap, norm=self.color_norm)
         return dict(color=payload['color'])
 
+    def _check_compact(self):
+        narrow = self.step_area.width() < 490
+        self.more_math.setVisible(narrow)
+        self.math_button.setVisible(not narrow)
+        self.rigid_button.setVisible(not narrow)
+        if self.canvas.isVisible() and (self.view.window().height()<750) != getattr(self,'_compact',None):
+            self.render()
+
+    def _selection_actions(self, selected):
+        self.convert.setEnabled(bool(self.frame and any(self.records[n]['snapshot'] is not None for n in selected)))
+        single = self.records[selected[0]] if len(selected)==1 else {}
+        from .surface_math import eligible
+        valid = all(eligible(self.records[n]) for n in selected)
+        self.rigid_button.setEnabled(valid and len(selected)==2)
+        from .measured_models import operand,scalar
+        data = [self.records[n] for n in selected]
+        count = sum(map(scalar,data))
+        self.math_button.setEnabled(len(data) in (2,3) and all(map(operand,data))
+                                    and (not count or (count==1 and len(data)==2)))
+        self.math_action.setEnabled(self.math_button.isEnabled())
+        self.rigid_action.setEnabled(self.rigid_button.isEnabled())
+        kind = single.get('operation',single.get('rigid_alignment',{})).get('quantity_kind')
+        self.preview.setEnabled(len(selected)==1 and kind!='scalar_delta' and
+                                (selected[0] in self.converted or kind=='absolute_surface'))
+        self.conversion_note.setText(f'已选 {len(selected)} 项 · 已转换 {sum(n in self.converted for n in selected)} 项')
+
     def render(self):
         if not hasattr(self, 'ax'):
             return
@@ -1296,22 +1555,11 @@ class GenericPlaneFitModule:
         _, summary = self.host.fit_input_summary()
         self.summary.setText(summary)
         self.summary.setToolTip(summary)
-        self.quick_quality.setText('选择特征查看质量，勾选控制显示。隐藏后自动退选。')
-        self.convert.setEnabled(bool(self.frame and any(self.records[n]['snapshot'] is not None for n in selected)))
-        single = self.records[selected[0]] if len(selected)==1 else {}
-        eligible = all(self.records[n].get('snapshot') and
-                       self.records[n]['geometry'].kind in ('平面','测点集') and
-                       not {'operation','grid'}.intersection(self.records[n]) for n in selected)
-        self.math_button.setEnabled(eligible and len(selected) in (2,3))
-        self.transfer_button.setEnabled(eligible and len(selected)==3)
-        self.grid_button.setEnabled(bool(eligible and single.get('snapshot') and 'grid' not in single
-                                         and single['geometry'].kind in ('平面', '测点集')))
-        self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or 'grid' in single or 'operation' in single))
-        self.conversion_note.setText(f'已选 {len(selected)} 项 · 已转换 {sum(n in self.converted for n in selected)} 项')
+        self.quick_quality.setText('勾选特征参与运算，Shift 点击可批量勾选。')
+        self._selection_actions(selected)
         unit = self.unit.currentText()
         self.results.setHorizontalHeaderLabels(('特征', 'Rx '+self.angle_mode.currentText()+' ('+unit+')', 'Ry '+self.angle_mode.currentText()+' ('+unit+')',
             'RMS (µm)', '残差 PV (µm)', '拟合前点数', '拟合后点数', '质量警告', '统计范围','状态','最高 Z′ (mm)','最低 Z′ (mm)'))
-        self.results.setRowCount(len(shown))
         if self.workflow.currentIndex() == 2:
             self.set_step_height(149 + (26 if len(shown) > 1 else 0))
         directions = [self.records[n]['geometry'].direction for n in selected]
@@ -1324,9 +1572,19 @@ class GenericPlaneFitModule:
         self.ax.clear()
         converted_view = self.frame is not None
         payloads = [self.display_payload(name, converted_view) for name in visible]
+        payloads = [p for p in payloads if p is not None]
+        if len(payloads) != len(visible):
+            self.comparison.setText('差值方向不同，已隐藏。请切回生成系或按新方向重算。')
+            self.quick_quality.setText(self.comparison.text())
+        shown = [p['name'] for p in payloads if p['name'] in selected]
+        rows = {name: i for i,name in enumerate(shown)}
+        self.results.setRowCount(len(shown))
         self._display_payloads = payloads
         compact = self.view.window().height() < 750
-        self.figure.subplots_adjust(left=.08, right=.97, bottom=.37 if compact else .12, top=.97)
+        if compact != getattr(self, '_compact', None):
+            self._3d_zoom = .82 if compact else 1.
+        self._compact = compact
+        self.figure.subplots_adjust(left=.08, right=.97, bottom=.44 if compact else .12, top=.97)
         multi = self.view.currentIndex() == 5
         for widget in (self.canvas, self.detail, self.color_title, self.color_mode):
             widget.setVisible(not multi)
@@ -1380,7 +1638,7 @@ class GenericPlaneFitModule:
             for column, text in enumerate(values if name in selected else ()):
                 item = QTableWidgetItem(text)
                 item.setToolTip(text if column == 7 else (quality['definition'] if quality else text))
-                self.results.setItem(selected.index(name), column, item)
+                self.results.setItem(rows[name], column, item)
             if multi:
                 continue
             points, color = payload['points'], payload['color']
@@ -1418,7 +1676,7 @@ class GenericPlaneFitModule:
                     np.array2string(payload['center'],precision=6)+' mm'+
                     (f" · 半径 {record['center_fit']['radius_mm']:.6g} mm" if record.get('center_fit') else ''))
             if payload['has_cloud'] and name in selected:
-                total = quality['retained_count'] if quality else len(record['snapshot']['xyz'])
+                total = quality['retained_count'] if quality else len(record['snapshot'].get('anchor_xyz',record['snapshot'].get('xyz')))
                 details.append(name+f" · 有效点 {total:,} · "+
                     ('显示抽样 ' if len(points) < total else '显示 ')+f"{len(points):,} 点")
             if quality and name in selected:
@@ -1461,7 +1719,7 @@ class GenericPlaneFitModule:
             self.ax.set(xlim=(center[0]-radius, center[0]+radius),
                         ylim=(center[1]-radius, center[1]+radius),
                         zlim=(center[2]-radius, center[2]+radius))
-            self.ax.set_box_aspect((1, 1, 1))
+        self.ax.set_box_aspect((1, 1, 1), zoom=self._3d_zoom)
         suffix = '′' if converted_view and self.frame else ''
         self.ax.set(xlabel='X'+suffix+' (mm)',ylabel='Y'+suffix+' (mm)',zlabel='Z'+suffix+' (mm)')
         # Keep labels legible even when the coordinate form leaves a short canvas.
@@ -1537,52 +1795,39 @@ class GenericPlaneFitModule:
             self.layers.draw()
             return
         self.ax.view_init(elev=DEFAULT_3D_ELEVATION, azim=DEFAULT_3D_AZIMUTH)
+        self._3d_zoom = .82 if self.view.window().height() < 750 else 1.
         self.render()
 
     def scroll_plot(self, event):
         ax = self.ax if self.view.currentIndex() == 0 else self.projection
         factor = .85 if event.button == 'up' else 1/.85
-        dimensions = ('x','y','z') if ax is self.ax else ('x','y')
-        for dimension in dimensions:
+        if ax is self.ax:
+            self._3d_zoom = float(np.clip(self._3d_zoom / factor, .15, 8.))
+            ax.set_box_aspect(ax.get_box_aspect(), zoom=self._3d_zoom)
+            self.canvas.draw_idle()
+            return
+        for dimension in ('x','y'):
             limits = getattr(ax,'get_'+dimension+'lim')()
             center, radius = sum(limits)/2, (limits[1]-limits[0])*factor/2
             getattr(ax,'set_'+dimension+'lim')(center-radius,center+radius)
         self.canvas.draw_idle()
 
-    def open_grid(self):
-        from .grid_ui import open_grid
-        open_grid(self)
-
-    def export_grid(self):
-        from .grid_ui import export_grid
-        export_grid(self)
-
     def preview_current(self):
         selected = self.selected()
-        if len(selected)==1 and 'operation' in self.records[selected[0]]:
+        if len(selected)==1 and {'operation','rigid_alignment'}.intersection(self.records[selected[0]]):
             record = self.records[selected[0]]
+            key = 'operation' if 'operation' in record else 'rigid_alignment'
+            if record[key].get('quantity_kind')!='absolute_surface':
+                return self.message('标量差值仅在生成系查看，不能作为绝对高度送回主控。')
             xyz = record['snapshot']['xyz']
             if self.frame:
                 xyz = (xyz-self.frame['origin']) @ self.frame['basis'].T
             self.host.load_result_copy(*xyz.T, name=selected[0],
-                quality=dict(estimated=True, label='多面计算估算'),
-                metadata=dict(result_type=record['scope'], operation=record['operation'],
+                quality=dict(estimated=True, sampled=bool(record['snapshot']['import_info'].get('sampled')
+                             or any(record[key].get('sampled',[]))),
+                             label='刚体对齐' if key=='rigid_alignment' else '多面计算估算'),
+                metadata=dict(result_type=record['scope'], **{key:record[key]},
                               current_frame=self.frame['name'] if self.frame else '机器坐标系'))
-            return
-        if len(selected)==1 and 'grid' in self.records[selected[0]]:
-            record = self.records[selected[0]]
-            meta, z, status = record['grid']
-            xyz = record['snapshot']['xyz']
-            if self.frame:
-                xyz = (xyz-self.frame['origin']) @ self.frame['basis'].T
-            self.host.load_result_copy(*xyz.T, name=selected[0],
-                quality={'estimated':True, 'sampled':False, 'label':'网格插值估算'},
-                metadata={'result_type':'网格插值估算', 'grid':meta,
-                          'current_frame':self.frame['name'] if self.frame else '机器坐标系',
-                          'grid_counts':dict(valid=int(np.count_nonzero(status)),
-                              measured=int(np.count_nonzero(status==1)),
-                              estimated=int(np.count_nonzero(status==2)),
-                              nodata=int(np.count_nonzero(status==0)))})
             return
         names = [n for n in self.selected() if n in self.converted]
         if len(names) != 1:
@@ -1689,10 +1934,7 @@ class GenericPlaneFitModule:
 
     def export_actions(self):
         enabled = any(n in self.converted for n in self.selected())
-        selected = self.selected()
-        extra = [('导出插值矩阵 CSV（生成系）', self.export_grid, True)] if (
-            len(selected)==1 and 'grid' in self.records[selected[0]]) else []
-        return extra + [('导出特征与建系 JSON', self.export_result, bool(self.selected())),
+        return [('导出特征与建系 JSON', self.export_result, bool(self.selected())),
                 ('导出转换测点 CSV',self.export_csv,enabled),
                 ('导出坐标转换报告',self.export_report,enabled)]
 
@@ -1711,6 +1953,10 @@ class GenericPlaneFitModule:
                 progress(int(90*i/len(records)), '保存 '+name)
                 feature, fit = record['geometry'], record['fit']
                 payload['features'][name] = dict(kind=feature.kind, point_mm=feature.point,
+                    rigid_alignment=record.get('rigid_alignment'),operation=record.get('operation'),
+                    quantity_kind=record.get('operation',record.get('rigid_alignment',record.get('snapshot') or {})).get('quantity_kind','geometry'),
+                    generation_frame=record.get('operation',record.get('rigid_alignment',{})).get('frame'),
+                    point_frame='machine',
                     direction=feature.direction, scope=record['scope'], snapshot=record['snapshot'],
                     operands=record.get('operands'), angles_deg=self.record_angles(record, frame, mode),
                     rms_mm=record['quality']['rms_mm'] if record.get('quality') else None,
@@ -1737,10 +1983,20 @@ class GenericPlaneFitModule:
         for record in self.records.values():
             record['geometry'] = Feature(**record['geometry'])
             record.setdefault('fit', None)
-        self.frame = payload['frame']
-        self.frames = {self.frame['name']: deepcopy(self.frame)}
+        from uuid import uuid4
+        self.frames = {k:v for k,v in self.frames.items() if not v.get('workflow_id')}
+        self.frame = deepcopy(payload['frame'])
+        original = self.frame['name']
+        name = original + '（流程临时）'
+        serial = 1
+        while name in self.frames or name in self.records:
+            serial += 1
+            name = f'{original}（流程临时 {serial}）'
+        self.frame.update(name=name, source_name=original, workflow_id=uuid4().hex)
+        self.frames[name] = deepcopy(self.frame)
         self.converted = payload['converted']
         for result in self.converted.values():
+            result['frame'] = deepcopy(self.frame)
             folder = result.pop('full_csv_folder', None)
             result['files'] = SimpleNamespace(name=folder) if folder else None
         self.frame_results = OrderedDict([(self.frame['name'], self.converted)])

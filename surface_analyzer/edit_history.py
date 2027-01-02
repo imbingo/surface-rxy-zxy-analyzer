@@ -150,6 +150,9 @@ class ProcessingHistoryMixin:
     def _sync_history_actions(self):
         h=self._current_history()
         for name,stack in (('action_processing_undo',h.undo if h else []),('action_processing_redo',h.redo if h else [])):
+            panel=getattr(self,'matrix_panel',None)
+            if panel is not None and self.df_raw is None:
+                stack=panel._shifts if name.endswith('undo') else panel._redone
             action=getattr(self,name,None)
             if action:
                 verb='撤销' if name.endswith('undo') else '重做'
@@ -166,6 +169,10 @@ class ProcessingHistoryMixin:
             self._show_status('正在计算或切换文件，请完成后再撤销／重做。',4000);return
         if self.tabs.currentIndex()!=0:
             self._show_status('处理撤销／重做适用于单层主控；请先返回单层页面。',4000);return
+        panel=getattr(self,'matrix_panel',None)
+        if panel is not None and self.df_raw is None:
+            panel.undo_shift(redo)
+            return
         h=self._current_history();stack=(h.redo if redo else h.undo) if h else []
         if not stack:self._show_status('没有可'+('重做' if redo else '撤销')+'的处理操作。',3000);return
         description,target,_=stack[-1]

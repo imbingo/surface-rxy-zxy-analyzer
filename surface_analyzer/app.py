@@ -509,7 +509,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         screen = QApplication.primaryScreen().availableGeometry() if QApplication.primaryScreen() else None
         min_w = min(1180, max(900, int(screen.width() * 0.78))) if screen else 1080
         min_h = min(700, max(480, int(screen.height() * 0.80))) if screen else 680
-        self.setMinimumSize(min_w, min_h)
+        self.setMinimumSize(min(min_w,960), min(min_h,600))
         central = QWidget()
         central.setObjectName("centralRoot")
         self.setCentralWidget(central)
@@ -714,6 +714,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             lambda _: self.xy_raster.set_mode(self.canvas.xy_mode.currentData()))
         self.canvas.btn_xy_filtered_toggle.clicked.connect(self._cycle_xy_filtered_display_mode)
         self.canvas.focusChanged.connect(self._on_plot_focus_changed)
+        self.canvas.gridRestored.connect(self._refit_restored_grid)
         # MultiViewCanvas uses one FigureCanvas per view. Selection/context menus
         # stay 2D-only; 3D receives only the display reset handler.
         self._plot_click_cids = [
@@ -773,7 +774,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                     ("导出为组…", self.export_file_workspace, bool(self._workspace_files)),
                 ),
                 'status_text': lambda: '',
-                'show_export_origin_action': True,
                 'on_idle': None,
             },
             {
@@ -787,7 +787,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                     ("导出膜厚 CSV", self.export_gap_csv, self.btn_export_gap_csv.isEnabled()),
                 ),
                 'status_text': lambda: self._builtin_module_status('gap'),
-                'show_export_origin_action': False,
                 'on_idle': self._sync_gap_action_state,
             },
             {
@@ -803,7 +802,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                      bool(getattr(self, 'parallel_result', None))),
                 ),
                 'status_text': lambda: self._builtin_module_status('parallel'),
-                'show_export_origin_action': False,
                 'on_idle': None,
             },
         ]
@@ -821,7 +819,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         except (TypeError,ValueError):
             self._preferred_parameter_width = None
         splitter.splitterMoved.connect(self._remember_parameter_width)
-        QTimer.singleShot(0,self._apply_parameter_width)
+        self._defer(self._apply_parameter_width)
         self.module_rail = QWidget()
         self.module_rail.setObjectName("moduleRail")
         self.module_rail.setFixedWidth(72)
@@ -902,7 +900,9 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.pin_line = PinFrame()
         self.pin_line.setFrameShape(PinFrame.Shape.HLine)
         self.pin_line.setFixedHeight(1)
-        self.all_modules.setFixedSize(64, 36)
+        self.all_modules.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        bind_icon(self.all_modules, lambda: workspace_icon('grid', '#606974'))
+        self.all_modules.setFixedSize(64, 64)
         self.all_modules.clicked.connect(lambda: choose_module(self))
         self.module_rail_layout.insertWidget(1+len(self.module_buttons), self.all_modules)
         self._load_module_extensions()
@@ -1094,10 +1094,10 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             self._pending_sigma_reanalysis = False
             self._finish_file_workspace_task()
             self._sync_history_actions()
-            QTimer.singleShot(0, self.close)
+            self._defer(self.close)
             return
         if self._pending_sigma_reanalysis:
-            QTimer.singleShot(0, self._resume_pending_sigma_analysis)
+            self._defer(self._resume_pending_sigma_analysis)
 
         self._finish_file_workspace_task()
         self._sync_history_actions()
@@ -1242,7 +1242,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             self._show_status(f'{view} 视图已放大；点击右上角按钮或按 Esc 还原', 3500)
         # XY uses its new canvas pixel size to rebuild only the display raster.
         if view in (None, 'XY') and hasattr(self, 'xy_raster'):
-            QTimer.singleShot(0, self.xy_raster.request)
+            self._defer(self.xy_raster.request)
 
     _UNC_ROOT_RE = re.compile(r'^(?:\\\\|//)[^\\/]+(?:[\\/]+[^\\/]+)?[\\/]*$')
     _DRIVE_ROOT_RE = re.compile(r'^(?:[A-Za-z]:[\\/]*|[\\/]+)$')
@@ -1642,6 +1642,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.lbl_rx = AdaptiveMetricLabel("--")
         self.lbl_ry = AdaptiveMetricLabel("--")
         self.lbl_rms = AdaptiveMetricLabel("--")
+        self.lbl_p97 = AdaptiveMetricLabel("--")
         self.lbl_std3 = AdaptiveMetricLabel("--")
         self._metric_cards = [self._make_metric_card("Mean Z (mm)", self.lbl_z)]
         pv_card = self._make_metric_card("平面残差 PV (µm)", self.lbl_pv, accent=True)
@@ -1652,12 +1653,13 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             self._make_metric_card("Rx (µrad)", self.lbl_rx),
             self._make_metric_card("Ry (µrad)", self.lbl_ry),
             self._make_metric_card('3σ (µm)', self.lbl_std3),
+            self._make_metric_card('P97/2 (µm)', self.lbl_p97),
             self._make_judgment_card('single')]
         for i, card in enumerate(self._metric_cards):
             cards.addWidget(card,0,i)
         self._metric_grid = cards
         self._results_strip = strip
-        self._single_cards = dict(zip(('mean_z','pv','rms','ttv','rx','ry','std3'), self._metric_cards[:-1]))
+        self._single_cards = dict(zip(('mean_z','pv','rms','ttv','rx','ry','std3','p97_half'), self._metric_cards[:-1]))
         self._layout_single_metric_cards()
         strip.installEventFilter(self)
         metric_surface = QFrame()
@@ -1689,6 +1691,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
     def _clear_result_labels(self):
         self._single_display_metrics = None
         self.lbl_rms.setText("--")
+        self.lbl_p97.setText("--")
         self.lbl_std3.setText("--")
         self.lbl_std3.setToolTip("")
         if not hasattr(self, 'lbl_eqn'):
@@ -1948,7 +1951,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             ("Y", "前后翻转", self.add_flipx, False, "厚度模式：Y 镜像，Z 保持不变"),
             ("X", "左右翻转", self.add_flipy, False, "厚度模式：X 镜像，Z 保持不变"),
             ("Z", "高度翻面", self.open_height_flip_menu, False, "面型高度：仅 Z 反向，或绕 X/Y 翻面；点击选择方式"),
-            ("⊕", "平移归零", self.add_origin, False, "中心归零(0,0)：X,Y 包围盒中心对齐"),
+            ("⊕", "平移归零", self.add_origin, False, "按当前姿态下 ROI 内未手删有效点的 XY 包络中心归零，忽略滤波"),
             ("↶", "撤销", self.undo_transform, False, "撤销上一步姿态变换"),
         ]
         for i, (icon, name, func, active, tip) in enumerate(tiles):
@@ -2030,7 +2033,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             "高阶模型仅用于识别异常点。三阶模型自由度更高，可能将部分缓慢变化解释为真实趋势；"
             "建议仅在已知存在三阶低频形貌时使用。")
         fl.addWidget(self.cb_sigma_residual, 3, 1, 1, 3)
-        self.lbl_gaussian_sigma = QLabel("空间σ (mm):")
+        self.lbl_gaussian_sigma = QLabel("截止波长 λc")
         self.lbl_gaussian_sigma.setToolTip(
             "高斯低通的物理空间标准差。有效作用半径约为3σ；数值越大，曲面越平滑，空间分辨率越低。")
         fl.addWidget(self.lbl_gaussian_sigma, 4, 0)
@@ -2042,7 +2045,32 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.spin_gaussian_sigma.setSuffix(" mm")
         self.spin_gaussian_sigma.setToolTip(
             "建议从采样间距的1~2倍开始。滤波不会填孔；规则矩阵使用有效掩码归一化，点云使用3σ半径邻域。")
-        fl.addWidget(self.spin_gaussian_sigma, 4, 1, 1, 3)
+        from .spatial_evaluation import FACTOR
+        from PyQt6.QtCore import QSignalBlocker
+        sigma = self.spin_gaussian_sigma
+        cutoff = self.spin_cutoff = NoWheelDoubleSpinBox()
+        cutoff.setDecimals(5)
+        cutoff.setRange(sigma.minimum()/FACTOR, sigma.maximum()/FACTOR)
+        cutoff.setSuffix(" mm")
+        cutoff.setSingleStep(.05)
+        cutoff.setKeyboardTracking(False)
+        self.sigma_note = QLabel()
+        self.sigma_note.setObjectName("mutedNote")
+        cutoff.setToolTip("截止波长处振幅保留 50%。" + sigma.toolTip())
+        self.lbl_gaussian_sigma.setToolTip(cutoff.toolTip())
+
+        def sync_cutoff():
+            with QSignalBlocker(cutoff):
+                cutoff.setValue(sigma.value()/FACTOR)
+            self.sigma_note.setText(f"空间 σ = {sigma.value():.6g} mm")
+
+        self.sync_cutoff = sync_cutoff
+        sigma.valueChanged.connect(sync_cutoff)
+        cutoff.valueChanged.connect(lambda value: sigma.setValue(value*FACTOR))
+        sync_cutoff()
+        fl.removeWidget(sigma)
+        sigma.hide()
+        fl.addWidget(self.sigma_note, 7, 0, 1, 4)
         # A single parameter pair per row keeps the narrow inspector readable.
         for row, label, control in (
                 (1, self.lbl_k, self.spin_k),
@@ -2050,7 +2078,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                 (3, self.lbl_sigma, self.spin_sigma),
                 (4, self.lbl_sigma_iter, self.spin_sigma_iter),
                 (5, self.lbl_sigma_model, self.cb_sigma_residual),
-                (6, self.lbl_gaussian_sigma, self.spin_gaussian_sigma)):
+                (6, self.lbl_gaussian_sigma, self.spin_cutoff)):
             fl.removeWidget(label)
             fl.removeWidget(control)
             fl.addWidget(label, row, 0)
@@ -2060,11 +2088,13 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.lbl_filter_info = QLabel("滤波剔除: 0 点 | 手动删除: 0 点")
         self.lbl_filter_info.setObjectName("mutedNote")
         self.lbl_filter_info.setWordWrap(True)
-        fl.addWidget(self.lbl_filter_info, 7, 0, 1, 4)
+        fl.addWidget(self.lbl_filter_info, 8, 0, 1, 4)
         from .spatial_dialog import open_evaluation
         self.btn_evaluate_filter = QPushButton("空间滤波评估…")
+        self.btn_evaluate_filter.setStyleSheet("padding: 3px 8px;")
+        self.btn_evaluate_filter.setMinimumHeight(self.btn_evaluate_filter.fontMetrics().height()+12)
         self.btn_evaluate_filter.clicked.connect(lambda: open_evaluation(self))
-        fl.addWidget(self.btn_evaluate_filter, 8, 0, 1, 4)
+        fl.addWidget(self.btn_evaluate_filter, 9, 0, 1, 4)
         self.cb_filter.currentIndexChanged.connect(self._on_filter_mode_changed)
         self.spin_k.valueChanged.connect(self._on_filter_param_changed)
         self.spin_thresh.valueChanged.connect(self._on_filter_param_changed)
@@ -2470,16 +2500,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             action = menu.addAction(label)
             action.triggered.connect(lambda checked=False, export=callback: export())
             action.setEnabled(ready and self._task_thread is None)
-        if descriptor.get('show_export_origin_action', False):
-            menu.addSeparator()
-            origin_action = menu.addAction("导出坐标按有效扫描点集 XY 中心归零")
-            origin_action.setToolTip(
-                "导出时按完整有效扫描点集的 XY 包围盒中心归零；"
-                "界面坐标、Rx/Ry/PV 不变")
-            origin_action.setCheckable(True)
-            origin_action.setChecked(self._export_origin_zero_active_points_enabled())
-            origin_action.toggled.connect(self._set_export_origin_zero_active_points)
-
     def _module_status_text(self, index):
         if not 0 <= index < len(self.module_descriptors):
             return ""
@@ -2656,6 +2676,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             button.setFixedHeight(size)
             button.setVisible(visible)
             active_hidden |= not visible and i == self.tabs.currentIndex()
+        self.all_modules.setIconSize(icon_size)
         self.all_modules.setText('● 全部' if active_hidden else '全部模块')
         layout.activate()
 
@@ -2707,8 +2728,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                     'panel_index': panel_index,
                     'export_actions': module.export_actions,
                     'status_text': module.status_text,
-                    'show_export_origin_action': bool(
-                        getattr(module, 'uses_export_origin', False)),
                     'on_idle': module.on_idle,
                     'extension': module,
                     'builtin': bool(entry.get('builtin')),
@@ -3053,8 +3072,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def undo_transform(self):
         if getattr(self, 'matrix_panel', None) is not None and self.df_raw is None:
-            from .matrix_panel import blocked
-            blocked(self)
+            self.matrix_panel.undo_shift()
             return
         if self.transform_pipeline:
             action = self.transform_pipeline[-1]
@@ -3062,7 +3080,14 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                 self._undo_rz_follow(action)
             except ValueError as exc:
                 QMessageBox.warning(self, '无法撤销旋转', str(exc)); return
+            if action.startswith('SHIFT('):
+                from .origin_shift import translate_shapes
+                from .pose_operations import parse_shift
+                dx,dy = parse_shift(action)
+                self.roi_shapes = translate_shapes(self.roi_shapes,-dx,-dy)
             self.transform_pipeline.pop()
+            if action.startswith("SHIFT("):
+                self._refresh_roi_ui(update=False)
             self._invalidate_smart_roi_runtime_cache(
                 topology=True, masks=True, reason='撤销姿态变换')
             self.update_analysis()
@@ -3092,14 +3117,15 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def add_flipy(self): self._append_transform("FLIPY")
 
-    def add_origin(self): self._append_transform("ORIGIN(0,0)")
+    def add_origin(self):
+        from .origin_shift import zero_current
+        zero_current(self)
 
     def reset_all(self, confirm=True, *, clear_optical=True):
         if self.matrix_panel is not None and self.df_raw is None:
             self.matrix_panel.angle.setValue(0)
             self.matrix_panel.flip.setChecked(False)
-            self.matrix_panel.zero.setChecked(False)
-            self.matrix_panel.reset()
+            self.matrix_panel.reset(clear_pose=True)
             return
         if self.df_raw is None:
             return
@@ -3177,10 +3203,11 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         }
         t = "原始状态"
         if self.transform_pipeline:
-            t += " -> " + " -> ".join((f"Rz校正({float(a[3:].split(chr(44))[0]):+.4f}°)" if a.startswith("RZ(") else "双 Mark 建系" if a.startswith("MARK2D(") else action_names.get(a, a)) for a in self.transform_pipeline)
+            from .pose_operations import pipeline_text
+            t += " -> " + " -> ".join((pipeline_text([a]) if a.startswith("SHIFT(") else f"Rz校正({float(a[3:].split(chr(44))[0]):+.4f}°)" if a.startswith("RZ(") else "双 Mark 建系" if a.startswith("MARK2D(") else action_names.get(a, a)) for a in self.transform_pipeline)
         self.lbl_pipeline.setText(f"变换路径: {t}")
         if hasattr(self, 'pose_origin_tile'):
-            active = "ORIGIN(0,0)" in self.transform_pipeline
+            active = any(a=="ORIGIN(0,0)" or a.startswith("SHIFT(") for a in self.transform_pipeline)
             self.pose_origin_tile.setObjectName("poseTileActive" if active else "poseTile")
             self.pose_origin_tile.style().unpolish(self.pose_origin_tile)
             self.pose_origin_tile.style().polish(self.pose_origin_tile)
@@ -3205,7 +3232,8 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                   self.lbl_sigma_model, self.cb_sigma_residual):
             w.setEnabled(sigma_on)
             w.setVisible(sigma_on)
-        for w in (self.lbl_gaussian_sigma, self.spin_gaussian_sigma):
+        self.sync_cutoff()
+        for w in (self.lbl_gaussian_sigma, self.spin_cutoff, self.sigma_note):
             w.setEnabled(gaussian_on)
             w.setVisible(gaussian_on)
 
@@ -3478,9 +3506,17 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        QTimer.singleShot(0, self.update_module_slots)
+        if not hasattr(self, '_resize_timer'):
+            self._resize_timer = QTimer(self)
+            self._resize_timer.setSingleShot(True)
+            self._resize_timer.timeout.connect(self._finish_window_resize)
+        if not getattr(self, '_window_destroyed', False):
+            self._resize_timer.start(0)
+
+    def _finish_window_resize(self):
+        self.update_module_slots()
         if hasattr(self,'main_splitter'):
-            QTimer.singleShot(0,self._apply_parameter_width)
+            self._apply_parameter_width()
 
     def showEvent(self,event):
         super().showEvent(event)
@@ -3636,7 +3672,8 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                        self.canvas.ax3d.azim),
             }
         saved_scene_zoom = (getattr(self, '_last_3d_fitted_zoom', None)
-                            if preserve_view else None)
+                            if preserve_view and getattr(self, '_fit_canvas_size', None) ==
+                            self.canvas.ax3d.figure.canvas.get_width_height() else None)
         roi_active = self._roi_is_active()
         xy_plot_idx = (np.flatnonzero(self.manual_mask) if self.manual_mask is not None
                        else self.active_idx)
@@ -3898,7 +3935,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def _retry_copy_close(self):
         if self._closing_after_task and not self._window_destroyed:
-            QTimer.singleShot(0, self.close)
+            self._defer(self.close)
 
     def closeEvent(self, event):
         # Let each ROI copy cancel and drain its own workers before Qt tears
@@ -3943,6 +3980,13 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             self._show_status("正在安全取消后台任务，完成后将自动关闭窗口…")
             event.ignore()
             return
+        if hasattr(self, '_resize_timer'):
+            self._resize_timer.stop()
+        for module in self._extension_modules:
+            if module.key == 'generic-plane-fit' and hasattr(getattr(module, 'layers', None), 'cancel_preview'):
+                module.layers.cancel_preview()
+        if hasattr(self, '_scene_timer'):
+            self._scene_timer.stop()
         self.canvas.shutdown_layout()
         self._window_destroyed = True
         if hasattr(self, 'xy_raster'):
@@ -3959,23 +4003,77 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         self.canvas.ax3d.view_init(elev=elev, azim=azim)
 
     def _fit_main_3d_scene(self):
+        size = self.canvas.ax3d.figure.canvas.get_width_height()
+        if min(size) < 64:
+            return
+        self._fit_canvas_size = size
         _, self._last_3d_fitted_zoom = fit_surface_box_to_canvas(
             self.canvas.ax3d, *self._last_3d_fit_data,
             max_zoom=MAIN_3D_SCENE_ZOOM, min_z_ratio=0.18,
             horizontal_padding_px=14, vertical_padding_px=10,
             box_aspect=self._last_3d_box_aspect)
 
+    def _refit_restored_grid(self):
+        # Showing the result strip changes the plot height after dock restoration.
+        # Flush the parent layouts before the four expensive draw_idle callbacks.
+        if self._window_destroyed or getattr(self, '_last_3d_fit_data', None) is None:
+            return
+        canvas = self.canvas.ax3d.figure.canvas
+        parents = []
+        widget = canvas.parentWidget()
+        while widget is not None:
+            parents.append(widget)
+            widget = widget.parentWidget()
+        for parent in reversed(parents):
+            if parent.layout() is not None:
+                parent.layout().activate()
+        self.canvas._balance_docks()
+        if not canvas.isVisible():
+            return
+        if hasattr(self, '_scene_timer'):
+            self._scene_timer.stop()
+        self._scene_size = canvas.get_width_height()
+        self._settle_scene()
+
     def on_3d_canvas_resize(self, event):
         """Refit the default 3D scene when its card or focus mode is resized."""
         data = getattr(self, '_last_3d_fit_data', None)
         if data is None or getattr(self, '_fitting_3d_canvas', False):
             return
+        if not hasattr(self, '_scene_timer'):
+            self._scene_timer = QTimer(self)
+            self._scene_timer.setSingleShot(True)
+            self._scene_timer.timeout.connect(self._settle_scene)
+        self._scene_size = self.canvas.ax3d.figure.canvas.get_width_height()
+        self._scene_timer.start(0)
+
+    def _settle_scene(self):
+        if self._window_destroyed or getattr(self, '_last_3d_fit_data', None) is None:
+            return
+        canvas = self.canvas.ax3d.figure.canvas
+        size = canvas.get_width_height()
+        if size != self._scene_size:
+            self._scene_size = size
+            self._scene_timer.start(0)
+            return
+        if getattr(self, '_fitting_3d_canvas', False):
+            return
         self._fitting_3d_canvas = True
         try:
             self._fit_main_3d_scene()
-            event.canvas.draw_idle()
+            canvas.draw_idle()
         finally:
             self._fitting_3d_canvas = False
+
+    def _defer(self, callback):
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        def dispatch():
+            timer.deleteLater()
+            if not getattr(self, '_window_destroyed', False):
+                callback()
+        timer.timeout.connect(dispatch)
+        timer.start(0)
 
     def update_plots_only(self, preserve_view=True):
         if self.df_raw is None or self.active_idx is None:

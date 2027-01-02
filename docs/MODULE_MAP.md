@@ -4,6 +4,7 @@
 
 | 用户看到的问题 | 代码入口 | 优先回归 |
 |---|---|---|
+| 实测与拟合混算、支持域预览 | `generic_fit/surface_math.py`、`measured_models.py`、`support_domain.py`、`surface_preview.py` | `tests/test_measured_models.py`、`tests/test_surface_math.py` |
 | 主界面、主控导航、任务状态 | `app.py`、`widgets.py` | `tests/test_workspace_navigation.py` |
 | 文件导入、列映射、Zygo XYZ | `mixins/data_io.py`、`mixins/instrument_text_reader.py`、`mixins/point_reader.py` | `tests/test_v472.py`、`tests/test_data_scale.py` |
 | 矩阵缺测、分隔符、基恩士表头 | `mixins/matrix_reader.py`、`mixins/data_io.py` | `tests/test_vr_prefix_import.py` |
@@ -32,3 +33,9 @@
 扩展开发先查[格式扩展接口](FORMAT_EXTENSION_API.md)和[模块扩展接口](MODULE_EXTENSION_API.md)。通用三维拟合从 V5.1.9 起内置，优先查 `generic_fit/`。构建、选择测试和验收命令统一维护在[维护与发布](MAINTENANCE.md)。
 
 [空间滤波评估](SPATIAL_EVALUATION.md)使用 `surface_analyzer/spatial_dialog.py` 和 `surface_analyzer/spatial_evaluation.py`，回归见 `tests/test_spatial_evaluation.py`。
+
+### 当前姿态平移归零
+
+- `origin_shift.py` 负责有效范围、手工与智能 ROI、光学区域和抽样回读。固定平移在 `pose_operations.py` 中解析并参与仿射累积。
+- `native_plane.py` 分块记录有效边界，`matrix_panel.py` 使用边界平移并保存版本化视图。普通点云使用处理历史，紧凑矩阵单独存储平移前后的姿态和 ROI。
+- 验证覆盖 `tests/test_origin_shift.py`、`tests/test_spatial_evaluation.py`、`tests/test_plux_stream.py` 和 `tests/test_export_origin.py`。

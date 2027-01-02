@@ -61,7 +61,23 @@ class AnalysisMixin(AnalysisCore):
         if not np.isfinite(xyz).all():
             raise ValueError('有效点集中包含非有限坐标，请检查导入数据。')
         deleted = np.flatnonzero(~self.manual_mask)
+        mapping = {}
+        if allow_processed:
+            # _topology_* can be divided by the sampling stride. Keep the
+            # original pixel IDs so skipped rows never become valid neighbours.
+            if {'_matrix_row','_matrix_col'}.issubset(selected.columns):
+                mapping['matrix_rc'] = selected[['_matrix_row','_matrix_col']].to_numpy(
+                    dtype=np.int64,copy=True)
+                mapping['matrix_shape'] = [info.get('matrix_rows'),info.get('matrix_cols')]
+            elif not info.get('sampled'):
+                rc = self._matrix_rc_for_current_data()
+                if rc is not None:
+                    mapping['matrix_rc'] = np.column_stack([axis[indices] for axis in rc])
+            mapping['matrix_required'] = is_height_matrix
+            if len(deleted) and 'matrix_rc' not in mapping:
+                mapping['domain_deleted_xy'] = np.column_stack((tx[deleted],ty[deleted]))
         return {
+            **mapping,
             'xyz': xyz,
             'unit': 'mm',
             'single_recipe': self._slot_single_recipe_snapshot(),

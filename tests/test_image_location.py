@@ -119,12 +119,17 @@ def test_cancel_deadline_and_bounded_mask_validation():
     with pytest.raises(ValueError):validate_region(roi)
 
 
-def test_native_external_pixels_not_display_thumbnail(tmp_path):
+def test_native_external_pixels_not_display_thumbnail(tmp_path,monkeypatch):
     from PIL import Image
     image=fixture_image();path=tmp_path/'native.png';Image.fromarray(image).save(path)
     overlay=OpticalOverlay(np.zeros((30,40),np.uint8),(0,8,0,6),(str(path),),'external_single')
     with native_image(overlay) as original:
         assert original.size==(800,600)
+        crop=original.crop
+        def checked_crop(box):
+            assert all(type(v) is int for v in box)
+            return crop(box)
+        monkeypatch.setattr(original,'crop',checked_crop)
         assert detect_circle(original,overlay.base_extent,np.eye(3),[3.7,4.3,4.8,5.4])['cx']==pytest.approx(4.005,abs=.008)
 
 

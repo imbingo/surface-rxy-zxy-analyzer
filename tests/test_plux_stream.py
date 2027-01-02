@@ -159,6 +159,23 @@ def test_full_session(tmp_path,monkeypatch):
     panel.reset()
     wait(lambda:panel.result and host._task_thread is None)
     assert panel.result['n']==9999
+    panel.roi=(-.06,.13,.12,.31)
+    panel.begin()
+    wait(lambda:panel.result and host._task_thread is None)
+    initial=panel.result['n']
+    old=panel.roi
+    panel.zero_current()
+    wait(lambda:panel.result and host._task_thread is None)
+    assert panel.result['n']==initial and panel.roi is not None
+    l,r,b,t=panel.result['valid_bounds']
+    assert abs(l+r)+abs(b+t)<1e-10
+    assert panel.view_state()['version']==2
+    host.undo_processing()
+    wait(lambda:panel.result and host._task_thread is None)
+    assert panel.roi==old
+    host.redo_processing()
+    wait(lambda:panel.result and host._task_thread is None)
+    assert panel.pipeline[-1].startswith('SHIFT(')
     panel.roi=(1000.,1100.,1000.,1100.)
     panel.begin()
     wait(lambda:'有效点' in panel.summary.text() and host._task_thread is None)
@@ -183,3 +200,22 @@ def test_auto_plux_cutoff_and_explicit_full(tmp_path, monkeypatch):
     make(path, 100, 30, sparse=True)
     frame, info = load(path, 100, 'auto')
     assert not info['sampled'] and len(frame) == 59
+
+
+def test_rotated_matrix_shift_edges():
+    from surface_analyzer.native_plane import NativeMatrixSource
+    from surface_analyzer.pose_operations import shift_action
+    drops = []
+    for i in range(500):
+        base = 1000 + i*.137
+        src = NativeMatrixSource(np.ones((11,11),np.float32),.37,.41,origin=(base,base))
+        pipeline = [f'RZ({13.7+i*.1:.3f},500,500)']
+        roi = src.measure(pipeline,None,lambda *_:None)['valid_bounds']
+        before = src.measure(pipeline,roi,lambda *_:None)
+        l,r,b,t = before['valid_bounds']
+        dx,dy = -(l/2+r/2),-(b/2+t/2)
+        translated = tuple(a+d for a,d in zip(roi,(dx,dx,dy,dy)))
+        after = src.measure(pipeline+[shift_action(dx,dy)],translated,lambda *_:None)
+        if before['n']!=121 or after['n']!=121:
+            drops.append(i)
+    assert len(drops)==0

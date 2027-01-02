@@ -3,6 +3,31 @@ import numpy as np
 from .pose_operations import evaluate_pose
 
 
+def central97_half_um(blocks, n):
+    """Exact linear percentiles via four 16-bit passes over finite Z in mm."""
+    positions = np.array([.015,.985])*(n-1)
+    ranks = np.column_stack((np.floor(positions),np.ceil(positions))).astype(np.int64).ravel()
+    prefixes = np.zeros(4,dtype=np.uint64)
+    sign = np.uint64(1<<63)
+    for shift in (48,32,16,0):
+        hist = {key:np.zeros(65536,dtype=np.int64) for key in np.unique(prefixes)}
+        for z in blocks():
+            bits = np.asarray(z,dtype=np.float64).view(np.uint64)
+            keys = np.where(bits & sign, ~bits, bits ^ sign)
+            for prefix, counts in hist.items():
+                subset = keys if shift==48 else keys[(keys >> (shift+16))==prefix]
+                counts += np.bincount(((subset >> shift)&65535).astype(np.int64),minlength=65536)
+        for i,prefix in enumerate(prefixes):
+            sums = hist[prefix].cumsum()
+            bucket = int(sums.searchsorted(ranks[i],side='right'))
+            if bucket:
+                ranks[i] -= sums[bucket-1]
+            prefixes[i] = (int(prefix)<<16) | bucket
+    values = np.where(prefixes & sign,prefixes ^ sign,~prefixes).view(np.float64).reshape(2,2)
+    lo,hi = values[:,0]+(positions%1)*(values[:,1]-values[:,0])
+    return float((hi-lo)*500)
+
+
 class NativeMatrixSource:
     def __init__(self, raw, dx, dy, check=lambda: None, *, origin=(0.,0.), scale=.001):
         if not all(np.isfinite([dx, dy, scale, *origin])) or not dx or not dy or scale<=0:
@@ -35,6 +60,15 @@ class NativeMatrixSource:
         _, _, z, matrix = evaluate_pose(x, y, [1.], pipeline, return_affine=True)
         return matrix, z[0]
 
+    def roi_mask(self, x, y, roi, pose):
+        # Affine accumulation may round differently from translating ROI limits.
+        origin = self.pixel_to_xy[:2,2]
+        extent = origin + np.array(self.raw.shape[::-1])*[self.dx,self.dy]
+        scale = max(1., *map(abs,roi), *abs(origin), *abs(extent), *abs(pose[:2,2]))
+        tol = 64*np.finfo(float).eps*scale
+        l,r,b,t = roi
+        return (x>=l-tol)&(x<=r+tol)&(y>=b-tol)&(y<=t+tol)
+
     def window(self, matrix, roi):
         h, w = self.raw.shape
         if roi is None:
@@ -60,7 +94,7 @@ class NativeMatrixSource:
             Z=self.raw[rows,cols].astype(float)*(1. if source_units else self.z_scale_to_mm),
             _matrix_row=rows, _matrix_col=cols, _topology_row=rows, _topology_col=cols))
 
-    def measure(self, pipeline, roi, report):
+    def measure(self, pipeline, roi, report, *, p97=False):
         m, sign = self.pose(pipeline)
         l, r, b, t = self.window(m, roi)
         if r <= l or t <= b:
@@ -77,7 +111,7 @@ class NativeMatrixSource:
                 x = m[0,0]*u + m[0,1]*v + m[0,2]
                 y = m[1,0]*u + m[1,1]*v + m[1,2]
                 if roi is not None:
-                    keep = (x>=roi[0]) & (x<=roi[1]) & (y>=roi[2]) & (y<=roi[3])
+                    keep = self.roi_mask(x,y,roi,m)
                     rows, cols, x, y = rows[keep], cols[keep], x[keep], y[keep]
                 if len(rows):
                     z = self.raw[rows, cols].astype(float) * (self.z_scale_to_mm*sign)
@@ -86,7 +120,10 @@ class NativeMatrixSource:
         n = 0
         mean = np.zeros(3)
         gram = np.zeros((3,3))
+        bounds = [np.inf,-np.inf,np.inf,-np.inf]
         for x,y,z,_,_ in chunks('全量拟合'):
+            bounds = [min(bounds[0],x.min()),max(bounds[1],x.max()),
+                      min(bounds[2],y.min()),max(bounds[3],y.max())]
             k = len(x)
             xyz = np.array([x,y,z])
             center = xyz.mean(axis=1)
@@ -132,7 +169,13 @@ class NativeMatrixSource:
                     if key not in peaks or direction*(values[j]-peaks[key][0]) > 0:
                         peaks[key] = (values[j], x[j], y[j], rows[j], cols[j])
         c = mean[2]-a*mean[0]-beta*mean[1]
-        return dict(a=a,b=beta,c=c,coeffs=np.array([a,beta,c]),envelopes=envelopes,n=n, mean_z=mean[2], rx=np.arctan(beta)*1e6, ry=-np.arctan(a)*1e6,
+        extra = {}
+        if p97:
+            def normal_blocks():
+                for x,y,z,_,_ in chunks('计算全量 P97/2'):
+                    yield ((z-mean[2])-a*(x-mean[0])-beta*(y-mean[1]))/factor
+            extra['p97_half'] = central97_half_um(normal_blocks,n)
+        return dict(**extra,valid_bounds=tuple(bounds),a=a,b=beta,c=c,coeffs=np.array([a,beta,c]),envelopes=envelopes,n=n, mean_z=mean[2], rx=np.arctan(beta)*1e6, ry=-np.arctan(a)*1e6,
                     pv=1000*(peaks['Dmax'][0]-peaks['Dmin'][0]),
                     ttv=1000*(peaks['Zmax'][0]-peaks['Zmin'][0]),
                     rms=1000*np.sqrt(ss/n), std3=3000*np.sqrt(max(0.,gram[2,2])/n), peaks=peaks)

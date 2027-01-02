@@ -170,7 +170,7 @@ class FileWorkspaceMixin:
             entry = self._workspace_files[active]
             if entry.path == panel.path:
                 reader = panel.reader
-                reader['matrix_view'] = (panel.angle.value(),panel.zero.isChecked(),panel.flip.isChecked(),panel.roi)
+                reader['matrix_view'] = panel.view_state()
                 self._workspace_files[active] = replace(entry,reader=reader)
             self._workspace_live_snapshot = None
             return
@@ -216,7 +216,7 @@ class FileWorkspaceMixin:
         '_last_deletion_replay', 'smart_roi_performance')
     _WORKSPACE_LABELS = (
         'lbl_source', 'lbl_eqn', 'lbl_z', 'lbl_pv', 'lbl_ttv', 'lbl_rx', 'lbl_ry',
-        'lbl_std3', 'lbl_rms', 'lbl_filter_info')
+        'lbl_p97', 'lbl_std3', 'lbl_rms', 'lbl_filter_info')
 
     def _snapshot_workspace_file(self, recipe, entry):
         state = {name: getattr(self, name, None) for name in self._WORKSPACE_DATA_FIELDS}

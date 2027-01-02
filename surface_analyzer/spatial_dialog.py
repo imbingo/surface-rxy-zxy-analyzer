@@ -121,6 +121,14 @@ class Evaluation(W.QDialog):
         layout.addLayout(lower,2)
         self.table = W.QTableWidget(0,8)
         self.table.setHorizontalHeaderLabels(['截止 mm','PV µm','RMS µm','Sp µm','Sv µm','ΔPV','ΔRMS','理论保留'])
+        for col, tip in enumerate((
+            '截止波长 λc（mm），理论振幅保留 50%。σ = λc √(ln 2 / 2) / π。',
+            '当前有效区域最佳拟合平面法向残差的极差（µm）。',
+            '最佳拟合平面法向残差的均方根（µm）。',
+            '最高峰 Sp = 最大法向残差（µm）。',
+            '最深谷 Sv = −最小法向残差（µm）。Sp + Sv = PV。',
+        )):
+            self.table.horizontalHeaderItem(col).setToolTip(tip)
         self.table.horizontalHeader().setSectionResizeMode(W.QHeaderView.ResizeMode.Stretch)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(W.QAbstractItemView.SelectionBehavior.SelectRows)
@@ -390,6 +398,7 @@ def open_evaluation(host):
         with Q.QSignalBlocker(target.spin_gaussian_sigma), Q.QSignalBlocker(target.cb_filter):
             if dialog.selected:
                 target.spin_gaussian_sigma.setValue(dialog.selected*FACTOR)
+                target.sync_cutoff()
             target.cb_filter.setCurrentIndex(4 if dialog.selected else 0)
         target._on_filter_mode_changed()
 

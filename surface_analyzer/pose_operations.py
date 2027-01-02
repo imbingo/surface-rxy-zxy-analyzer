@@ -16,6 +16,22 @@ def parse_rz(action):
         raise ValueError('Rz角度必须在±360°内，中心必须为有限坐标')
     return values
 
+def parse_shift(action):
+    match = re.fullmatch(r'SHIFT\(([^,]+),([^,]+)\)', action)
+    if not match:
+        raise ValueError('无效平移')
+    pair = tuple(map(float, match.groups()))
+    if not all(map(math.isfinite, pair)):
+        raise ValueError('平移量必须为有限值')
+    return pair
+
+
+def shift_action(dx, dy):
+    action = f'SHIFT({float(dx):.17g},{float(dy):.17g})'
+    parse_shift(action)
+    return action
+
+
 def valid_action(action):
     if isinstance(action,str) and action.startswith('MARK2D('):
         try:
@@ -25,7 +41,7 @@ def valid_action(action):
     if isinstance(action,str) and action in LEGACY_ACTIONS | HEIGHT_FLIPS:
         return True
     try:
-        parse_rz(action)
+        parse_shift(action) if isinstance(action,str) and action.startswith("SHIFT(") else parse_rz(action)
         return True
     except (ValueError,TypeError,OverflowError):
         return False
@@ -57,6 +73,8 @@ def evaluate_pose(x, y, z, pipeline, *, return_affine=False):
         if action.startswith('MARK2D('):
             from .image_recognition import decode_mark,mark_matrix
             step=mark_matrix(decode_mark(action)['solution'])
+        elif action.startswith('SHIFT('):
+            step[:2,2] = parse_shift(action)
         elif action.startswith('RZ('):
             degrees, cx, cy = parse_rz(action)
             angle = math.radians(degrees)
@@ -90,6 +108,9 @@ def evaluate_pose(x, y, z, pipeline, *, return_affine=False):
 
 def pipeline_text(pipeline):
     def label(action):
+        if action.startswith('SHIFT('):
+            dx,dy = parse_shift(action)
+            return f'平移归零({dx:+.8g},{dy:+.8g}) mm'
         if not str(action).startswith('MARK2D('):return str(action)
         from .image_recognition import decode_mark
         d=decode_mark(action);s=d['solution']
