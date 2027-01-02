@@ -93,12 +93,19 @@ def test_scalar_frame(workspace,tmp_path,monkeypatch):
     monkeypatch.setattr(type(m.host),'save_path',lambda *a,**kw:str(path))
     m.export_result()
     wait(app,w)
-    rec=json.loads(path.read_text())['features'][name]
+    rec=json.loads(path.read_text(encoding='utf-8'))['features'][name]
     assert rec['generation_frame']['name']=='F1'
     assert 'xyz' not in rec['snapshot']
     assert rec['quantity_kind']=='scalar_delta'
     m.frame=dict(basis=np.diag([-1,1,-1]),origin=np.zeros(3))
     assert m.display_payload(name,True) is None
+    m.frame['name']='flipped'
+    # Force the hidden result to precede the visible feature.
+    m.records = {name:m.records[name], **m.records}
+    m.refresh(selection=[name,'A'])
+    assert m.selected()==[name,'A']
+    assert m.results.rowCount()==1
+    assert m.results.item(0,0).text()=='A'
     m.frame=None
 
 

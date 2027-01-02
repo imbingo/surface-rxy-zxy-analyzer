@@ -1522,7 +1522,6 @@ class GenericPlaneFitModule:
         unit = self.unit.currentText()
         self.results.setHorizontalHeaderLabels(('特征', 'Rx '+self.angle_mode.currentText()+' ('+unit+')', 'Ry '+self.angle_mode.currentText()+' ('+unit+')',
             'RMS (µm)', '残差 PV (µm)', '拟合前点数', '拟合后点数', '质量警告', '统计范围','状态','最高 Z′ (mm)','最低 Z′ (mm)'))
-        self.results.setRowCount(len(shown))
         if self.workflow.currentIndex() == 2:
             self.set_step_height(149 + (26 if len(shown) > 1 else 0))
         directions = [self.records[n]['geometry'].direction for n in selected]
@@ -1539,7 +1538,9 @@ class GenericPlaneFitModule:
         if len(payloads) != len(visible):
             self.comparison.setText('差值方向不同，已隐藏。请切回生成系或按新方向重算。')
             self.quick_quality.setText(self.comparison.text())
-            self.results.setRowCount(len(payloads))
+        shown = [p['name'] for p in payloads if p['name'] in selected]
+        rows = {name: i for i,name in enumerate(shown)}
+        self.results.setRowCount(len(shown))
         self._display_payloads = payloads
         compact = self._compact = self.view.window().height() < 750
         self.figure.subplots_adjust(left=.08, right=.97, bottom=.44 if compact else .12, top=.97)
@@ -1596,7 +1597,7 @@ class GenericPlaneFitModule:
             for column, text in enumerate(values if name in selected else ()):
                 item = QTableWidgetItem(text)
                 item.setToolTip(text if column == 7 else (quality['definition'] if quality else text))
-                self.results.setItem(selected.index(name), column, item)
+                self.results.setItem(rows[name], column, item)
             if multi:
                 continue
             points, color = payload['points'], payload['color']

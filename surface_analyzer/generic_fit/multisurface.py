@@ -129,7 +129,10 @@ def _executor():
     if _preview_worker is None:
         from PyQt6.QtWidgets import QApplication
         _preview_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="surface-frame")
-        QApplication.instance().aboutToQuit.connect(_shutdown_preview)
+        app = QApplication.instance()
+        if not app.property('surfacePreviewShutdownConnected'):
+            app.aboutToQuit.connect(_shutdown_preview)
+            app.setProperty('surfacePreviewShutdownConnected', True)
     return _preview_worker
 
 

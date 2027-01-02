@@ -1466,12 +1466,14 @@ class ROIMixin(ManualRegions):
             axis = self.canvas.ax3d
             axis.set_xlim3d(home[0]); axis.set_ylim3d(home[1]); axis.set_zlim3d(home[2])
             axis.view_init(elev=home[3], azim=home[4], roll=home[5])
-            self.on_3d_canvas_resize(event)
+            if hasattr(self, '_scene_timer'):
+                self._scene_timer.stop()
+            if getattr(self, '_last_3d_fit_data', None) is not None:
+                self._fit_main_3d_scene()
         else:
             event.inaxes.set_xlim(home[0])
             event.inaxes.set_ylim(home[1])
-        if view != '3D' or getattr(self, '_last_3d_fit_data', None) is None:
-            event.canvas.draw_idle()
+        event.canvas.draw_idle()
         self.statusBar().showMessage(f"{view} 视图已恢复原始大小", 3000)
         return True
 
@@ -1550,6 +1552,8 @@ class ROIMixin(ManualRegions):
                     center + (high - center) * scale)
 
         if ax is self.canvas.ax3d:
+            if hasattr(self, '_scene_timer'):
+                self._scene_timer.stop()
             # Magnify the camera box, not the data limits: the axes, ticks,
             # reference plane and points must grow together.
             aspect = np.asarray(ax.get_box_aspect(), dtype=float)

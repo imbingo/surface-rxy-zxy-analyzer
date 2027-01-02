@@ -3991,6 +3991,8 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         for module in self._extension_modules:
             if module.key == 'generic-plane-fit' and hasattr(getattr(module, 'layers', None), 'cancel_preview'):
                 module.layers.cancel_preview()
+        if hasattr(self, '_scene_timer'):
+            self._scene_timer.stop()
         self.canvas.shutdown_layout()
         self._window_destroyed = True
         if hasattr(self, 'xy_raster'):
@@ -4038,8 +4040,14 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             self._scene_size = size
             self._scene_timer.start(0)
             return
-        self._fit_main_3d_scene()
-        canvas.draw_idle()
+        if getattr(self, '_fitting_3d_canvas', False):
+            return
+        self._fitting_3d_canvas = True
+        try:
+            self._fit_main_3d_scene()
+            canvas.draw_idle()
+        finally:
+            self._fitting_3d_canvas = False
 
     def _defer(self, callback):
         timer = QTimer(self)
