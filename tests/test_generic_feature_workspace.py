@@ -835,3 +835,37 @@ def test_row_management_and_late_layer_draw(workspace):
     assert title.width() >= title.fontMetrics().horizontalAdvance(title.text())
     assert title.geometry().right() < badge.geometry().left()
     assert all(axis.labelpad >= 0 for axis in (m.ax.xaxis, m.ax.yaxis, m.ax.zaxis))
+
+
+def test_wheel_camera_zoom_and_projection(workspace):
+    from types import SimpleNamespace
+    from PyQt6.QtTest import QTest
+    app, window, m = workspace
+    window.module_buttons[3].click()
+    m.add_coordinate_point('A',[1,2,3])
+    up,down = SimpleNamespace(button='up'),SimpleNamespace(button='down')
+    for width,height,initial in [(1366,768,1.),(960,600,.82)]:
+        window.resize(width,height)
+        QTest.qWait(100)
+        m.reset_view()
+        box = m.ax.get_box_aspect().copy()
+        limits = m.ax.get_w_lims()
+        m.scroll_plot(up)
+        np.testing.assert_allclose(m.ax.get_box_aspect(),box/.85)
+        np.testing.assert_allclose(m.ax.get_w_lims(),limits)
+        m.render()
+        np.testing.assert_allclose(m.ax.get_box_aspect(),box/.85)
+        for _ in range(25):
+            m.scroll_plot(up)
+        assert m._3d_zoom==8
+        for _ in range(35):
+            m.scroll_plot(down)
+        assert m._3d_zoom==.15
+        m.reset_view()
+        assert m._3d_zoom==initial
+        np.testing.assert_allclose(m.ax.get_box_aspect(),box)
+    m.view.setCurrentIndex(1)
+    span=np.ptp(m.projection.get_xlim())
+    m.scroll_plot(up)
+    np.testing.assert_allclose(np.ptp(m.projection.get_xlim()),span*.85)
+    assert m._3d_zoom==.82

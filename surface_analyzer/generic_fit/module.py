@@ -1542,7 +1542,10 @@ class GenericPlaneFitModule:
         rows = {name: i for i,name in enumerate(shown)}
         self.results.setRowCount(len(shown))
         self._display_payloads = payloads
-        compact = self._compact = self.view.window().height() < 750
+        compact = self.view.window().height() < 750
+        if compact != getattr(self, '_compact', None):
+            self._3d_zoom = .82 if compact else 1.
+        self._compact = compact
         self.figure.subplots_adjust(left=.08, right=.97, bottom=.44 if compact else .12, top=.97)
         multi = self.view.currentIndex() == 5
         for widget in (self.canvas, self.detail, self.color_title, self.color_mode):
@@ -1678,7 +1681,7 @@ class GenericPlaneFitModule:
             self.ax.set(xlim=(center[0]-radius, center[0]+radius),
                         ylim=(center[1]-radius, center[1]+radius),
                         zlim=(center[2]-radius, center[2]+radius))
-            self.ax.set_box_aspect((1, 1, 1), zoom=.82 if compact else 1.)
+        self.ax.set_box_aspect((1, 1, 1), zoom=self._3d_zoom)
         suffix = '′' if converted_view and self.frame else ''
         self.ax.set(xlabel='X'+suffix+' (mm)',ylabel='Y'+suffix+' (mm)',zlabel='Z'+suffix+' (mm)')
         # Keep labels legible even when the coordinate form leaves a short canvas.
@@ -1754,13 +1757,18 @@ class GenericPlaneFitModule:
             self.layers.draw()
             return
         self.ax.view_init(elev=DEFAULT_3D_ELEVATION, azim=DEFAULT_3D_AZIMUTH)
+        self._3d_zoom = .82 if self.view.window().height() < 750 else 1.
         self.render()
 
     def scroll_plot(self, event):
         ax = self.ax if self.view.currentIndex() == 0 else self.projection
         factor = .85 if event.button == 'up' else 1/.85
-        dimensions = ('x','y','z') if ax is self.ax else ('x','y')
-        for dimension in dimensions:
+        if ax is self.ax:
+            self._3d_zoom = float(np.clip(self._3d_zoom / factor, .15, 8.))
+            ax.set_box_aspect(ax.get_box_aspect(), zoom=self._3d_zoom)
+            self.canvas.draw_idle()
+            return
+        for dimension in ('x','y'):
             limits = getattr(ax,'get_'+dimension+'lim')()
             center, radius = sum(limits)/2, (limits[1]-limits[0])*factor/2
             getattr(ax,'set_'+dimension+'lim')(center-radius,center+radius)
