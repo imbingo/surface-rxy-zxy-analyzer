@@ -42,7 +42,15 @@ def normalize_single_config(data=None):
                 mean_z_rule=mean_rule if mean_rule in ('absolute','upper') else 'review')
 
 
-def metric_help(key,mode='raw',mean_rule='absolute'):
+def metric_metadata(config, mode):
+    rules = normalize_single_config(config)
+    basis = rules['p97_half_basis']
+    if basis != 'review' and mode != 'raw':
+        basis = 'vertical_' + mode
+    return dict(p97_half_basis=basis, mean_z_rule=rules['mean_z_rule'])
+
+
+def metric_help(key,mode='raw',mean_rule='absolute',p97_half_basis='plane_normal_residual'):
     vertical = '显示面型的竖直 Z 残差，不再次去形'
     if mode=='residual_1':
         vertical += '。同一拟合平面下为法向残差的 1/cosθ 倍'
@@ -50,6 +58,8 @@ def metric_help(key,mode='raw',mean_rule='absolute'):
     z = '原始 Z（含倾斜）' if mode=='raw' else vertical
     mean = {'absolute':'按均值绝对值判上限','upper':'仅判带符号上限，负值不受限',
             'review':'旧规格待确认，暂停判定'}[mean_rule]
+    if key=='p97_half' and p97_half_basis=='review':
+        basis += '。旧规格待复核，暂停判定'
     return {
         'mean_z':f'有效点高度均值 ΣZ/N（mm）。{mean}。{z}',
         'pv':f'最大值减最小值（µm）。{basis}',
@@ -95,7 +105,7 @@ def judge_single(values, config):
         value = _finite((values or {}).get(key))
         rule = config['mean_z_rule']
         if key=='mean_z':
-            label = '|Mean Z|' if rule=='absolute' else 'Mean Z（单边上限）'
+            label = '|Mean Z|' if rule=='absolute' else ('Mean Z（单边上限）' if rule=='upper' else 'Mean Z')
         if ((key=='p97_half' and config['p97_half_basis']=='review')
                 or (key=='mean_z' and rule=='review')):
             value = None

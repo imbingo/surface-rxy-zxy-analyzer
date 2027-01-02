@@ -20,6 +20,7 @@ from matplotlib.patches import FancyBboxPatch, Rectangle as MplRectangle, Circle
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from ..judgment import judgment_summary
+from ..display_metrics import metric_metadata
 from matplotlib.widgets import RectangleSelector
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
@@ -341,6 +342,8 @@ class ReportingMixin:
                 f"# 滤波剔除点数: {self.n_filtered} | 手动删除点数: {int((~self.manual_mask).sum())} | 导出点数: {len(fz)}",
                 f"# 手动删除重放: {self._manual_deletion_summary()}",
                 f"# 当前显示模式: {getattr(self, 'display_surface_mode', 'raw')}",
+                *[f"# {key}={value}" for key,value in metric_metadata(
+                    self._single_metric_config(),getattr(self,'display_surface_mode','raw')).items()],
                 f"# 输入布局: {self.import_info.get('input_layout_mode', 'point_table')}",
                 f"# 导入方式: {self.import_info.get('strategy', '--')} | 是否抽样: {self.import_info.get('sampled', False)}",
                 f"# 结果质量: {quality['label']}",
@@ -1070,6 +1073,8 @@ class ReportingMixin:
         )
         if 'p97_half' in metrics and 'p97_half' in self._single_metric_config()['visible']:
             results_text += f"P97/2 = {metrics['p97_half']:.3f} µm\n"
+        rules = metric_metadata(self._single_metric_config(),display_surface_mode)
+        results_text += f"\np97_half_basis={rules['p97_half_basis']}\nmean_z_rule={rules['mean_z_rule']}"
         judgment = judgment_summary(self.current_judgment('single', metrics))
         if judgment:
             results_text += f"\n\n{judgment}"

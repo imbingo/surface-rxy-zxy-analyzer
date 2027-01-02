@@ -483,6 +483,9 @@ class MultiViewCanvas(QWidget):
             self.dock_host.resizeDocks([docks[0],docks[2]], [half_h,half_h], Qt.Orientation.Vertical)
             self.dock_host.resizeDocks([docks[1],docks[3]], [half_h,half_h], Qt.Orientation.Vertical)
             self.dock_host.layout().activate()
+            if all(max(v)-min(v)<=2 for v in ([d.width() for d in docks], [d.height() for d in docks])):
+                self._grid_timer.stop()
+                return
             if self._grid_retries:
                 self._grid_retries -= 1
                 self._grid_timer.start(30)
@@ -523,7 +526,10 @@ class MultiViewCanvas(QWidget):
                 dock.setVisible(key == view)
         else:
             self._before_focus=None
-            self._grid_timer.start(30)
+            self._grid_timer.stop()
+            self._grid_retries = 3
+            self.dock_host.layout().activate()
+            self._balance_docks()
         for key,button in self.focus_buttons.items():
             restore=view == key
             bind_icon(button, lambda value=restore: focus_icon(value))

@@ -7,22 +7,28 @@ from .alignment import Feature
 MAX_NODES = 1_000_000
 
 
-def match_exact(target, source):
-    # Duplicate XY on either side cannot establish a one-to-one match.
-    def unique_xy(points):
-        xy = np.ascontiguousarray(points[:,:2],dtype=np.float64)
-        keys = xy.view([('x','f8'),('y','f8')]).ravel()
-        values, ids, counts = np.unique(keys,return_index=True,return_counts=True)
-        return values[counts==1],ids[counts==1]
-    left, a = unique_xy(target)
-    right, b = unique_xy(source)
-    _,i,j = np.intersect1d(left,right,assume_unique=True,return_indices=True)
-    matches = np.full(len(target),-1,dtype=np.int64)
-    matches[a[i]] = b[j]
+def match_exact(target, source, audit=None):
+    """Accept only unambiguous matches within roundoff, in both directions."""
+    from scipy.spatial import cKDTree
+    a,b = target[:,:2],source[:,:2]
+    scale = max(1., np.max(np.abs(a),initial=0.), np.max(np.abs(b),initial=0.))
+    tol = max(1e-12, 64*np.spacing(scale))
+    left,right = cKDTree(a),cKDTree(b)
+    dist,idx = right.query(a,k=2,distance_upper_bound=tol)
+    ids = np.flatnonzero(np.isfinite(dist[:,0]) & np.isinf(dist[:,1]))
+    js = idx[ids,0]
+    unique = ((left.query_ball_point(b[js],tol,return_length=True)==1) &
+              (left.query_ball_point(a[ids],tol,return_length=True)==1) &
+              (right.query_ball_point(b[js],tol,return_length=True)==1))
+    matches = np.full(len(a),-1,dtype=np.int64)
+    matches[ids[unique]] = js[unique]
+    if audit is not None:
+        audit.append(dict(tolerance_mm=float(tol), matched=int(unique.sum()),
+                          max_xy_error_mm=float(dist[ids[unique],0].max(initial=0.))))
     return matches
 
 
-def combine(surfaces, formula, check=lambda:None):
+def combine(surfaces, formula, check=lambda:None, audit=None):
     weights = {'A − B':(1,-1),'(A + B) / 2':(.5,.5),'A + B − C':(1,1,-1),
                'A − B + C':(1,-1,1),'A − (B + C) / 2':(1,-.5,-.5)}
     factors = weights[formula]
@@ -34,7 +40,7 @@ def combine(surfaces, formula, check=lambda:None):
     valid = np.ones(len(target),bool)
     for source, weight in zip(surfaces[1:],factors[1:]):
         check()
-        indices = match_exact(target,source)
+        indices = match_exact(target,source,audit)
         valid &= indices>=0
         result[valid,2] += weight*source[indices[valid],2]
     if not valid.any():
@@ -46,6 +52,14 @@ def frame_info(module):
     f = module.frame
     return dict(name=f['name'], origin=f['origin'].tolist(), basis=f['basis'].tolist()) if f else dict(
         name='机器坐标系', origin=[0., 0., 0.], basis=np.eye(3).tolist())
+
+
+def overlap_ratios(boxes):
+    boxes = np.asarray(boxes)
+    lower,upper = boxes[:,0],boxes[:,1]
+    area = np.maximum(0.,upper.min(0)-lower.max(0)).prod()
+    sizes = (upper-lower).prod(axis=1)
+    return np.divide(area,sizes,out=np.zeros_like(sizes,dtype=float),where=sizes>0)
 
 
 def open_math(module):
@@ -77,13 +91,23 @@ def open_math(module):
     cross = len({r['snapshot']['frame_id'] for r in records})>1
     confirm = QCheckBox('已核对各来源坐标、单位、Z 朝向及共同基准')
     if cross:
+        boxes = []
         for name,rec in zip(names,records):
             snap = rec['snapshot']
             points = (snap['xyz']-frame['origin']) @ np.asarray(frame['basis']).T
+            boxes.append((points[:,:2].min(0),points[:,:2].max(0)))
             bounds = ' × '.join(f'{v.min():.5g}…{v.max():.5g}' for v in points[:,:2].T)
             label = QLabel(f"{bounds} mm · {snap.get('transform_pipeline',())}")
             label.setWordWrap(True)
             form.addRow(name,label)
+        ratios = overlap_ratios(boxes)
+        if not ratios.all():
+            dialog.deleteLater()
+            return module.message('各面 XY 包围盒无共同面积，无法确认对准。')
+        form.addRow('共同面积占比', QLabel(' · '.join(f'{n} {v:.1%}' for n,v in zip(names,ratios))))
+        form.addRow('当前 +Z（机器系）', QLabel(str(frame['basis'][2])))
+        if ratios.min()<.5:
+            confirm.setText('⚠ 重叠低于 50%，已核对共同基准、方向及低覆盖风险')
         form.addRow(confirm)
     if any(r['snapshot']['import_info'].get('sampled') for r in records):
         form.addRow(QLabel('含抽样数据，仅使用写入的保留点。'))
@@ -140,12 +164,12 @@ def run_math(module, names, records, frame, formula, cross):
                     sampled=[bool(r['snapshot']['import_info'].get('sampled')) for r in records],
                     counts=list(map(len,surfaces)))
         progress(20,'核对唯一 XY')
-        local, ids, total = combine(surfaces,formula,check)
+        local, ids, total = combine(surfaces,formula,check,meta.setdefault('matching',[]))
         check()
         summary = '实测 XY 唯一匹配'
         meta.update(method=summary, quantity_kind='absolute_surface' if total else 'scalar_delta',
                     alignment_provenance='user_confirmed_same_frame' if cross else 'same_source')
-        xyz = local @ np.asarray(frame['basis']) + frame['origin'] if total else local
+        xyz = local @ np.asarray(frame['basis']) + frame['origin'] if total else records[0]['snapshot']['xyz'][ids].copy()
         meta['valid'] = len(ids)
         if not np.isfinite(xyz).all():
             raise ValueError('计算溢出，请核对输入坐标、单位和测点分布。')
@@ -158,6 +182,8 @@ def run_math(module, names, records, frame, formula, cross):
                         import_info=dict(selection_processed=True,estimated=True,operation=meta),
                         filter={},roi={},transform_pipeline=(),
                         manual_deletion={'deleted_point_indices':np.array([],int)})
+        if not total:
+            snapshot.update(anchor_xyz=snapshot.pop('xyz'), scalar_mm=local[:,2].copy())
         return dict(snapshot=snapshot,geometry=feature,operation=meta,scope=scope,
                     surface=prepare(xyz,check) if total else None,quality=None,fit=None)
 

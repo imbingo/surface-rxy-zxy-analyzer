@@ -85,6 +85,9 @@ sys.exit(main())
 """, *args], cwd=Path(__file__).resolve().parents[1], check=True, timeout=60)
         report = json.loads((tmp_path/'out.json').read_text(encoding='utf8'))
         assert report['module'] == module
+        if module == 'single':
+            assert report['p97_half_basis']==report['layers']['single']['p97_half_basis']
+            assert report['mean_z_rule']==report['layers']['single']['mean_z_rule']
         if module == 'parallelism':
             assert report['metrics']['step_height'] == pytest.approx(1.)
         if module == 'thickness':

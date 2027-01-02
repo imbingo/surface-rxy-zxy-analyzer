@@ -101,3 +101,41 @@ def test_offset_normal_projection(slope):
     assert abs(native['p97_half']-raw['p97_half']) < 1e-9
     if slope==.002:
         assert raw['p97_half'] < 1e-9
+
+
+def test_zoom_without_reset(workspace,tmp_path):
+    from PyQt6.QtTest import QTest
+    app,w,_=workspace
+    y,x=np.indices((20,20))
+    path=tmp_path/'plate.csv'
+    np.savetxt(path,np.c_[x.ravel(),y.ravel(),np.sin(x.ravel())*.001],delimiter=',',header='X,Y,Z',comments='')
+    w.resize(1600,900)
+    assert w.load_path(path)
+    from test_generic_feature_workspace import wait
+    wait(app,w)
+    QTest.qWait(800)
+    base=w._last_3d_fitted_zoom
+    for reset in [False,True]:
+        w.resize(1366,768)
+        QTest.qWait(200)
+        w.canvas.set_focused_view('3D')
+        QTest.qWait(80)
+        w.resize(1600,900)
+        QTest.qWait(100)
+        w.canvas.set_focused_view(None)
+        if reset:
+            w.canvas.reset_layout()
+        QTest.qWait(200)
+        sizes=[(d.width(),d.height()) for d in w.canvas._docks.values()]
+        print(reset,sizes,base,w._last_3d_fitted_zoom)
+        assert np.ptp(sizes,axis=0).max()<15
+        assert abs(w._last_3d_fitted_zoom/base-1)<=.10
+
+
+def test_review_help_and_metadata():
+    from surface_analyzer.display_metrics import metric_help,metric_metadata
+    config={'limits':{'p97_half':2,'mean_z':.05}}
+    meta=metric_metadata(config,'raw')
+    assert meta=={'mean_z_rule':'review','p97_half_basis':'review'}
+    assert '待复核' in metric_help('p97_half','raw','review',meta['p97_half_basis'])
+    assert metric_metadata({},'residual_2')['p97_half_basis']=='vertical_residual_2'

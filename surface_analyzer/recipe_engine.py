@@ -10,7 +10,7 @@ from .analysis_core import AnalysisCore
 from .composite_recipe import COMPOSITE_TYPE, required_roles, validate_single_snapshot
 from .config import MISSING_TEXT_TOKENS
 from .delimited_text import detect_delimiter, tokenize_delimited_line
-from .display_metrics import display_metrics, judge_single
+from .display_metrics import display_metrics, judge_single, metric_metadata
 from .gap_core import calculate_thickness
 from .judgment_core import judge_measurements
 from .parallel_core import compare_records
@@ -137,7 +137,9 @@ def _layer(path, recipe, cancel):
     check_task_control(cancel)
     metrics = display_metrics(x, y, z)
     shown = metrics if mode == 'raw' else display_metrics(x, y, z, mode)
-    summary = dict(name=path.name, input_points=len(data), finite_points=len(finite),
+    rules = metric_metadata(recipe.get('single_metrics'),mode)
+    summary = dict(mean_z_rule=rules['mean_z_rule'], p97_half_basis=rules['p97_half_basis'],
+                   name=path.name, input_points=len(data), finite_points=len(finite),
                    roi_points=roi_count, fitted_points=len(idx),
                    metrics=_metrics(metrics), displayed=_metrics(shown), display_mode=mode,
                    judgment=judge_single(shown, recipe.get('single_metrics')), warnings=warnings)
@@ -189,7 +191,8 @@ def run_recipe(recipe, files, *, cancel_event=None, progress=None):
     spec = recipe.get('calculation', {}).get('judgment', {})
     if module == 'single':
         result = records['single']
-        summary.update(metrics=summaries['single']['metrics'], judgment=summaries['single']['judgment'])
+        summary.update(metrics=summaries['single']['metrics'], judgment=summaries['single']['judgment'],
+                       **{k:summaries['single'][k] for k in ('p97_half_basis','mean_z_rule')})
     elif module == 'parallelism':
         result = compare_records(records['base'], records['measure'])
         summary.update(metrics=result, judgment=judge_measurements(

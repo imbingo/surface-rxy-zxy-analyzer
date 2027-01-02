@@ -142,12 +142,19 @@ class JudgmentMixin:
         estimated = bool(quality_values.get('_estimated'))
         quality_warning = quality_values.get('_quality_warning', '')
         label.setText(VERDICT_TEXT[verdict] + (" · 抽样估计" if estimated else ""))
+        if module=='single' and any('待复核' in i['label'] for i in result['items']):
+            label.setText(label.text()+' · 旧规格待复核')
         label.setStyleSheet(f"color: {VERDICT_COLOR[verdict]};")
         for key, metric_label in self._judgment_metric_labels(module).items():
             if module=='single' and hasattr(self,'_single_cards'):
                 from ..display_metrics import metric_help
+                if key=='mean_z':
+                    rule = self._single_metric_config()['mean_z_rule']
+                    caption = {'absolute':'Mean Z (mm) · 绝对值判定','upper':'Mean Z (mm) · 单边上限',
+                               'review':'Mean Z (mm) · 待复核'}[rule]
+                    self._single_cards[key].layout().itemAt(0).widget().setText(caption)
                 tip = metric_help(key,getattr(self,'display_surface_mode','raw'),
-                                  self._single_metric_config()['mean_z_rule'])
+                                  self._single_metric_config()['mean_z_rule'], self._single_metric_config()['p97_half_basis'])
                 if estimated:
                     tip += ' 当前数据为抽样估计。'
                 self._single_cards[key].setToolTip(tip)

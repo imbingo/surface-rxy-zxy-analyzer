@@ -148,7 +148,8 @@ def test_reset_after_focus_resize(canvas):
         canvas.resize(920+30*(i%2),610+20*(i%2))
         canvas.set_focused_view('XY')
         canvas.set_focused_view(None)
-        canvas.reset_layout()
+        if i%2:
+            canvas.reset_layout()
         QTest.qWait(200)
         docks=list(canvas._docks.values())
         assert np.ptp([d.width() for d in docks])<15

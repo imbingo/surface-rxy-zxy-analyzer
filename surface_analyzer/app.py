@@ -821,7 +821,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         except (TypeError,ValueError):
             self._preferred_parameter_width = None
         splitter.splitterMoved.connect(self._remember_parameter_width)
-        QTimer.singleShot(0,self._apply_parameter_width)
+        self._defer(self._apply_parameter_width)
         self.module_rail = QWidget()
         self.module_rail.setObjectName("moduleRail")
         self.module_rail.setFixedWidth(72)
@@ -1096,10 +1096,10 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             self._pending_sigma_reanalysis = False
             self._finish_file_workspace_task()
             self._sync_history_actions()
-            QTimer.singleShot(0, self.close)
+            self._defer(self.close)
             return
         if self._pending_sigma_reanalysis:
-            QTimer.singleShot(0, self._resume_pending_sigma_analysis)
+            self._defer(self._resume_pending_sigma_analysis)
 
         self._finish_file_workspace_task()
         self._sync_history_actions()
@@ -1244,7 +1244,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             self._show_status(f'{view} 视图已放大；点击右上角按钮或按 Esc 还原', 3500)
         # XY uses its new canvas pixel size to rebuild only the display raster.
         if view in (None, 'XY') and hasattr(self, 'xy_raster'):
-            QTimer.singleShot(0, self.xy_raster.request)
+            self._defer(self.xy_raster.request)
 
     _UNC_ROOT_RE = re.compile(r'^(?:\\\\|//)[^\\/]+(?:[\\/]+[^\\/]+)?[\\/]*$')
     _DRIVE_ROOT_RE = re.compile(r'^(?:[A-Za-z]:[\\/]*|[\\/]+)$')
@@ -3941,7 +3941,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def _retry_copy_close(self):
         if self._closing_after_task and not self._window_destroyed:
-            QTimer.singleShot(0, self.close)
+            self._defer(self.close)
 
     def closeEvent(self, event):
         # Let each ROI copy cancel and drain its own workers before Qt tears
@@ -4022,12 +4022,34 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         data = getattr(self, '_last_3d_fit_data', None)
         if data is None or getattr(self, '_fitting_3d_canvas', False):
             return
-        self._fitting_3d_canvas = True
-        try:
-            self._fit_main_3d_scene()
-            event.canvas.draw_idle()
-        finally:
-            self._fitting_3d_canvas = False
+        if not hasattr(self, '_scene_timer'):
+            self._scene_timer = QTimer(self)
+            self._scene_timer.setSingleShot(True)
+            self._scene_timer.timeout.connect(self._settle_scene)
+        self._scene_size = None
+        self._scene_timer.start(0)
+
+    def _settle_scene(self):
+        if self._window_destroyed or getattr(self, '_last_3d_fit_data', None) is None:
+            return
+        canvas = self.canvas.ax3d.figure.canvas
+        size = canvas.get_width_height()
+        if size != self._scene_size:
+            self._scene_size = size
+            self._scene_timer.start(0)
+            return
+        self._fit_main_3d_scene()
+        canvas.draw_idle()
+
+    def _defer(self, callback):
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        def dispatch():
+            timer.deleteLater()
+            if not getattr(self, '_window_destroyed', False):
+                callback()
+        timer.timeout.connect(dispatch)
+        timer.start(0)
 
     def update_plots_only(self, preserve_view=True):
         if self.df_raw is None or self.active_idx is None:

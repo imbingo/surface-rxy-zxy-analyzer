@@ -570,6 +570,11 @@ class GenericPlaneFitModule:
         self.colorbar_ax.set_visible(False)
         self.colorbar = None
         self.canvas.mpl_connect('scroll_event', self.scroll_plot)
+        from PyQt6.QtCore import QTimer
+        self._compact_timer = QTimer(self.canvas)
+        self._compact_timer.setSingleShot(True)
+        self._compact_timer.timeout.connect(self._check_compact)
+        self.canvas.mpl_connect('resize_event', lambda event: self._compact_timer.start(0))
         self.canvas.setMinimumHeight(48)
         layout.addWidget(self.canvas, 1)
         self.detail = QPlainTextEdit()
@@ -622,6 +627,18 @@ class GenericPlaneFitModule:
             for row in range(self.table.rowCount()):
                 item = self.table.item(row, 0)
                 item.setCheckState(Qt.CheckState.Checked if item.text() in names else Qt.CheckState.Unchecked)
+        if len(self.records) >= 20:
+            from PyQt6.QtCore import QTimer
+            if not hasattr(self, '_batch'):
+                self._batch = QTimer(self.table)
+                self._batch.setSingleShot(True)
+                self._batch.timeout.connect(self._flush_selection)
+            self._batch.start(16)
+            self._selection_actions(self.selected())
+        else:
+            self._flush_selection()
+
+    def _flush_selection(self):
         self.sync_operands()
         self.render()
 
@@ -1101,7 +1118,7 @@ class GenericPlaneFitModule:
         table_was_blocked = self.table.blockSignals(True)
         self.table.clearSelection()
         with QSignalBlocker(self.frame_picker):
-            self.frame_title.setText(f'坐标系 · 已存 {len(self.frames)}')
+            self.frame_title.setText(f'坐标系 · 已存 {sum(not f.get("workflow_id") for f in self.frames.values())}')
             self.frame_picker.setToolTip('本机保存的坐标系快照。右键导入或删除。跨文件应用前请核对机器基准。')
             self.frame_picker.clear()
             self.frame_picker.addItem('机器坐标', None)
@@ -1112,7 +1129,7 @@ class GenericPlaneFitModule:
         self.table.setRowCount(len(self.records))
         ordered = sorted(self.records.items(), key=lambda pair: bool(pair[1].get('operands')))
         for row, (name, record) in enumerate(ordered):
-            count = len(record['snapshot']['xyz']) if record['snapshot'] else 0
+            count = len(record['snapshot'].get('anchor_xyz',record['snapshot'].get('xyz'))) if record['snapshot'] else 0
             if record.get('full_quality'):
                 count = record['full_quality']['count']
             status = '已定义' if record['geometry'].kind == '点' else ('已构造' if record['snapshot'] is None else ('已写入' if record['geometry'].kind == '测点集' else '已拟合'))
@@ -1360,6 +1377,14 @@ class GenericPlaneFitModule:
         center, direction = feature.point, feature.direction
         frame = result['frame'] if result else (self.frame if converted_view else None)
         if record.get('operation',{}).get('quantity_kind')=='scalar_delta':
+            basis = frame['basis'] if frame else np.eye(3)
+            if not np.allclose(basis, record['operation']['frame']['basis'], rtol=0, atol=1e-12):
+                return None
+            snap = record['snapshot']
+            step = max(1,(len(snap['anchor_xyz'])+2499)//2500)
+            points = (snap['anchor_xyz'][::step] - (frame['origin'] if frame else 0)) @ basis.T
+            points[:,2] = snap['scalar_mm'][::step]
+            center = points.mean(axis=0)
             frame = None
         if frame:
             if result is None:
@@ -1469,6 +1494,20 @@ class GenericPlaneFitModule:
             return dict(c=payload['values'], cmap=self.color_cmap, norm=self.color_norm)
         return dict(color=payload['color'])
 
+    def _check_compact(self):
+        if self.canvas.isVisible() and (self.view.window().height()<750) != getattr(self,'_compact',None):
+            self.render()
+
+    def _selection_actions(self, selected):
+        self.convert.setEnabled(bool(self.frame and any(self.records[n]['snapshot'] is not None for n in selected)))
+        single = self.records[selected[0]] if len(selected)==1 else {}
+        eligible = all(self.records[n].get('snapshot') and
+                       self.records[n]['geometry'].kind in ('平面','测点集') and
+                       not {'operation','grid'}.intersection(self.records[n]) for n in selected)
+        self.math_button.setEnabled(eligible and len(selected) in (2,3))
+        self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or single.get('operation',{}).get('quantity_kind')=='absolute_surface'))
+        self.conversion_note.setText(f'已选 {len(selected)} 项 · 已转换 {sum(n in self.converted for n in selected)} 项')
+
     def render(self):
         if not hasattr(self, 'ax'):
             return
@@ -1479,14 +1518,7 @@ class GenericPlaneFitModule:
         self.summary.setText(summary)
         self.summary.setToolTip(summary)
         self.quick_quality.setText('勾选特征参与运算，Shift 点击可批量勾选。')
-        self.convert.setEnabled(bool(self.frame and any(self.records[n]['snapshot'] is not None for n in selected)))
-        single = self.records[selected[0]] if len(selected)==1 else {}
-        eligible = all(self.records[n].get('snapshot') and
-                       self.records[n]['geometry'].kind in ('平面','测点集') and
-                       not {'operation','grid'}.intersection(self.records[n]) for n in selected)
-        self.math_button.setEnabled(eligible and len(selected) in (2,3))
-        self.preview.setEnabled(len(selected)==1 and (selected[0] in self.converted or single.get('operation',{}).get('quantity_kind')=='absolute_surface'))
-        self.conversion_note.setText(f'已选 {len(selected)} 项 · 已转换 {sum(n in self.converted for n in selected)} 项')
+        self._selection_actions(selected)
         unit = self.unit.currentText()
         self.results.setHorizontalHeaderLabels(('特征', 'Rx '+self.angle_mode.currentText()+' ('+unit+')', 'Ry '+self.angle_mode.currentText()+' ('+unit+')',
             'RMS (µm)', '残差 PV (µm)', '拟合前点数', '拟合后点数', '质量警告', '统计范围','状态','最高 Z′ (mm)','最低 Z′ (mm)'))
@@ -1503,9 +1535,14 @@ class GenericPlaneFitModule:
         self.ax.clear()
         converted_view = self.frame is not None
         payloads = [self.display_payload(name, converted_view) for name in visible]
+        payloads = [p for p in payloads if p is not None]
+        if len(payloads) != len(visible):
+            self.comparison.setText('差值方向不同，已隐藏。请切回生成系或按新方向重算。')
+            self.quick_quality.setText(self.comparison.text())
+            self.results.setRowCount(len(payloads))
         self._display_payloads = payloads
-        compact = self.view.window().height() < 750
-        self.figure.subplots_adjust(left=.08, right=.97, bottom=.37 if compact else .12, top=.97)
+        compact = self._compact = self.view.window().height() < 750
+        self.figure.subplots_adjust(left=.08, right=.97, bottom=.44 if compact else .12, top=.97)
         multi = self.view.currentIndex() == 5
         for widget in (self.canvas, self.detail, self.color_title, self.color_mode):
             widget.setVisible(not multi)
@@ -1597,7 +1634,7 @@ class GenericPlaneFitModule:
                     np.array2string(payload['center'],precision=6)+' mm'+
                     (f" · 半径 {record['center_fit']['radius_mm']:.6g} mm" if record.get('center_fit') else ''))
             if payload['has_cloud'] and name in selected:
-                total = quality['retained_count'] if quality else len(record['snapshot']['xyz'])
+                total = quality['retained_count'] if quality else len(record['snapshot'].get('anchor_xyz',record['snapshot'].get('xyz')))
                 details.append(name+f" · 有效点 {total:,} · "+
                     ('显示抽样 ' if len(points) < total else '显示 ')+f"{len(points):,} 点")
             if quality and name in selected:
@@ -1640,7 +1677,7 @@ class GenericPlaneFitModule:
             self.ax.set(xlim=(center[0]-radius, center[0]+radius),
                         ylim=(center[1]-radius, center[1]+radius),
                         zlim=(center[2]-radius, center[2]+radius))
-            self.ax.set_box_aspect((1, 1, 1))
+            self.ax.set_box_aspect((1, 1, 1), zoom=.82 if compact else 1.)
         suffix = '′' if converted_view and self.frame else ''
         self.ax.set(xlabel='X'+suffix+' (mm)',ylabel='Y'+suffix+' (mm)',zlabel='Z'+suffix+' (mm)')
         # Keep labels legible even when the coordinate form leaves a short canvas.
@@ -1732,9 +1769,9 @@ class GenericPlaneFitModule:
         selected = self.selected()
         if len(selected)==1 and 'operation' in self.records[selected[0]]:
             record = self.records[selected[0]]
-            xyz = record['snapshot']['xyz']
             if record['operation'].get('quantity_kind')=='scalar_delta':
                 return self.message('标量差值仅在生成系查看，不能作为绝对高度送回主控。')
+            xyz = record['snapshot']['xyz']
             if self.frame:
                 xyz = (xyz-self.frame['origin']) @ self.frame['basis'].T
             self.host.load_result_copy(*xyz.T, name=selected[0],
@@ -1866,6 +1903,9 @@ class GenericPlaneFitModule:
                 progress(int(90*i/len(records)), '保存 '+name)
                 feature, fit = record['geometry'], record['fit']
                 payload['features'][name] = dict(kind=feature.kind, point_mm=feature.point,
+                    quantity_kind=record.get('operation',{}).get('quantity_kind','geometry'),
+                    generation_frame=record.get('operation',{}).get('frame'),
+                    point_frame='machine',
                     direction=feature.direction, scope=record['scope'], snapshot=record['snapshot'],
                     operands=record.get('operands'), angles_deg=self.record_angles(record, frame, mode),
                     rms_mm=record['quality']['rms_mm'] if record.get('quality') else None,

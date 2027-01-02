@@ -114,7 +114,23 @@ def projection_height(surface, offset_mm, display_mode, gain, expansion):
     return z+offset_mm+(gain-1)*residual-expansion
 
 
-_preview_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="surface-frame")
+_preview_worker = None
+
+
+def _shutdown_preview():
+    global _preview_worker
+    if _preview_worker is not None:
+        _preview_worker.shutdown(wait=True, cancel_futures=True)
+        _preview_worker = None
+
+
+def _executor():
+    global _preview_worker
+    if _preview_worker is None:
+        from PyQt6.QtWidgets import QApplication
+        _preview_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="surface-frame")
+        QApplication.instance().aboutToQuit.connect(_shutdown_preview)
+    return _preview_worker
 
 
 def aligned_surfaces(clouds, origin, basis, cancel):
@@ -326,7 +342,7 @@ class MultiSurface(QWidget):
         clouds = {n: r['snapshot']['xyz'] for n, r in sources.items()}
         cancel = Event()
         if sum(map(len, clouds.values())) > 8000:
-            future = _preview_worker.submit(aligned_surfaces, clouds, origin, basis, cancel)
+            future = _executor().submit(aligned_surfaces, clouds, origin, basis, cancel)
             self.pending = (future, cancel)
             self.show_surfaces({}, [])
             self.poll.start()

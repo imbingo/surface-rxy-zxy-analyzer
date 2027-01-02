@@ -44,7 +44,7 @@ class JudgmentSpecDialog(QDialog):
                 check.setChecked(key in config['visible'])
                 edit = QLineEdit('' if config['limits'][key] is None else str(config['limits'][key]))
                 for widget in (check,edit):
-                    widget.setToolTip(metric_help(key,mode,config['mean_z_rule']))
+                    widget.setToolTip(metric_help(key,mode,config['mean_z_rule'],config['p97_half_basis']))
                 edit.setPlaceholderText('未设置')
                 edit.setEnabled(check.isChecked()); check.toggled.connect(edit.setEnabled)
                 single_grid.addWidget(check, row, 0); single_grid.addWidget(edit, row, 1)
