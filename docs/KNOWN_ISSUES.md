@@ -79,3 +79,7 @@
 ### 拟合支持域切入微孔
 
 矩阵测点只按最近像元判定时，孔内贴边位置可能命中有效像元。按原行列检查包围像元，禁止使用抽样后压缩的拓扑编号。散点三角网也需防止跨越缺角。用 test_ring_hole_local_concave 和 test_original_pixel_ids_and_source_replay 验证。
+
+### 光学搜索原图裁剪的整数类型
+
+部分 Pillow 版本会对非 Python int 的裁剪坐标调用 Decimal，导致 NumPy 整数触发 TypeError。保留原来的向下、向上取整和边界限制，仅在调用 crop 时转为内置 int。回归用例 test_native_external_pixels_not_display_thumbnail。

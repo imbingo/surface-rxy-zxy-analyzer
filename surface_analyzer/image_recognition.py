@@ -150,7 +150,9 @@ def crop_patch(image,extent,frame,bounds,cancel=None,deadline=None,margin=3):
     if (c1-c0)*(r1-r0)>MAX_PATCH:raise ValueError('单次搜索超过 800 万像素，请缩小搜索框')
     _check(cancel,deadline,'读取搜索范围内原始像素')
     if hasattr(image,'crop'):
-        patch=image.crop((c0,r0,c1,r1));g=np.asarray(patch.convert('F') if patch.mode not in ('RGB','RGBA') else patch.convert('RGB'),dtype=np.float32)
+        # Pillow may route non-builtin coordinates through decimal.Decimal.
+        patch=image.crop((int(c0),int(r0),int(c1),int(r1)))
+        g=np.asarray(patch.convert('F') if patch.mode not in ('RGB','RGBA') else patch.convert('RGB'),dtype=np.float32)
     else:
         raw=np.asarray(image[r0:r1,c0:c1])
         invalid_mask=None
