@@ -773,7 +773,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                     ("导出为组…", self.export_file_workspace, bool(self._workspace_files)),
                 ),
                 'status_text': lambda: '',
-                'show_export_origin_action': True,
                 'on_idle': None,
             },
             {
@@ -787,7 +786,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                     ("导出膜厚 CSV", self.export_gap_csv, self.btn_export_gap_csv.isEnabled()),
                 ),
                 'status_text': lambda: self._builtin_module_status('gap'),
-                'show_export_origin_action': False,
                 'on_idle': self._sync_gap_action_state,
             },
             {
@@ -803,7 +801,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                      bool(getattr(self, 'parallel_result', None))),
                 ),
                 'status_text': lambda: self._builtin_module_status('parallel'),
-                'show_export_origin_action': False,
                 'on_idle': None,
             },
         ]
@@ -1953,7 +1950,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             ("Y", "前后翻转", self.add_flipx, False, "厚度模式：Y 镜像，Z 保持不变"),
             ("X", "左右翻转", self.add_flipy, False, "厚度模式：X 镜像，Z 保持不变"),
             ("Z", "高度翻面", self.open_height_flip_menu, False, "面型高度：仅 Z 反向，或绕 X/Y 翻面；点击选择方式"),
-            ("⊕", "平移归零", self.add_origin, False, "中心归零(0,0)：X,Y 包围盒中心对齐"),
+            ("⊕", "平移归零", self.add_origin, False, "按当前姿态下 ROI 内未手删有效点的 XY 包络中心归零，忽略滤波"),
             ("↶", "撤销", self.undo_transform, False, "撤销上一步姿态变换"),
         ]
         for i, (icon, name, func, active, tip) in enumerate(tiles):
@@ -2502,16 +2499,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             action = menu.addAction(label)
             action.triggered.connect(lambda checked=False, export=callback: export())
             action.setEnabled(ready and self._task_thread is None)
-        if descriptor.get('show_export_origin_action', False):
-            menu.addSeparator()
-            origin_action = menu.addAction("导出坐标按有效扫描点集 XY 中心归零")
-            origin_action.setToolTip(
-                "导出时按完整有效扫描点集的 XY 包围盒中心归零；"
-                "界面坐标、Rx/Ry/PV 不变")
-            origin_action.setCheckable(True)
-            origin_action.setChecked(self._export_origin_zero_active_points_enabled())
-            origin_action.toggled.connect(self._set_export_origin_zero_active_points)
-
     def _module_status_text(self, index):
         if not 0 <= index < len(self.module_descriptors):
             return ""
@@ -2740,8 +2727,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                     'panel_index': panel_index,
                     'export_actions': module.export_actions,
                     'status_text': module.status_text,
-                    'show_export_origin_action': bool(
-                        getattr(module, 'uses_export_origin', False)),
                     'on_idle': module.on_idle,
                     'extension': module,
                     'builtin': bool(entry.get('builtin')),
@@ -3086,8 +3071,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def undo_transform(self):
         if getattr(self, 'matrix_panel', None) is not None and self.df_raw is None:
-            from .matrix_panel import blocked
-            blocked(self)
+            self.matrix_panel.undo_shift()
             return
         if self.transform_pipeline:
             action = self.transform_pipeline[-1]
@@ -3095,7 +3079,14 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
                 self._undo_rz_follow(action)
             except ValueError as exc:
                 QMessageBox.warning(self, '无法撤销旋转', str(exc)); return
+            if action.startswith('SHIFT('):
+                from .origin_shift import translate_shapes
+                from .pose_operations import parse_shift
+                dx,dy = parse_shift(action)
+                self.roi_shapes = translate_shapes(self.roi_shapes,-dx,-dy)
             self.transform_pipeline.pop()
+            if action.startswith("SHIFT("):
+                self._refresh_roi_ui(update=False)
             self._invalidate_smart_roi_runtime_cache(
                 topology=True, masks=True, reason='撤销姿态变换')
             self.update_analysis()
@@ -3125,14 +3116,16 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
 
     def add_flipy(self): self._append_transform("FLIPY")
 
-    def add_origin(self): self._append_transform("ORIGIN(0,0)")
+    def add_origin(self):
+        from .origin_shift import zero_current
+        zero_current(self)
 
     def reset_all(self, confirm=True, *, clear_optical=True):
         if self.matrix_panel is not None and self.df_raw is None:
             self.matrix_panel.angle.setValue(0)
             self.matrix_panel.flip.setChecked(False)
             self.matrix_panel.zero.setChecked(False)
-            self.matrix_panel.reset()
+            self.matrix_panel.reset(clear_pose=True)
             return
         if self.df_raw is None:
             return
@@ -3210,10 +3203,11 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         }
         t = "原始状态"
         if self.transform_pipeline:
-            t += " -> " + " -> ".join((f"Rz校正({float(a[3:].split(chr(44))[0]):+.4f}°)" if a.startswith("RZ(") else "双 Mark 建系" if a.startswith("MARK2D(") else action_names.get(a, a)) for a in self.transform_pipeline)
+            from .pose_operations import pipeline_text
+            t += " -> " + " -> ".join((pipeline_text([a]) if a.startswith("SHIFT(") else f"Rz校正({float(a[3:].split(chr(44))[0]):+.4f}°)" if a.startswith("RZ(") else "双 Mark 建系" if a.startswith("MARK2D(") else action_names.get(a, a)) for a in self.transform_pipeline)
         self.lbl_pipeline.setText(f"变换路径: {t}")
         if hasattr(self, 'pose_origin_tile'):
-            active = "ORIGIN(0,0)" in self.transform_pipeline
+            active = any(a=="ORIGIN(0,0)" or a.startswith("SHIFT(") for a in self.transform_pipeline)
             self.pose_origin_tile.setObjectName("poseTileActive" if active else "poseTile")
             self.pose_origin_tile.style().unpolish(self.pose_origin_tile)
             self.pose_origin_tile.style().polish(self.pose_origin_tile)

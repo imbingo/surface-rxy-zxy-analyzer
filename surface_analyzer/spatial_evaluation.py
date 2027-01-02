@@ -127,7 +127,7 @@ def from_native(source, pipeline, roi, shapes, ctx, *, sampled_pose=None):
                    (w*abs(source.dx), h*abs(source.dy)), True)
 
 
-def prepare(host):
+def prepare(host, *, origin_only=False):
     """Snapshot UI state before dispatch. Never use a decimated pitch."""
     panel = getattr(host,'matrix_panel',None)
     if panel is not None:
@@ -135,9 +135,9 @@ def prepare(host):
         return lambda ctx: from_native(source,pipeline,roi,[],ctx)
     info = host.import_info
     rc = host._matrix_rc_for_current_data()
-    if rc is None or host.last_metrics is None:
+    if rc is None or (not origin_only and host.last_metrics is None):
         raise ValueError('请先导入规则高度矩阵并完成计算。')
-    if host.cb_filter.currentIndex() not in (0,4):
+    if not origin_only and host.cb_filter.currentIndex() not in (0,4):
         raise ValueError('请先关闭其他剔除模式，避免切换滤波后参与点改变。')
     if not info.get('sampled'):
         idx = host.active_idx
@@ -160,7 +160,7 @@ def prepare(host):
     kind = info.get('builtin_instrument')
     shapes = [s.copy() for s in host.roi_shapes if s.get('enabled',True)] if host._roi_is_active() else []
     pipeline = tuple(host.transform_pipeline)
-    if any(action != 'ORIGIN(0,0)' for action in pipeline):
+    if not origin_only and any(action != 'ORIGIN(0,0)' and not action.startswith('SHIFT(') for action in pipeline):
         raise ValueError('抽样回读仅支持中心归零，请撤销其他姿态变换或改用全量导入。')
     if (kind not in ('sensofar_plux','fizeau_asc','fizeau_datx')
             or not host.manual_mask.all() or any(s.get('view','XY')!='XY' or
@@ -198,5 +198,8 @@ def prepare(host):
         # host's sampled bounds, never the native bounds or ROI bounds.
         from .pose_operations import evaluate_pose
         *_, pose = evaluate_pose(*expected.T, pipeline, return_affine=True)
+        if origin_only:
+            from .origin_shift import native_offset
+            return native_offset(source,pose,shapes,ctx)
         return from_native(source,[],None,shapes,ctx,sampled_pose=pose)
     return read

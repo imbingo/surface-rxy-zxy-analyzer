@@ -111,7 +111,10 @@ class NativeMatrixSource:
         n = 0
         mean = np.zeros(3)
         gram = np.zeros((3,3))
+        bounds = [np.inf,-np.inf,np.inf,-np.inf]
         for x,y,z,_,_ in chunks('全量拟合'):
+            bounds = [min(bounds[0],x.min()),max(bounds[1],x.max()),
+                      min(bounds[2],y.min()),max(bounds[3],y.max())]
             k = len(x)
             xyz = np.array([x,y,z])
             center = xyz.mean(axis=1)
@@ -163,7 +166,7 @@ class NativeMatrixSource:
                 for x,y,z,_,_ in chunks('计算全量 P97/2'):
                     yield ((z-mean[2])-a*(x-mean[0])-beta*(y-mean[1]))/factor
             extra['p97_half'] = central97_half_um(normal_blocks,n)
-        return dict(**extra,a=a,b=beta,c=c,coeffs=np.array([a,beta,c]),envelopes=envelopes,n=n, mean_z=mean[2], rx=np.arctan(beta)*1e6, ry=-np.arctan(a)*1e6,
+        return dict(**extra,valid_bounds=tuple(bounds),a=a,b=beta,c=c,coeffs=np.array([a,beta,c]),envelopes=envelopes,n=n, mean_z=mean[2], rx=np.arctan(beta)*1e6, ry=-np.arctan(a)*1e6,
                     pv=1000*(peaks['Dmax'][0]-peaks['Dmin'][0]),
                     ttv=1000*(peaks['Zmax'][0]-peaks['Zmin'][0]),
                     rms=1000*np.sqrt(ss/n), std3=3000*np.sqrt(max(0.,gram[2,2])/n), peaks=peaks)

@@ -137,8 +137,10 @@ def test_plux_preview_and_apply(tmp_path,monkeypatch):
             full=read(ReadContext())
             assert reader.call_args.args[1].layer_id == 'LAYER_0'
         assert full.copy_only and len(full.z)==9999
-        # The last sampled pixel is 95, not 99. Keep the user's centre.
+        # The last sampled pixel is 95. Use the native extent through 99.
         host.add_origin()
+        wait(lambda:host._task_thread is None)
+        assert host.transform_pipeline[-1].startswith('SHIFT(')
         host.roi_enabled=True
         host.roi_shapes=[dict(type='rect',view='XY',cx=.00552,cy=-.006,
                               width=.0552,height=.06,enabled=True)]
@@ -147,7 +149,7 @@ def test_plux_preview_and_apply(tmp_path,monkeypatch):
         assert len(centered.z)==100
         assert centered.x.min()==pytest.approx(-3.5*.00552)
         assert centered.y.min()==pytest.approx(-5.5*.006)
-        np.testing.assert_allclose(centered.z,(centered.col+centered.row+86)*.001)
+        np.testing.assert_allclose(centered.z,(centered.col+centered.row+90)*.001)
         assert '抽样 N=5' in host._pixel_pitch_summary()
         host.roi_enabled=False
         host.roi_shapes=[]

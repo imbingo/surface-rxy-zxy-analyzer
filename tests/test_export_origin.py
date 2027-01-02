@@ -170,27 +170,13 @@ class ExportOriginTests(unittest.TestCase):
             for axis in captured["figure"].axes for text in axis.texts))
         captured["figure"].clear()
 
-    def test_menu_option_is_single_layer_only_and_persists(self):
-        self.window.tabs.setCurrentIndex(0)
-        self.window._refresh_module_export_menu()
-        menu = self.window.btn_export_report.menu()
-        action = next(item for item in menu.actions() if item.text() == ACTION_TEXT)
-        self.assertTrue(action.isCheckable())
-        self.assertFalse(action.isChecked())
-        self.assertEqual(
-            action.toolTip(),
-            "导出时按完整有效扫描点集的 XY 包围盒中心归零；"
-            "界面坐标、Rx/Ry/PV 不变")
-        action.setChecked(True)
-        self.assertIs(self.settings.value(SETTING_KEY, False, type=bool), True)
-
-        for index in (self.window.math_tab_index, self.window.parallel_tab_index):
+    def test_legacy_preference_is_inert(self):
+        self.settings.setValue(SETTING_KEY, True)
+        self.assertFalse(self.window._export_origin_zero_active_points_enabled())
+        for index in (0,self.window.math_tab_index, self.window.parallel_tab_index):
             self.window.tabs.setCurrentIndex(index)
             self.window._refresh_module_export_menu()
-            self.assertNotIn(
-                ACTION_TEXT,
-                [item.text() for item in self.window.btn_export_report.menu().actions()])
-
+            self.assertNotIn(ACTION_TEXT,[item.text() for item in self.window.btn_export_report.menu().actions()])
 
     def test_long_gap_report_name_is_short_without_changing_source(self):
         source='GAP('+'完整测量来源文件_'*50+')'

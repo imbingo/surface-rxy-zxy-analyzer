@@ -127,7 +127,6 @@ def run(extension, output):
                 files['up']=load('上电极.csv',.120);module.write_slot('up')
                 module.thickness_spins['mid'].setValue(150.)
                 module.thickness_spins['low'].setValue(80.)
-                window._set_export_origin_zero_active_points(True)
                 recipe=window._compose_recipe('vig','Frozen VIG QA',export={'csv':True,'report':True})
                 assert required_roles(recipe) == ('two','three','up')
                 result=module.compute_snapshot(module.slots,recipe)

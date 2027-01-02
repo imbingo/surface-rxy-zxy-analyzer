@@ -159,6 +159,23 @@ def test_full_session(tmp_path,monkeypatch):
     panel.reset()
     wait(lambda:panel.result and host._task_thread is None)
     assert panel.result['n']==9999
+    panel.roi=(-.06,.13,.12,.31)
+    panel.begin()
+    wait(lambda:panel.result and host._task_thread is None)
+    initial=panel.result['n']
+    old=panel.roi
+    panel.zero_current()
+    wait(lambda:panel.result and host._task_thread is None)
+    assert panel.result['n']==initial and panel.roi is not None
+    l,r,b,t=panel.result['valid_bounds']
+    assert abs(l+r)+abs(b+t)<1e-10
+    assert panel.view_state()['version']==2
+    host.undo_processing()
+    wait(lambda:panel.result and host._task_thread is None)
+    assert panel.roi==old
+    host.redo_processing()
+    wait(lambda:panel.result and host._task_thread is None)
+    assert panel.pipeline[-1].startswith('SHIFT(')
     panel.roi=(1000.,1100.,1000.,1100.)
     panel.begin()
     wait(lambda:'有效点' in panel.summary.text() and host._task_thread is None)

@@ -247,7 +247,7 @@ class VigExtensionModuleTests(unittest.TestCase):
         self.window.set_judgment_spec({'rx': 1e9, 'ry': 1e9, 'pv': 0.0})
         self.assertEqual(self.module.host.current_judgment(
             self.module.key, {'rx': 0.0, 'ry': 0.0})['verdict'], 'pass')
-        self.window.settings.setValue('export/zero_origin_active_points', True)
+        self.window._set_export_origin_zero_active_points(True)  # legacy replay context
         csv_path = Path(self.temp.name) / 'vig.csv'
         report_path = Path(self.temp.name) / 'vig.png'
         with patch.object(QFileDialog, 'getSaveFileName',

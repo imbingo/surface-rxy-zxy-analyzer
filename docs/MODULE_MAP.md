@@ -32,3 +32,9 @@
 扩展开发先查[格式扩展接口](FORMAT_EXTENSION_API.md)和[模块扩展接口](MODULE_EXTENSION_API.md)。通用三维拟合从 V5.1.9 起内置，优先查 `generic_fit/`。构建、选择测试和验收命令统一维护在[维护与发布](MAINTENANCE.md)。
 
 [空间滤波评估](SPATIAL_EVALUATION.md)使用 `surface_analyzer/spatial_dialog.py` 和 `surface_analyzer/spatial_evaluation.py`，回归见 `tests/test_spatial_evaluation.py`。
+
+### 当前姿态平移归零
+
+- `origin_shift.py` 负责有效范围、手工与智能 ROI、光学区域和抽样回读。固定平移在 `pose_operations.py` 中解析并参与仿射累积。
+- `native_plane.py` 分块记录有效边界，`matrix_panel.py` 使用边界平移并保存版本化视图。普通点云使用处理历史，紧凑矩阵单独存储平移前后的姿态和 ROI。
+- 验证覆盖 `tests/test_origin_shift.py`、`tests/test_spatial_evaluation.py`、`tests/test_plux_stream.py` 和 `tests/test_export_origin.py`。

@@ -44,11 +44,11 @@ class ReportingMixin:
     EXPORT_ORIGIN_SETTINGS_KEY = 'export/zero_origin_active_points'
 
     def _export_origin_zero_active_points_enabled(self):
-        return bool(self.settings.value(
-            self.EXPORT_ORIGIN_SETTINGS_KEY, False, type=bool))
+        # Only the isolated legacy composite replay window may opt in.
+        return getattr(self, '_legacy_export_origin', False)
 
     def _set_export_origin_zero_active_points(self, enabled):
-        self.settings.setValue(self.EXPORT_ORIGIN_SETTINGS_KEY, bool(enabled))
+        self._legacy_export_origin = bool(enabled)
 
     def _export_origin_offset(self, fx, fy, *, use_current_scan=True):
         if not self._export_origin_zero_active_points_enabled() or len(fx) == 0:

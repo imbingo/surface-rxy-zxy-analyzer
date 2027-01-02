@@ -170,7 +170,7 @@ class FileWorkspaceMixin:
             entry = self._workspace_files[active]
             if entry.path == panel.path:
                 reader = panel.reader
-                reader['matrix_view'] = (panel.angle.value(),panel.zero.isChecked(),panel.flip.isChecked(),panel.roi)
+                reader['matrix_view'] = panel.view_state()
                 self._workspace_files[active] = replace(entry,reader=reader)
             self._workspace_live_snapshot = None
             return

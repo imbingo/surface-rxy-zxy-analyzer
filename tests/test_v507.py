@@ -318,7 +318,8 @@ class VigAcceptance(Base):
         self.w._set_export_origin_zero_active_points(True)
         recipe=self.w._compose_recipe('vig','child',export={'csv':True,'report':True})
         self.w._set_export_origin_zero_active_points(False)
-        self.assertTrue(recipe['export']['zero_origin_active_points'])
+        self.assertNotIn('zero_origin_active_points',recipe['export'])
+        recipe['export']['zero_origin_active_points'] = True  # old composite replay
         self.assertEqual(recipe['roles']['two']['transform_pipeline'],[])
         self.assertEqual(recipe['roles']['up']['transform_pipeline'],['ROT180'])
         output=self.root/'child';output.mkdir()
