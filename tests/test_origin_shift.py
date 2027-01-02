@@ -69,3 +69,82 @@ def test_shift_roi_and_history(workspace,tmp_path):
     w.undo_transform()
     wait(app,w)
     assert w.roi_shapes[0]['cx']==pytest.approx(3)
+
+
+def test_large_offset_edges():
+    from surface_analyzer.roi_geometry import geometry_mask
+    drops = []
+    for i in range(200):
+        base = 1000 + i*.137
+        axis = np.linspace(base,base+10,11)
+        x,y = (v.ravel() for v in np.meshgrid(axis,axis))
+        roi = dict(type='rect',cx=base+5,cy=base+5,width=10,height=10)
+        before = geometry_mask(x,y,roi)
+        d = -(axis.min()/2+axis.max()/2)
+        shifted, = translate_shapes([roi],d,d)
+        after = geometry_mask(x+d,y+d,shifted)
+        if not before.all() or not np.array_equal(before,after):
+            drops.append(i)
+    assert len(drops)==0
+    assert not geometry_mask(np.array([5+1e-8]),np.zeros(1),shifted).any()
+
+
+def test_legacy_and_corrupt_views(workspace,tmp_path):
+    from surface_analyzer.matrix_panel import attach,decode_view
+    from surface_analyzer.native_plane import NativeMatrixSource
+    from PyQt6.QtTest import QTest
+    app,w,_=workspace
+    for view in [dict(version=2),dict(version=2,controls=(0,False,False,None)),
+                 dict(version=2,controls=(0,False,False,None),pipeline=['SHIFT(0,nan)']),
+                 dict(version=2,controls=(0,False,False,[2,1,0,1]),pipeline=[])]:
+        with pytest.raises(ValueError):
+            decode_view(view)
+    src=NativeMatrixSource(np.ones((20,20)),.1,.1,origin=(10,20))
+    attach(w,src,tmp_path/'legacy.plux',dict(matrix_view=(15.,True,False,None)))
+    p=w.matrix_panel
+    def ready():
+        for _ in range(300):
+            QTest.qWait(20)
+            if w._task_thread is None and p.result is not None:
+                return
+        pytest.fail(p.summary.text())
+    ready()
+    assert 'ORIGIN(0,0)' in p.pipeline
+    p.back_button.click()
+    ready()
+    assert 'ORIGIN(0,0)' not in p.pipeline
+    w.redo_processing()
+    ready()
+    assert 'ORIGIN(0,0)' in p.pipeline
+    p.angle.setValue(30.)
+    p.apply.click()
+    ready()
+    assert p.pipeline==['RZ(30.0,0,0)']
+
+
+def test_readback_cancel_and_stale_mask(workspace,monkeypatch):
+    from surface_analyzer import spatial_evaluation
+    from surface_analyzer.native_plane import NativeMatrixSource
+    from surface_analyzer.origin_shift import native_offset
+    from surface_analyzer.format_extensions import ReadContext
+    from surface_analyzer.workers import TaskCancelled
+    from threading import Event
+    _,w,_=workspace
+    w.load_memory_result(np.arange(9)%3,np.arange(9)//3,np.arange(9)*.001,name='check.csv')
+    w.import_info['sampled']=True
+    task={}
+    def capture(name,work,accept,on_error):
+        task.update(accept=accept,fail=on_error)
+    monkeypatch.setattr(w,'_run_background_task',capture)
+    monkeypatch.setattr(spatial_evaluation,'prepare',lambda *a,**kw:None)
+    w.add_origin()
+    w.manual_mask[0]=False
+    task['accept']((1.,1.))
+    assert not w.transform_pipeline
+    task['fail']('源文件已改变')
+    assert '源文件已改变' in w.statusBar().currentMessage()
+    source=NativeMatrixSource(np.ones((10,10)),1.,1.)
+    cancel=Event()
+    ctx=ReadContext(lambda *_:cancel.set(),cancel)
+    with pytest.raises(TaskCancelled):
+        native_offset(source,np.eye(3),[dict(type='rect',width=1,height=1)],ctx)

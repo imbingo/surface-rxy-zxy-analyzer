@@ -113,7 +113,7 @@ def from_native(source, pipeline, roi, shapes, ctx, *, sampled_pose=None):
         x,y,_ = affine @ np.vstack((cc,rr,np.ones(len(rr))))
         keep = np.ones(len(rr), bool)
         if roi:
-            keep &= (x>=roi[0]) & (x<=roi[1]) & (y>=roi[2]) & (y<=roi[3])
+            keep &= source.roi_mask(x,y,roi,pose)
         if shapes:
             keep &= np.logical_or.reduce([geometry_mask(x,y,s) for s in shapes])
         if keep.any():

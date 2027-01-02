@@ -6,8 +6,12 @@ from .pose_operations import shift_action
 
 def translate_shapes(shapes, dx, dy):
     def move(item, fallback='XY'):
-        view = item.get('view', fallback)
+        view = str(item.get('view', fallback)).upper()
         u, v = (dy if view == 'YZ' else dx), (dy if view == 'XY' else 0.)
+        # Retain upstream precision even after subtracting a large origin.
+        if item.get('type') in ('rect','circle','point','line'):
+            item['shift_scale_mm'] = max(abs(dx),abs(dy),item.get('shift_scale_mm',0.),
+                                         abs(item.get('cx',0.)),abs(item.get('cy',0.)))
         for key, amount in [('cx',u),('cy',v),('x2',u),('y2',v),
                             ('seed_x',dx),('seed_y',dy)]:
             if key in item:
@@ -47,11 +51,13 @@ def native_offset(source, pose, shapes, ctx):
     for i in range(0,len(source.raw),source.batch):
         ctx.report(int(100*i/len(source.raw)), '扫描全分辨率归零范围')
         rr,cc = np.nonzero(np.isfinite(source.raw[i:i+source.batch]))
+        if not len(rr):
+            continue
         x,y,_ = affine @ np.vstack((cc,rr+i,np.ones(len(rr))))
         if shapes:
             keep = np.zeros(len(rr),bool)
             for shape in shapes:
-                keep |= geometry_mask(x,y,shape)
+                keep |= geometry_mask(x,y,shape,cancel_event=ctx.cancel_event)
             x,y = x[keep],y[keep]
         if len(x):
             low = np.minimum(low,[x.min(),y.min()])
@@ -73,7 +79,7 @@ def zero_current(host):
     frame = host.df_raw
     def state():
         return (host._df_version, tuple(host.transform_pipeline), host.roi_enabled,
-                repr(host.roi_shapes), id(host.manual_mask))
+                repr(host.roi_shapes), host._mask_runtime_signature(host.manual_mask))
     before = state()
 
     def commit(offset):
@@ -101,7 +107,10 @@ def zero_current(host):
         else:
             def work(progress,cancel):
                 return read(ReadContext(progress,cancel))
-            host._run_background_task('全分辨率归零',work,commit)
+            def failed(message):
+                if host.df_raw is frame:
+                    host._show_status(f'全分辨率归零已中止，未修改坐标。{message}',12000)
+            host._run_background_task('全分辨率归零',work,commit,on_error=failed)
             return
     x,y,z = host.get_final_transformed_data(frame)
     keep = np.isfinite(x)&np.isfinite(y)&np.isfinite(z)

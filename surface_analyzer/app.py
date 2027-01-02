@@ -714,6 +714,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             lambda _: self.xy_raster.set_mode(self.canvas.xy_mode.currentData()))
         self.canvas.btn_xy_filtered_toggle.clicked.connect(self._cycle_xy_filtered_display_mode)
         self.canvas.focusChanged.connect(self._on_plot_focus_changed)
+        self.canvas.gridRestored.connect(self._refit_restored_grid)
         # MultiViewCanvas uses one FigureCanvas per view. Selection/context menus
         # stay 2D-only; 3D receives only the display reset handler.
         self._plot_click_cids = [
@@ -3124,7 +3125,6 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
         if self.matrix_panel is not None and self.df_raw is None:
             self.matrix_panel.angle.setValue(0)
             self.matrix_panel.flip.setChecked(False)
-            self.matrix_panel.zero.setChecked(False)
             self.matrix_panel.reset(clear_pose=True)
             return
         if self.df_raw is None:
@@ -4013,6 +4013,28 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             horizontal_padding_px=14, vertical_padding_px=10,
             box_aspect=self._last_3d_box_aspect)
 
+    def _refit_restored_grid(self):
+        # Showing the result strip changes the plot height after dock restoration.
+        # Flush the parent layouts before the four expensive draw_idle callbacks.
+        if self._window_destroyed or getattr(self, '_last_3d_fit_data', None) is None:
+            return
+        canvas = self.canvas.ax3d.figure.canvas
+        parents = []
+        widget = canvas.parentWidget()
+        while widget is not None:
+            parents.append(widget)
+            widget = widget.parentWidget()
+        for parent in reversed(parents):
+            if parent.layout() is not None:
+                parent.layout().activate()
+        self.canvas._balance_docks()
+        if not canvas.isVisible():
+            return
+        if hasattr(self, '_scene_timer'):
+            self._scene_timer.stop()
+        self._scene_size = canvas.get_width_height()
+        self._settle_scene()
+
     def on_3d_canvas_resize(self, event):
         """Refit the default 3D scene when its card or focus mode is resized."""
         data = getattr(self, '_last_3d_fit_data', None)
@@ -4022,7 +4044,7 @@ class SurfaceAnalyzerPro(ImageLocationMixin, OpticalToolsMixin, ROIToolsMixin, P
             self._scene_timer = QTimer(self)
             self._scene_timer.setSingleShot(True)
             self._scene_timer.timeout.connect(self._settle_scene)
-        self._scene_size = None
+        self._scene_size = self.canvas.ax3d.figure.canvas.get_width_height()
         self._scene_timer.start(0)
 
     def _settle_scene(self):

@@ -304,6 +304,7 @@ class MultiViewCanvas(QWidget):
     """四视图改为 4 张独立卡片（2×2 网格），每张白底圆角 + 投影 + 顶部「● 标题」，
     模块感更强；标题用 Qt 渲染，蓝点与文字天然对齐。"""
     focusChanged = pyqtSignal(object)
+    gridRestored = pyqtSignal()
     colorbarClicked = pyqtSignal(object)
 
     def __init__(self, parent=None):
@@ -457,6 +458,7 @@ class MultiViewCanvas(QWidget):
         self._grid_retries = 3
         host.layout().activate()
         self._balance_docks()
+        self.gridRestored.emit()
         self._grid_timer.start(30)
 
     def _balance_docks(self):
@@ -536,6 +538,8 @@ class MultiViewCanvas(QWidget):
             button.setToolTip('还原布局（Esc）' if restore else f'放大 {key} 视图')
             button.setAccessibleName('还原布局' if restore else f'放大 {key} 视图')
         self.focusChanged.emit(view)
+        if view is None:
+            self.gridRestored.emit()
         for canvas in self._canvases:
             canvas.draw_idle()
 

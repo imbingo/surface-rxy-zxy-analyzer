@@ -328,6 +328,10 @@ class ROIMixin(ManualRegions):
                     'type': typ,
                     'enabled': bool(raw.get('enabled', True)),
                 }
+                if 'shift_scale_mm' in raw:
+                    scale = float(raw['shift_scale_mm'])
+                    if np.isfinite(scale) and scale >= 0:
+                        roi['shift_scale_mm'] = scale
                 if typ == 'optical_region':
                     from ..image_recognition import validate_region
                     from copy import deepcopy
@@ -1485,6 +1489,8 @@ class ROIMixin(ManualRegions):
             self._restore_plot_home_view('3D', event)
 
     def on_canvas_click(self, event):
+        if getattr(event, "inaxes", None) is self.canvas.ax3d:
+            return self.on_3d_canvas_click(event)
         if self._handle_roi_rz_click(event):
             return
         button = getattr(getattr(event, 'button', None), 'value', getattr(event, 'button', None))

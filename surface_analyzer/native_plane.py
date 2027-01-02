@@ -60,6 +60,15 @@ class NativeMatrixSource:
         _, _, z, matrix = evaluate_pose(x, y, [1.], pipeline, return_affine=True)
         return matrix, z[0]
 
+    def roi_mask(self, x, y, roi, pose):
+        # Affine accumulation may round differently from translating ROI limits.
+        origin = self.pixel_to_xy[:2,2]
+        extent = origin + np.array(self.raw.shape[::-1])*[self.dx,self.dy]
+        scale = max(1., *map(abs,roi), *abs(origin), *abs(extent), *abs(pose[:2,2]))
+        tol = 64*np.finfo(float).eps*scale
+        l,r,b,t = roi
+        return (x>=l-tol)&(x<=r+tol)&(y>=b-tol)&(y<=t+tol)
+
     def window(self, matrix, roi):
         h, w = self.raw.shape
         if roi is None:
@@ -102,7 +111,7 @@ class NativeMatrixSource:
                 x = m[0,0]*u + m[0,1]*v + m[0,2]
                 y = m[1,0]*u + m[1,1]*v + m[1,2]
                 if roi is not None:
-                    keep = (x>=roi[0]) & (x<=roi[1]) & (y>=roi[2]) & (y<=roi[3])
+                    keep = self.roi_mask(x,y,roi,m)
                     rows, cols, x, y = rows[keep], cols[keep], x[keep], y[keep]
                 if len(rows):
                     z = self.raw[rows, cols].astype(float) * (self.z_scale_to_mm*sign)

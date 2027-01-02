@@ -19,6 +19,7 @@ def geometry_mask(first,second,roi,*,eligible=None,cancel_event=None,deadline=No
         finite=np.isfinite(a)&np.isfinite(b)
         if eligible is not None:finite &= np.asarray(eligible)[start:end]
         tol=16*np.finfo(float).eps*max(1.,abs(cx),abs(cy),float(np.max(np.abs(a[finite]))) if finite.any() else 1.,float(np.max(np.abs(b[finite]))) if finite.any() else 1.)
+        tol=max(tol,16*np.finfo(float).eps*float(roi.get('shift_scale_mm',0.)))
         if typ in ('circle','point'):
             dist=(a-cx)**2+(b-cy)**2
             inside=finite&(dist<=(float(roi['radius'])+tol)**2)
@@ -43,7 +44,6 @@ def geometry_mask(first,second,roi,*,eligible=None,cancel_event=None,deadline=No
             if not angle:
                 inside=finite&(a>=cx-hw-tol)&(a<=cx+hw+tol)&(b>=cy-hh-tol)&(b<=cy+hh+tol)
             else:
-                tol=16*np.finfo(float).eps*max(1.,abs(cx),abs(cy),float(np.max(np.abs(a[finite]))) if finite.any() else 1.,float(np.max(np.abs(b[finite]))) if finite.any() else 1.)
                 inside=finite&(np.abs(u)<=hw+tol)&(np.abs(v)<=hh+tol)
         out[start:end]=inside
     if typ=='point' and best_index>=0:out[best_index]=True

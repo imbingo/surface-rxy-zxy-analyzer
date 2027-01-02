@@ -200,3 +200,22 @@ def test_auto_plux_cutoff_and_explicit_full(tmp_path, monkeypatch):
     make(path, 100, 30, sparse=True)
     frame, info = load(path, 100, 'auto')
     assert not info['sampled'] and len(frame) == 59
+
+
+def test_rotated_matrix_shift_edges():
+    from surface_analyzer.native_plane import NativeMatrixSource
+    from surface_analyzer.pose_operations import shift_action
+    drops = []
+    for i in range(500):
+        base = 1000 + i*.137
+        src = NativeMatrixSource(np.ones((11,11),np.float32),.37,.41,origin=(base,base))
+        pipeline = [f'RZ({13.7+i*.1:.3f},500,500)']
+        roi = src.measure(pipeline,None,lambda *_:None)['valid_bounds']
+        before = src.measure(pipeline,roi,lambda *_:None)
+        l,r,b,t = before['valid_bounds']
+        dx,dy = -(l/2+r/2),-(b/2+t/2)
+        translated = tuple(a+d for a,d in zip(roi,(dx,dx,dy,dy)))
+        after = src.measure(pipeline+[shift_action(dx,dy)],translated,lambda *_:None)
+        if before['n']!=121 or after['n']!=121:
+            drops.append(i)
+    assert len(drops)==0

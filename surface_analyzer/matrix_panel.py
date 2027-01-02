@@ -31,22 +31,48 @@ def detach(host):
         host.projection_toolbar.show()
 
 
+def decode_view(view):
+    from .pose_operations import valid_action
+    versioned = isinstance(view,dict)
+    if versioned and view.get('version') != 2:
+        raise ValueError('未知矩阵视图版本')
+    controls = view.get('controls') if versioned else view
+    if not isinstance(controls,(tuple,list)) or len(controls)!=4:
+        raise ValueError('矩阵视图参数不完整')
+    angle,zero,flip,roi = controls
+    def number(v):
+        return type(v) in (float,int) and -1e308 <= v <= 1e308 or isinstance(v,np.floating) and np.isfinite(v)
+    if not number(angle) or abs(angle)>360 or type(zero)!=bool or type(flip)!=bool:
+        raise ValueError('矩阵姿态参数无效')
+    if roi is not None:
+        if (not isinstance(roi,(tuple,list)) or len(roi)!=4 or not all(map(number,roi))
+                or roi[0]>=roi[1] or roi[2]>=roi[3]):
+            raise ValueError('矩阵选区无效')
+        roi = tuple(roi)
+    if versioned:
+        pipeline = view.get('pipeline')
+        if not isinstance(pipeline,(tuple,list)) or not all(valid_action(a) for a in pipeline):
+            raise ValueError('矩阵姿态管线无效')
+        pipeline = list(pipeline)
+    else:
+        pipeline = [f'RZ({float(angle)},0,0)']
+        if zero:
+            pipeline.append('ORIGIN(0,0)')
+        if flip:
+            pipeline.append('FLIPZ')
+    return angle,flip,roi,pipeline
+
+
 def attach(host,source,path,reader=None):
+    view = (reader or {}).get('matrix_view')
+    restored = decode_view(view) if view is not None else None
     panel = MatrixPanel(host,source,path)
-    if reader and reader.get('matrix_view'):
-        view = reader['matrix_view']
-        if isinstance(view,dict):
-            if view.get('version') != 2:
-                raise ValueError('未知矩阵视图版本')
-            angle,zero,flip,panel.roi = view['controls']
-        else:
-            angle,zero,flip,panel.roi = view
+    if restored:
+        angle,flip,panel.roi,panel.pipeline = restored
         panel.angle.setValue(angle)
-        panel.zero.setChecked(zero)
+        panel._applied_angle = angle
         panel.flip.setChecked(flip)
-        panel.update_pipeline()
-        if isinstance(view,dict):
-            panel.pipeline = list(view['pipeline'])
+        panel.restore_shift_history()
         panel.paint_map(True)
     detach(host)
     host.matrix_panel = panel
@@ -94,12 +120,10 @@ class MatrixPanel(W.QWidget):
         self.angle.setDecimals(5)
         self.angle.setPrefix('Rz ')
         self.angle.setSuffix('°')
-        self.zero = W.QCheckBox('中心归零',self)
-        self.zero.hide()  # historical view decoder only
         self.shift_button = W.QPushButton('平移归零')
         self.shift_button.clicked.connect(self.zero_current)
         self.back_button = W.QPushButton('撤销归零')
-        self.back_button.clicked.connect(self.undo_shift)
+        self.back_button.clicked.connect(lambda: self.undo_shift())
         self._shifts = []
         self._redone = []
         self._applied_angle = 0.
@@ -169,7 +193,20 @@ class MatrixPanel(W.QWidget):
 
     def view_state(self):
         return dict(version=2,pipeline=tuple(self.pipeline),
-                    controls=(self.angle.value(),self.zero.isChecked(),self.flip.isChecked(),self.roi))
+                    controls=(self._applied_angle,False,self.pipeline.count('FLIPZ')%2==1,self.roi))
+
+    def restore_shift_history(self):
+        # Reconstruct one undo point for a saved translation, including legacy ORIGIN.
+        for i in reversed(range(len(self.pipeline))):
+            action = self.pipeline[i]
+            if action=='ORIGIN(0,0)' or action.startswith('SHIFT('):
+                previous = self.pipeline[:i]+self.pipeline[i+1:]
+                roi = self.roi
+                if roi is not None:
+                    delta = self.plane.pose(previous)[0][:2,2]-self.plane.pose(self.pipeline)[0][:2,2]
+                    roi = tuple(np.asarray(roi)+np.repeat(delta,2))
+                self._shifts.append(('平移归零',previous,roi))
+                break
 
     def zero_current(self):
         if self.host._task_thread is not None or self.result is None:
@@ -216,8 +253,6 @@ class MatrixPanel(W.QWidget):
     def update_pipeline(self):
         self._applied_angle = self.angle.value()
         self.pipeline = [f'RZ({self.angle.value()},0,0)']
-        if self.zero.isChecked():
-            self.pipeline.append('ORIGIN(0,0)')
         if self.flip.isChecked():
             self.pipeline.append('FLIPZ')
 
@@ -233,6 +268,7 @@ class MatrixPanel(W.QWidget):
 
     def begin(self):
         host = self.host
+        self.back_button.setEnabled(bool(self._shifts))
         self.host._sync_history_actions()
         self.generation += 1
         token = self.generation
@@ -330,8 +366,7 @@ class MatrixPanel(W.QWidget):
         v += b
         x,y = (m[i,0]*u+m[i,1]*v+m[i,2] for i in (0,1))
         if self.roi:
-            l,r,b,t = self.roi
-            z[(x<l)|(x>r)|(y<b)|(y>t)] = np.nan
+            z[~p.roi_mask(x,y,self.roi,p.pose(self.pipeline)[0])] = np.nan
         valid = np.isfinite(z)
         ax.scatter(x[valid],y[valid],z[valid],c=z[valid],cmap='turbo',s=2)
         ax.set(xlabel='X',ylabel='Y',title='Z (mm)')
