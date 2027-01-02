@@ -524,7 +524,7 @@ class GenericPlaneFitModule:
         row.addWidget(divider())
         from .surface_math import open_math
         self.math_button = QPushButton('多面运算…')
-        self.math_button.setToolTip('选择 2 至 3 个原始平面或测点集。')
+        self.math_button.setToolTip('选择 2 至 3 个面，或一个绝对面和一个同向补偿量。')
         self.math_button.clicked.connect(lambda: open_math(self))
         row.addWidget(self.math_button)
         from .rigid_dialog import open_rigid
@@ -953,6 +953,18 @@ class GenericPlaneFitModule:
             check()
             progress(10, '读取当前有效点，拟合 '+name)
             xyz = snapshot['xyz']
+            from uuid import uuid4
+            snapshot['source_id'] = uuid4().hex
+            snapshot['domain_roi'] = snapshot.get('roi',{})
+            if kind in ('平面','测点集'):
+                snapshot.update(quantity_kind='absolute_surface',unit='mm',
+                                generation_frame='machine',direction=[0.,0.,1.])
+            if 'matrix_rc' in snapshot:
+                from .support_domain import calibrate
+                try:
+                    snapshot['domain_calibration'] = calibrate(xyz,snapshot['matrix_rc'])
+                except ValueError:
+                    pass  # Measurement remains usable without a model domain.
             input_count = len(xyz)
             fit = None
             notes = []
@@ -987,6 +999,8 @@ class GenericPlaneFitModule:
                         rejected_point_indices=snapshot['point_indices'][trace['rejected_positions']].copy())
                     snapshot['xyz'] = xyz
                     snapshot['point_indices'] = snapshot['point_indices'][trace['retained_positions']]
+                    if 'matrix_rc' in snapshot:
+                        snapshot['matrix_rc'] = snapshot['matrix_rc'][trace['retained_positions']]
                     if 'reader_index_labels' in snapshot:
                         snapshot['reader_index_labels'] = snapshot['reader_index_labels'][trace['retained_positions']]
                     snapshot['import_info']['selection_processed'] = True
@@ -1390,7 +1404,7 @@ class GenericPlaneFitModule:
         frame = result['frame'] if result else (self.frame if converted_view else None)
         if record.get('operation',{}).get('quantity_kind')=='scalar_delta':
             basis = frame['basis'] if frame else np.eye(3)
-            if not np.allclose(basis, record['operation']['frame']['basis'], rtol=0, atol=1e-12):
+            if not np.allclose(basis[2], record['operation']['frame']['basis'][2], rtol=0, atol=1e-12):
                 return None
             snap = record['snapshot']
             step = max(1,(len(snap['anchor_xyz'])+2499)//2500)
@@ -1520,7 +1534,11 @@ class GenericPlaneFitModule:
         from .surface_math import eligible
         valid = all(eligible(self.records[n]) for n in selected)
         self.rigid_button.setEnabled(valid and len(selected)==2)
-        self.math_button.setEnabled(valid and len(selected) in (2,3))
+        from .measured_models import operand,scalar
+        data = [self.records[n] for n in selected]
+        count = sum(map(scalar,data))
+        self.math_button.setEnabled(len(data) in (2,3) and all(map(operand,data))
+                                    and (not count or (count==1 and len(data)==2)))
         self.math_action.setEnabled(self.math_button.isEnabled())
         self.rigid_action.setEnabled(self.rigid_button.isEnabled())
         kind = single.get('operation',single.get('rigid_alignment',{})).get('quantity_kind')
@@ -1935,8 +1953,8 @@ class GenericPlaneFitModule:
                 progress(int(90*i/len(records)), '保存 '+name)
                 feature, fit = record['geometry'], record['fit']
                 payload['features'][name] = dict(kind=feature.kind, point_mm=feature.point,
-                    rigid_alignment=record.get('rigid_alignment'),
-                    quantity_kind=record.get('operation',record.get('rigid_alignment',{})).get('quantity_kind','geometry'),
+                    rigid_alignment=record.get('rigid_alignment'),operation=record.get('operation'),
+                    quantity_kind=record.get('operation',record.get('rigid_alignment',record.get('snapshot') or {})).get('quantity_kind','geometry'),
                     generation_frame=record.get('operation',record.get('rigid_alignment',{})).get('frame'),
                     point_frame='machine',
                     direction=feature.direction, scope=record['scope'], snapshot=record['snapshot'],

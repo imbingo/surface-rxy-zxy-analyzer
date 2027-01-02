@@ -75,3 +75,7 @@
 - 大坐标贴边 ROI 归零、绕偏心原点旋转矩阵再归零时，舍入误差可能使边缘测点落在范围外。保留平移前的坐标尺度，矩阵统计、预览与空间评估共用边界判断。复查 test_large_offset_edges 和 test_rotated_matrix_shift_edges。
 - 旧矩阵视图中的自动归零可撤回，重新应用旋转时不再隐式附加。回读期间修改删点掩膜会使旧任务结果失效。
 - 放大单视图后调整窗口、恢复四格或复位时，结果栏可能改变可用高度。重新布局后按当前画布适配相机，复查 test_zoom_without_reset。
+
+### 拟合支持域切入微孔
+
+矩阵测点只按最近像元判定时，孔内贴边位置可能命中有效像元。按原行列检查包围像元，禁止使用抽样后压缩的拓扑编号。散点三角网也需防止跨越缺角。用 test_ring_hole_local_concave 和 test_original_pixel_ids_and_source_replay 验证。

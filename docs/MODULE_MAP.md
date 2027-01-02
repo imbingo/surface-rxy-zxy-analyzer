@@ -4,6 +4,7 @@
 
 | 用户看到的问题 | 代码入口 | 优先回归 |
 |---|---|---|
+| 实测与拟合混算、支持域预览 | `generic_fit/surface_math.py`、`measured_models.py`、`support_domain.py`、`surface_preview.py` | `tests/test_measured_models.py`、`tests/test_surface_math.py` |
 | 主界面、主控导航、任务状态 | `app.py`、`widgets.py` | `tests/test_workspace_navigation.py` |
 | 文件导入、列映射、Zygo XYZ | `mixins/data_io.py`、`mixins/instrument_text_reader.py`、`mixins/point_reader.py` | `tests/test_v472.py`、`tests/test_data_scale.py` |
 | 矩阵缺测、分隔符、基恩士表头 | `mixins/matrix_reader.py`、`mixins/data_io.py` | `tests/test_vr_prefix_import.py` |

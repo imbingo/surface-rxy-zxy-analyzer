@@ -353,6 +353,15 @@ def aligned_record(records,meta,check):
                 point_indices=source['point_indices'].copy(),filter={},roi={},transform_pipeline=(),
                 import_info=dict(selection_processed=True,sampled=meta['sources'][1]['sampled']),
                 manual_deletion={'deleted_point_indices':np.array([],int)})
+    from uuid import uuid4
+    from .support_domain import topology
+    inverse = np.eye(4)
+    inverse[:3,:3] = basis.T@np.asarray(meta['R']).T@basis
+    origin = np.asarray(frame['origin'])
+    inverse[:3,3] = origin-inverse[:3,:3]@origin-basis.T@np.asarray(meta['R']).T@meta['t']
+    snap.update(topology(source,slice(None),inverse),source_id=uuid4().hex,
+                quantity_kind='absolute_surface',unit='mm',generation_frame=frame,
+                direction=basis[2].copy())
     scope = f"刚体对齐 · {len(xyz)} 点"+(' · 抽样' if snap['import_info']['sampled'] else '')
     return dict(snapshot=snap,geometry=feature,rigid_alignment=meta,scope=scope,
                 surface=prepare(xyz,check),quality=None,fit=None)
@@ -375,7 +384,7 @@ def open_rigid(module):
         if not 3<=len(xyz)<=MAX_NODES or not np.isfinite(xyz).all():
             return module.message('每面需 3 至 100 万个有限测点，请限制 ROI。')
         points.append((xyz-frame['origin'])@np.asarray(frame['basis']).T)
-        sources.append(dict(name=name,frame_id=s['frame_id'],source=s.get('source_path',''),
+        sources.append(dict(name=name,source_id=s.get('source_id'),frame_id=s['frame_id'],source=s.get('source_path',''),
                             sampled=bool(s['import_info'].get('sampled')),count=len(xyz),
                             pipeline=s.get('transform_pipeline'),indices=s['point_indices'],
                             upstream=r.get('rigid_alignment')))
